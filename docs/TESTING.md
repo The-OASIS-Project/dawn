@@ -183,6 +183,7 @@ On every push and pull request (`.github/workflows/ci.yml`), in parallel:
 | `source-checks` | invariants that need no build |
 | `agent-gateway-tests` | the agent gateway's Python tests (`services/agent-gateway`) |
 | `unit-tests` | the `ci` preset: build the suites, run `ctest -L ci` |
+| `unit-tests-webui` | the same with the WebUI on, for the suites only that build has (login, admin socket, WebUI handlers) |
 | `sanitizers` | the same suites under `asan` and under `tsan` |
 | `clang-tidy` | the pinned clang-tidy over the DAWN sources the `ci` build (WebUI on) compiles; any finding fails |
 | `fuzz` | each libFuzzer harness for 60 seconds |
@@ -194,7 +195,8 @@ On every push and pull request (`.github/workflows/ci.yml`), in parallel:
 
 Also: CodeQL (`codeql.yml`) and the OpenSSF Scorecard (`scorecard.yml`). The `ci` preset builds without
 the WebUI, ONNX Runtime, CUDA or the Whisper submodule, so it runs on a stock Ubuntu 22.04 runner; the
-clang-tidy job turns the WebUI on so its sources are checked too.
+clang-tidy and `unit-tests-webui` jobs turn the WebUI on, so its sources are checked and its suites run
+too. The sanitizer and coverage jobs build without it.
 
 Locally, the git hooks (`./install-git-hooks.sh`) check the formatting of what you stage, and when source
 files are staged, build and run the `ci` suites before the commit; the pre-push hook runs them again.

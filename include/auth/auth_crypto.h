@@ -122,16 +122,38 @@ void auth_crypto_shutdown(void);
  */
 int auth_hash_password(const char *password, char hash_out[AUTH_HASH_LEN]);
 
+/* The user record (auth_user_t, auth/auth_db.h).  Named by its tag so this
+ * header needn't include auth_db.h, which includes this one. */
+struct auth_user;
+
 /**
- * @brief Verify a password against stored hash
+ * @brief Whether @p password is @p user's password
  *
- * Uses constant-time comparison to prevent timing attacks.
+ * Checks it against the user's stored Argon2id hash (constant time).  It takes
+ * the user record rather than a hash and a password because two strings can be
+ * passed in either order without the compiler noticing, and a swapped call
+ * accepts any password.  Use it as `if (!auth_user_password_matches(&user,
+ * password))` refuse.
  *
- * @param stored_hash Previously computed hash from auth_hash_password()
- * @param password Password to verify
- * @return true if password matches, false otherwise
+ * @param user     The user, as read by auth_db_get_user()
+ * @param password The candidate password
+ * @return true only if it matches; false for a wrong one, a NULL user or
+ *         password, or a stored hash that is empty or malformed
  */
-bool auth_verify_password(const char *stored_hash, const char *password);
+__attribute__((warn_unused_result)) bool auth_user_password_matches(const struct auth_user *user,
+                                                                    const char *password);
+
+/**
+ * @brief The check for a user who doesn't exist or may not log in: always false
+ *
+ * Verifies @p password against a well-formed hash of no known password, so
+ * the reply takes as long as auth_user_password_matches() and doesn't tell
+ * which names exist.  A caller with no user to check calls this instead.
+ *
+ * @param password The candidate password (NULL is answered at once)
+ * @return false, always
+ */
+bool auth_password_matches_nobody(const char *password);
 
 /**
  * @brief Generate a cryptographically secure session token
