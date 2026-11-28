@@ -876,11 +876,10 @@ int verify_admin_auth(const char *payload, uint16_t payload_len, size_t *auth_si
    bool user_found = (rc == AUTH_DB_SUCCESS);
    bool is_admin = user_found && user.is_admin;
 
-   /* Always verify password to prevent timing attacks.
-    * Use dummy hash if user not found or not admin. */
-   const char *hash_to_verify = (user_found && is_admin) ? user.password_hash
-                                                         : AUTH_DUMMY_PASSWORD_HASH;
-   bool password_ok = auth_verify_password(hash_to_verify, password);
+   /* One full-cost check on every path, so the reply's timing doesn't tell
+    * whether the name exists or is an admin's. */
+   bool password_ok = is_admin ? auth_user_password_matches(&user, password)
+                               : auth_password_matches_nobody(password);
 
    auth_secure_zero(password, sizeof(password));
 

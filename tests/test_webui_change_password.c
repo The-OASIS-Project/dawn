@@ -106,7 +106,7 @@ static bool password_is(const char *name, const char *pass) {
    auth_user_t user;
    memset(&user, 0, sizeof(user));
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_get_user(name, &user));
-   return auth_verify_password(user.password_hash, pass);
+   return auth_user_password_matches(&user, pass);
 }
 
 /* Sends @p json as a change_password request; returns the reply's payload. */

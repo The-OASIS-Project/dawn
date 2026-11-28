@@ -326,7 +326,7 @@ void handle_change_password(ws_connection_t *conn, struct json_object *payload) 
       const char *current_password = json_object_get_string(current_password_obj);
       auth_user_t user;
       if (auth_db_get_user(username, &user) != AUTH_DB_SUCCESS ||
-          !auth_verify_password(user.password_hash, current_password)) {
+          !auth_user_password_matches(&user, current_password)) {
          json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
          json_object_object_add(resp_payload, "error",
                                 json_object_new_string("Current password incorrect"));

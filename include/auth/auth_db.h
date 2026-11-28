@@ -140,8 +140,10 @@
 
 /**
  * @brief User record structure
+ *
+ * Tagged so auth_crypto.h can name it without including this header.
  */
-typedef struct {
+typedef struct auth_user {
    int id;
    char username[AUTH_USERNAME_MAX];
    char password_hash[AUTH_HASH_LEN];

@@ -102,6 +102,38 @@ jobs:
         run: ctest --test-dir build-ci -j"$(nproc)" --output-on-failure --no-tests=error -L ci
 
   # -------------------------------------------------------------------------
+  # Unit tests, WebUI on
+  # The ci preset leaves the WebUI (and with it auth) off, so the suites
+  # registered only with it (the login and password checks, the admin socket,
+  # the WebUI handlers) run nowhere else in CI. Builds tests-ci only: in this
+  # configuration the daemon itself doesn't link (the ci preset's Vosk ASR).
+  # Same flags as the clang-tidy job.
+  # -------------------------------------------------------------------------
+  unit-tests-webui:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install dependencies
+        uses: ./.github/actions/install-ci-deps
+
+      - name: Install the WebUI's and audio libraries
+        run: |
+          sudo apt-get install -y --no-install-recommends libwebsockets-dev libopus-dev \
+            libasound2-dev libpulse-dev
+
+      - name: Configure (ci preset, WebUI on)
+        run: cmake --preset ci -B build-ci-webui -DENABLE_WEBUI=ON -DDAWN_ENABLE_MCP_BRIDGE_TOOL=ON
+
+      - name: Build CI tests
+        run: make -C build-ci-webui -j"$(nproc)" tests-ci
+
+      - name: Run tests
+        run: ctest --test-dir build-ci-webui -j"$(nproc)" --output-on-failure --no-tests=error -L ci
+
+  # -------------------------------------------------------------------------
   # Sanitizers: the ci unit tests built with AddressSanitizer + UBSan (memory
   # errors, leaks, undefined behavior) and, separately, ThreadSanitizer (data
   # races). Any report fails the test that triggered it.

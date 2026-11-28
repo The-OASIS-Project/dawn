@@ -2684,6 +2684,17 @@ dawn_add_unit_test(test_auth_db
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# The password checks every login and admin check goes through: only the
+# user's own password matches, and the no-such-user check matches nothing at
+# a real check's cost.  Built with auth (the WebUI), like auth_crypto.c.
+if(ENABLE_AUTH)
+   dawn_add_unit_test(test_auth_password
+      SOURCES test_auth_password.c
+              ${SRC_ROOT}/src/auth/auth_crypto.c
+      LIBS    dawn_common unity pthread sodium
+      LABEL   ci)
+endif()
+
 # dawn-admin's admin-password check: only an admin's right password passes.
 # The admin socket's other dependencies are stubbed.  Built with auth (the
 # WebUI), like the admin socket itself.
@@ -2704,6 +2715,16 @@ if(ENABLE_WEBUI)
    dawn_add_unit_test(test_webui_change_password
       SOURCES test_webui_change_password.c
               ${SRC_ROOT}/src/webui/webui_admin.c
+              ${SRC_ROOT}/src/auth/auth_crypto.c
+              ${AUTH_DB_SOURCES}
+      LIBS    dawn_common unity sqlite3 pthread m stemmer sodium ${JSONC_LIBRARIES}
+      LABEL   ci)
+
+   # The WebUI login's credential check: only the right password opens a
+   # session, and an unknown name is refused exactly as a wrong password is.
+   dawn_add_unit_test(test_webui_login_check
+      SOURCES test_webui_login_check.c
+              ${SRC_ROOT}/src/webui/webui_login_check.c
               ${SRC_ROOT}/src/auth/auth_crypto.c
               ${AUTH_DB_SOURCES}
       LIBS    dawn_common unity sqlite3 pthread m stemmer sodium ${JSONC_LIBRARIES}

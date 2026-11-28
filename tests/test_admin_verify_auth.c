@@ -24,7 +24,6 @@
 
 #define ADMIN_SOCKET_INTERNAL_ALLOWED
 
-#include <sodium.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -104,17 +103,6 @@ static void test_password_below_minimum_length_is_refused(void) {
    TEST_ASSERT_NOT_EQUAL_INT(SUCCESS, verify(ADMIN_NAME, "", &auth_size));
 }
 
-/* An unknown user or a non-admin is checked against the dummy hash so the
- * reply takes as long as a real check.  That holds only if libsodium accepts
- * the string and does the full work: a malformed one is refused at once. */
-static void test_dummy_hash_is_well_formed(void) {
-   /* libsodium declares its argument as a full crypto_pwhash_STRBYTES buffer. */
-   char hash[crypto_pwhash_STRBYTES] = { 0 };
-   TEST_ASSERT_TRUE(sizeof(AUTH_DUMMY_PASSWORD_HASH) <= sizeof(hash));
-   memcpy(hash, AUTH_DUMMY_PASSWORD_HASH, sizeof(AUTH_DUMMY_PASSWORD_HASH));
-   TEST_ASSERT_EQUAL_INT(0, crypto_pwhash_str_needs_rehash(hash, AUTH_OPSLIMIT, AUTH_MEMLIMIT));
-}
-
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_admin_with_right_password_passes);
@@ -122,6 +110,5 @@ int main(void) {
    RUN_TEST(test_non_admin_with_right_password_is_refused);
    RUN_TEST(test_unknown_user_is_refused);
    RUN_TEST(test_password_below_minimum_length_is_refused);
-   RUN_TEST(test_dummy_hash_is_well_formed);
    return UNITY_END();
 }
