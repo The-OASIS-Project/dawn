@@ -807,6 +807,7 @@ if(ENABLE_WEBUI)
         src/webui/webui_protocol.c
         src/webui/webui_user_action.c
         src/webui/webui_login_cookie.c
+        src/webui/webui_login_check.c
         src/webui/webui_settings.c
         src/webui/webui_tools.c
         src/webui/webui_images.c

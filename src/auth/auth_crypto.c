@@ -23,11 +23,16 @@
 
 #include "auth/auth_crypto.h"
 
+#define AUTH_CRYPTO_INTERNAL_ALLOWED
+#include "auth/auth_crypto_internal.h"
+#undef AUTH_CRYPTO_INTERNAL_ALLOWED
+
 #include <errno.h>
 #include <semaphore.h>
 #include <string.h>
 #include <time.h>
 
+#include "auth/auth_db.h"
 #include "logging.h"
 
 /* Hash semaphore to limit concurrent Argon2id operations */
@@ -139,14 +144,16 @@ int auth_hash_password(const char *password, char hash_out[AUTH_HASH_LEN]) {
    return AUTH_CRYPTO_SUCCESS;
 }
 
-bool auth_verify_password(const char *stored_hash, const char *password) {
+/* Private: two strings can be swapped unnoticed, so callers go through the
+ * two functions below, which can't be. */
+static bool verify_password(const char stored_hash[crypto_pwhash_STRBYTES], const char *password) {
    if (!s_initialized) {
-      OLOG_ERROR("auth_verify_password: not initialized");
+      OLOG_ERROR("verify_password: not initialized");
       return false;
    }
 
-   if (!stored_hash || !password) {
-      OLOG_ERROR("auth_verify_password: NULL argument");
+   /* No log for a NULL password: a client can send one (a JSON null). */
+   if (!password) {
       return false;
    }
 
@@ -158,6 +165,21 @@ bool auth_verify_password(const char *stored_hash, const char *password) {
    int result = crypto_pwhash_str_verify(stored_hash, password, strlen(password));
 
    return (result == 0);
+}
+
+bool auth_user_password_matches(const struct auth_user *user, const char *password) {
+   if (!user) {
+      OLOG_ERROR("auth_user_password_matches: NULL user");
+      return false;
+   }
+   return verify_password(user->password_hash, password);
+}
+
+bool auth_password_matches_nobody(const char *password) {
+   /* libsodium reads its hash argument as a full crypto_pwhash_STRBYTES buffer. */
+   static const char dummy_hash[crypto_pwhash_STRBYTES] = AUTH_DUMMY_PASSWORD_HASH;
+   (void)verify_password(dummy_hash, password);
+   return false;
 }
 
 int auth_generate_token(char token_out[AUTH_TOKEN_LEN]) {

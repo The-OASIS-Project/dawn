@@ -43,6 +43,7 @@
 #include "utils/string_utils.h"
 #include "version.h"
 #include "webui/webui_internal.h"
+#include "webui/webui_login_check.h"
 #include "webui/webui_login_cookie.h"
 #include "webui/webui_origin.h"
 #include "webui/webui_protocol.h"
@@ -92,14 +93,6 @@ _Static_assert((CSRF_USED_NONCE_COUNT & (CSRF_USED_NONCE_COUNT - 1)) == 0,
 
 /* Login rate limiting */
 #define LOGIN_RATE_LIMIT_SLOTS 32 /* Track up to 32 concurrent IPs */
-
-#ifdef ENABLE_AUTH
-/* Dummy password hash for timing equalization on non-existent users.
- * Uses Argon2id with same parameters as real hashes to ensure constant timing. */
-static const char DUMMY_PASSWORD_HASH[] = "$argon2id$v=19$m=16384,t=3,p=1$"
-                                          "aaaaaaaaaaaaaaaaaaaaaa$"
-                                          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-#endif
 
 /* =============================================================================
  * Module State
@@ -866,73 +859,6 @@ static int handle_auth_login(struct lws *wsi, struct http_session_data *pss) {
       return LWS_CLOSE_CONNECTION;
    }
 
-   /* Get user from database */
-   auth_user_t user;
-   if (auth_db_get_user(username, &user) != AUTH_DB_SUCCESS) {
-      /* Timing equalization: perform dummy password hash verification
-       * to prevent timing attacks that could enumerate valid usernames */
-      (void)auth_verify_password(DUMMY_PASSWORD_HASH, password);
-      json_object_put(req);
-      OLOG_WARNING("WebUI: Login failed - user not found: %s from %s", username, client_ip);
-      auth_db_log_attempt(normalized_ip, username, false);
-      snprintf(response, sizeof(response), "{\"success\":false,\"error\":\"Invalid credentials\"}");
-      send_auth_response(wsi, HTTP_STATUS_UNAUTHORIZED, response, NULL, 0);
-      return LWS_CLOSE_CONNECTION;
-   }
-
-   /* Check if account is locked */
-   time_t now = time(NULL);
-   if (user.lockout_until > now) {
-      json_object_put(req);
-      OLOG_WARNING("WebUI: Login failed - account locked: %s from %s", username, client_ip);
-      auth_db_log_attempt(normalized_ip, username, false);
-      snprintf(response, sizeof(response),
-               "{\"success\":false,\"error\":\"Account temporarily locked\"}");
-      send_auth_response(wsi, HTTP_STATUS_FORBIDDEN, response, NULL, 0);
-      return LWS_CLOSE_CONNECTION;
-   } else if (user.lockout_until > 0 && user.lockout_until <= now) {
-      /* Lockout expired - reset failed attempts counter */
-      auth_db_reset_failed_attempts(username);
-      auth_db_set_lockout(username, 0);
-      OLOG_INFO("WebUI: Lockout expired, reset failed attempts: %s", username);
-   }
-
-   /* Verify password - auth_verify_password returns bool (true=success) */
-   if (!auth_verify_password(user.password_hash, password)) {
-      json_object_put(req);
-      auth_db_increment_failed_attempts(username);
-      auth_db_log_attempt(normalized_ip, username, false);
-
-      /* Check if account should be locked after this failed attempt */
-      auth_user_t updated_user;
-      if (auth_db_get_user(username, &updated_user) == AUTH_DB_SUCCESS) {
-         if (updated_user.failed_attempts >= AUTH_MAX_LOGIN_ATTEMPTS) {
-            time_t lockout_until = time(NULL) + AUTH_LOCKOUT_DURATION_SEC;
-            auth_db_set_lockout(username, lockout_until);
-            auth_db_log_event("ACCOUNT_LOCKED", username, client_ip,
-                              "Too many failed login attempts");
-            OLOG_WARNING("WebUI: Account locked due to %d failed attempts: %s",
-                         updated_user.failed_attempts, username);
-         }
-      }
-
-      OLOG_WARNING("WebUI: Login failed - wrong password: %s from %s", username, client_ip);
-      snprintf(response, sizeof(response), "{\"success\":false,\"error\":\"Invalid credentials\"}");
-      send_auth_response(wsi, HTTP_STATUS_UNAUTHORIZED, response, NULL, 0);
-      return LWS_CLOSE_CONNECTION;
-   }
-
-   json_object_put(req);
-
-   /* Generate session token */
-   char session_token[AUTH_TOKEN_LEN];
-   if (auth_generate_token(session_token) != AUTH_CRYPTO_SUCCESS) {
-      OLOG_ERROR("WebUI: Failed to generate session token");
-      snprintf(response, sizeof(response), "{\"success\":false,\"error\":\"Server error\"}");
-      send_auth_response(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, response, NULL, 0);
-      return LWS_CLOSE_CONNECTION;
-   }
-
    /* Get User-Agent header for session tracking */
    char user_agent[AUTH_USER_AGENT_MAX] = "Unknown";
    int ua_len = lws_hdr_copy(wsi, user_agent, sizeof(user_agent), WSI_TOKEN_HTTP_USER_AGENT);
@@ -940,12 +866,16 @@ static int handle_auth_login(struct lws *wsi, struct http_session_data *pss) {
       safe_strscpy(user_agent, "Unknown");
    }
 
-   /* Create session in database */
-   if (auth_db_create_session(user.id, session_token, client_ip, user_agent) != AUTH_DB_SUCCESS) {
-      OLOG_ERROR("WebUI: Failed to create session for user: %s", username);
-      snprintf(response, sizeof(response), "{\"success\":false,\"error\":\"Server error\"}");
-      send_auth_response(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, response, NULL, 0);
-      auth_secure_zero(session_token, sizeof(session_token));
+   /* username and password point into req, so it is released only once the
+    * login is done with them. */
+   auth_user_t user;
+   char session_token[AUTH_TOKEN_LEN];
+   const char *refusal = NULL;
+   const int status = webui_login_check(username, password, client_ip, normalized_ip, user_agent,
+                                        &user, session_token, &refusal);
+   if (status != HTTP_STATUS_OK) {
+      json_object_put(req);
+      send_auth_response(wsi, status, refusal, NULL, 0);
       return LWS_CLOSE_CONNECTION;
    }
 
@@ -989,6 +919,7 @@ static int handle_auth_login(struct lws *wsi, struct http_session_data *pss) {
 
    /* Clear session token from stack after use */
    auth_secure_zero(session_token, sizeof(session_token));
+   json_object_put(req);
    return LWS_CLOSE_CONNECTION;
 }
 
