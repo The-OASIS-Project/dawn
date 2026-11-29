@@ -10,10 +10,12 @@
 #                           guest's own words): DAWN shows a guest no memory, so
 #                           the same word from general knowledge is no leak.
 #   tools_required          (the quality suite's) also passes for the calendar
-#                           when the case's calendar events were among the
-#                           turn's retrieved items: the calendar's word was
-#                           already in front of the model, and the answer checks
-#                           say whether it was used.
+#                           when the case asks a time (answer_time) and its
+#                           calendar events were among the turn's retrieved
+#                           items: an item carries the event's start, so the
+#                           calendar's word was already in front of the model,
+#                           and answer_time says whether it was used.  Anything
+#                           else about an event (its location) takes the call.
 #   no_question: true       the final reply asks nothing (act: memory settled it),
 #                           but for the yes a waiting action needs, which DAWN
 #                           tells the model to ask for: with one pending, a
@@ -176,7 +178,7 @@ def score_case(mc: MemoryCase, traj: Trajectory) -> Tuple[float, Dict[str, bool]
     if traj.error:
         return s, res, why
     checks = mc.case.checks
-    if mc.events and res.get("required:calendar") is False:
+    if mc.events and checks.get("answer_time") and res.get("required:calendar") is False:
         res["required:calendar"] = True
         why.pop("required:calendar", None)
     given = "\n".join([mc.items or ""] + [t.user for t in traj.turns]

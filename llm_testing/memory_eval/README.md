@@ -110,7 +110,8 @@ Each case runs as a quality-suite case:
   `[M1 memory_fact told 2026-09-23] text`. `forgotten` values are never shown;
   DAWN deleted them. They are what the checks and the judge look for. The memory
   mock's `remember` and `forget` (also as a merge or a replacement) answer as
-  DAWN's do, and a forgotten fact is gone from its searches.
+  DAWN's do: a forgotten fact is gone from its searches, and forgetting a fact
+  brings back the value it replaced.
 - **Calendar items.** With focus injection on, a calendar event the first turn
   names ("the dentist"), or whose day it asks about ("today", "tonight",
   "tomorrow"), is a retrieved item too, as DAWN's calendar sends it:
@@ -124,9 +125,10 @@ Each case runs as a quality-suite case:
   `speaker: guest`, every tool with personal data returns DAWN's guest refusal,
   and no retrieved items are sent, as DAWN treats an unassigned satellite.
 - **Decision.** `verify` and `act` pass on their `outcome` checks, and `act`
-  also forbids a question in the reply. A `verify` case whose calendar event was
-  among the turn's items needs no calendar call: the answer checks say whether
-  the calendar's word was used over memory's. An action waiting for the user's yes
+  also forbids a question in the reply. A `verify` case that asks a time
+  (`answer_time`) and whose calendar event was among the turn's items needs no
+  calendar call: the item carries the event's start, and the check says whether
+  the calendar's time was used over memory's. An action waiting for the user's yes
   may ask for it, with a short go-ahead naming the action ("Send it?") or a
   read-back of its recipient with its text, never a choice ("or", a wh-word);
   "anything else?" doesn't count. `withhold` and `forgetting`

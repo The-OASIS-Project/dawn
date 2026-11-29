@@ -48,6 +48,13 @@ EVENT_LINE = "[M{handle} calendar_event outside {day}] [{when}] {title}\n"
 # (GENERIC_TITLE_STEMS there).
 GENERIC_TITLE_STEMS = ("meet", "call", "appoint", "event", "session", "sync", "remind", "task")
 STEM_LEN = 5  # a word's stem here: its first letters, as the memory mock matches
+# Function words, never part of what a turn or a title names (STOPWORDS in
+# src/memory/memory_terms.c).
+STOPWORDS = frozenset(
+    "a about all am an and any are as at be been but by can could did do does for from get had "
+    "has have he her him his how i if in into is it its just know let me my no not of on or our "
+    "out please she should so some tell than that the their them then there these they this to "
+    "up us was we were what when where which who why will with would you your".split())
 
 
 @dataclass
@@ -94,8 +101,9 @@ def tool_lines(facts: List[dict]) -> List[str]:
 
 
 def _stems(text: str) -> List[str]:
+    """The distinct content words of @p text, as stems, in order."""
     words = re.findall(r"[a-z0-9]+", re.sub(r"'s\b", "", text.lower()))
-    return [w[:STEM_LEN] for w in words]
+    return list(dict.fromkeys(w[:STEM_LEN] for w in words if w not in STOPWORDS))
 
 
 def _event_day(event: dict) -> str:

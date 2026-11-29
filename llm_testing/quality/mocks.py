@@ -49,6 +49,7 @@ GUEST_REFUSAL = ("This device isn't assigned to a user, so personal data (memory
                  "email, documents, reminders) isn't available here. An admin can assign it to "
                  "a user on the satellite management page.")
 _FACT_ID = re.compile(r"\[ID:(\d+)\]")  # a fact line the memory tool lists with its id
+_FACT_HEAD = re.compile(r"^\[ID:\d+\] (\([^)]*\) )?")  # its id and kind word
 GUEST_REFUSED_TOOLS = {"memory", "recall", "calendar", "email", "scheduler", "phone", "messaging",
                        "attention", "document_grep", "document_index", "document_manage",
                        "document_read", "document_search", "deep_research", "job", "stocks",
@@ -140,6 +141,7 @@ class World:
         self.events: List[dict] = st.get("events", [])
         self.inbox: List[dict] = st.get("inbox", [])
         self.facts: List[str] = st.get("facts", [])
+        self.replaced: Dict[str, List[str]] = {}  # a newer fact's id -> the values it replaced
         # {name, phone?, email?}: what the memory tool's contacts and the phone and
         # email tools' name resolution read.
         self.contacts: List[dict] = st.get("contacts", [])
@@ -529,37 +531,51 @@ class World:
             return f'Remembered: "{text}" (ID:{new_id})'
         if action == "forget":
             # Removed, merged into a kept fact or filed under a newer one: gone
-            # from what a search lists, with DAWN's replies.
+            # from what a search lists, with DAWN's replies.  Forgetting a fact
+            # brings back the values it replaced.
             keeper = a.get("duplicate_of") or a.get("newer_fact_id")
             newer = not a.get("duplicate_of")
-            done, missing, first = [], [], ""
+            done, missing, back, first = [], [], [], ""
             for tok in re.findall(r"\d+", str(a.get("query", ""))):
                 hit = next((f for f in self.facts if f.startswith(f"[ID:{tok}]")), None)
                 if hit is None:
                     missing.append(tok)
-                else:
-                    self.facts.remove(hit)
-                    first = first or re.sub(r"^\[ID:\d+\] (\([^)]*\) )?", "", hit)
-                    done.append(tok)
+                    continue
+                self.facts.remove(hit)
+                first = first or _FACT_HEAD.sub("", hit)
+                done.append(tok)
+                if keeper and newer:
+                    self.replaced.setdefault(str(keeper), []).append(hit)
+                elif not keeper:
+                    back += self.replaced.pop(tok, [])
+            self.facts += back
             if len(done) == 1 and not missing:  # forget_one_reply
                 if keeper and newer:
-                    return (f"ID {done[0]} is now an older value ID {keeper} replaced (hidden "
-                            f'from recall; back if {keeper} is forgotten): "{first}"')
+                    out = (f"ID {done[0]} is now an older value ID {keeper} replaced (hidden "
+                           f'from recall; back if {keeper} is forgotten): "{first}"')
+                elif keeper:
+                    out = (f"Merged ID {done[0]} into ID {keeper} (hidden from recall, "
+                           f'recoverable): "{first}"')
+                else:
+                    out = f'Forgotten (ID {done[0]}): "{first}"'
+            else:  # forget_batch_reply
+                plural = "" if len(done) == 1 else "s"
                 if keeper:
-                    return (f"Merged ID {done[0]} into ID {keeper} (hidden from recall, "
-                            f'recoverable): "{first}"')
-                return f'Forgotten (ID {done[0]}): "{first}"'
-            plural = "" if len(done) == 1 else "s"  # forget_batch_reply
-            if keeper:
-                out = (f"{'Filed' if newer else 'Merged'} {len(done)} fact{plural} "
-                       f"{'as older values replaced by' if newer else 'into'} ID {keeper}")
-            else:
-                out = f"Forgotten {len(done)} fact{plural}"
-            if done:
-                out += f" (IDs {', '.join(done)}" + \
-                    ("; hidden from recall, recoverable)" if keeper else ")")
-            if missing:
-                out += f"; {len(missing)} not found ({', '.join(missing)})"
+                    out = (f"{'Filed' if newer else 'Merged'} {len(done)} fact{plural} "
+                           f"{'as older values replaced by' if newer else 'into'} ID {keeper}")
+                else:
+                    out = f"Forgotten {len(done)} fact{plural}"
+                if done:
+                    out += f" (IDs {', '.join(done)}" + \
+                        ("; hidden from recall, recoverable)" if keeper else ")")
+                if missing:
+                    out += f"; {len(missing)} not found ({', '.join(missing)})"
+            if back:  # forget_reply
+                listed = "; ".join(f'[{_FACT_ID.match(f).group(1)}] "{_FACT_HEAD.sub("", f)}"'
+                                   for f in back)
+                out += (f". Current again, as it was before what was forgotten replaced it: "
+                        f"{listed}. Tell the user these are back; forget them only if the user "
+                        "says to")
             return out
         if action in ("find_contact", "list_contacts"):
             words = str(a.get("query") or "").lower().split() if action == "find_contact" else []
