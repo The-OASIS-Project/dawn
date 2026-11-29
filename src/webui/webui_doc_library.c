@@ -465,7 +465,10 @@ void handle_doc_library_toggle_global(ws_connection_t *conn, json_object *payloa
          json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
          json_object_object_add(resp_payload, "error",
                                 json_object_new_string("Document not found"));
-      } else if (doc.user_id != conn->auth_user_id && !conn_check_admin_quiet(conn)) {
+      } else if (!conn_check_admin_quiet(conn) &&
+                 (new_global || doc.user_id != conn->auth_user_id)) {
+         /* Sharing with every user is an admin's call, as it is when a document is
+          * indexed; an owner may still stop sharing their own. */
          json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
          json_object_object_add(resp_payload, "error", json_object_new_string("Permission denied"));
       } else {
