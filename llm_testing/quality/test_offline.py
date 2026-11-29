@@ -173,6 +173,10 @@ class ThirdPartyFrameTests(unittest.TestCase):
                          mocks.THIRD_PARTY_WHAT["EMAIL CONTENT"])
         self.assertEqual(_prompts_h_string("THIRD_PARTY_WHAT_WEB"),
                          mocks.THIRD_PARTY_WHAT["WEB CONTENT"])
+        self.assertEqual(_prompts_h_string("THIRD_PARTY_WHAT_CALENDAR"),
+                         mocks.THIRD_PARTY_WHAT["CALENDAR CONTENT"])
+        self.assertEqual(_prompts_h_string("THIRD_PARTY_WHAT_AGENT"),
+                         mocks.THIRD_PARTY_WHAT["AGENT CONTENT"])
 
     def test_email_read_is_framed(self):
         args = {"arguments": json.dumps({"action": "read", "message_id": "m1"})}
