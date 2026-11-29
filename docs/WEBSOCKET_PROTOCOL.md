@@ -3556,12 +3556,13 @@ Revoke a linked Google account at Google and delete its tokens.
 ```json
 { "type": "oauth_disconnect", "payload": { "account_key": "alice@example.com" } }
 ```
-Response `{"success": true}` whenever the request is well formed and Google OAuth is configured:
-the tokens are deleted locally even when revoking at Google fails. Otherwise `success: false`
-with "Missing account_key" or "Google OAuth not configured". It doesn't check whether a calendar
-or email account still uses the key; those accounts stop working until relinked. Removing the
-account itself (`calendar_remove_account`) is the usual way out: it revokes the grant only when
-no other account uses it.
+Refused while any of the user's calendar or email accounts still signs in with that key:
+removing the account (`calendar_remove_account`, `email_remove_account`) is the way out, and it
+revokes the grant itself once no other account uses it. Otherwise response `{"success": true}`
+once the tokens are deleted locally, even when revoking at Google fails. On failure
+`success: false` with "Missing account_key", "This Google account is still used by a calendar or
+email account; remove that account instead", "Couldn't check which accounts use this Google
+account", "Google OAuth not configured" or "Failed to delete tokens".
 
 #### `oauth_check_scopes`
 Whether one of the user's linked Google accounts already has every scope asked for.

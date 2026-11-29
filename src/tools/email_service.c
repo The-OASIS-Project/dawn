@@ -518,6 +518,9 @@ int email_service_remove_account(int64_t account_id) {
             if (revoke_rc != 0)
                OLOG_WARNING("email: OAuth revocation failed for '%s' (tokens deleted locally)",
                             acct.oauth_account_key);
+         } else {
+            /* Config missing: delete the tokens locally without revoking. */
+            oauth_delete_tokens(acct.user_id, "google", acct.oauth_account_key);
          }
       }
    }

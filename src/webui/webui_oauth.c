@@ -28,9 +28,16 @@
 #include <sodium.h>
 #include <string.h>
 
+#include "dawn_error.h"
 #include "logging.h"
 #include "tools/oauth_client.h"
 #include "webui/webui_internal.h"
+#ifdef DAWN_ENABLE_CALENDAR_TOOL
+#include "tools/calendar_db.h"
+#endif
+#ifdef DAWN_ENABLE_EMAIL_TOOL
+#include "tools/email_db.h"
+#endif
 
 /* =============================================================================
  * Known Google scope prefixes for validation
@@ -235,6 +242,58 @@ void handle_oauth_exchange_code(ws_connection_t *conn, json_object *payload) {
  * Disconnect
  * ============================================================================= */
 
+/* Whether a calendar or email account of the user still signs in with this
+ * grant.  Both kinds share one token row per Google account, so revoking it
+ * under a live account breaks that account until it is re-authorized; removing
+ * an account revokes the grant itself once nothing else uses it. */
+static int oauth_key_in_use(int user_id, const char *account_key, bool *in_use) {
+   *in_use = false;
+#ifdef DAWN_ENABLE_CALENDAR_TOOL
+   calendar_account_t cal[CALENDAR_MAX_ACCOUNTS];
+   int ncal = 0;
+   int cal_rc = calendar_db_account_list(user_id, cal, CALENDAR_MAX_ACCOUNTS, &ncal);
+   for (int i = 0; cal_rc == SUCCESS && i < ncal; i++) {
+      if (strcmp(cal[i].auth_type, "oauth") == 0 &&
+          strcmp(cal[i].oauth_account_key, account_key) == 0) {
+         *in_use = true;
+      }
+   }
+   sodium_memzero(cal, sizeof(cal));
+   if (cal_rc != SUCCESS) {
+      return FAILURE;
+   }
+#endif
+#ifdef DAWN_ENABLE_EMAIL_TOOL
+   email_account_t email[EMAIL_MAX_ACCOUNTS];
+   int nemail = 0;
+   int email_rc = email_db_account_list(user_id, email, EMAIL_MAX_ACCOUNTS, &nemail);
+   for (int i = 0; email_rc == SUCCESS && i < nemail; i++) {
+      if (strcmp(email[i].auth_type, "oauth") == 0 &&
+          strcmp(email[i].oauth_account_key, account_key) == 0) {
+         *in_use = true;
+      }
+   }
+   sodium_memzero(email, sizeof(email));
+   if (email_rc != SUCCESS) {
+      return FAILURE;
+   }
+#endif
+   return SUCCESS;
+}
+
+/* Why a disconnect can't go ahead, or NULL when it can. */
+static const char *oauth_disconnect_refusal(int user_id, const char *account_key) {
+   bool in_use = false;
+   if (oauth_key_in_use(user_id, account_key, &in_use) != SUCCESS) {
+      return "Couldn't check which accounts use this Google account";
+   }
+   if (in_use) {
+      return "This Google account is still used by a calendar or email account; remove that "
+             "account instead";
+   }
+   return NULL;
+}
+
 void handle_oauth_disconnect(ws_connection_t *conn, json_object *payload) {
    if (!conn_require_auth(conn))
       return;
@@ -244,9 +303,14 @@ void handle_oauth_disconnect(ws_connection_t *conn, json_object *payload) {
    json_object *resp_payload = json_object_new_object();
 
    json_object *key_obj;
+   const char *refusal = NULL;
    if (!json_object_object_get_ex(payload, "account_key", &key_obj)) {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
       json_object_object_add(resp_payload, "error", json_object_new_string("Missing account_key"));
+   } else if ((refusal = oauth_disconnect_refusal(conn->auth_user_id,
+                                                  json_object_get_string(key_obj))) != NULL) {
+      json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
+      json_object_object_add(resp_payload, "error", json_object_new_string(refusal));
    } else {
       /* Scope field is unused for revocation — only endpoints/credentials matter */
       oauth_provider_config_t google;
@@ -256,12 +320,16 @@ void handle_oauth_disconnect(ws_connection_t *conn, json_object *payload) {
                                 json_object_new_string("Google OAuth not configured"));
       } else {
          const char *account_key = json_object_get_string(key_obj);
+         /* A failed revoke at Google is logged by the client and the tokens are
+          * deleted anyway; a non-zero return means the local delete failed. */
          int rc = oauth_revoke_and_delete(&google, conn->auth_user_id, account_key);
          if (rc != 0) {
-            OLOG_WARNING("OAuth revocation failed for user %d key %s (tokens deleted locally)",
-                         conn->auth_user_id, account_key);
+            OLOG_ERROR("OAuth disconnect: deleting tokens failed for user %d key %s",
+                       conn->auth_user_id, account_key);
+            json_object_object_add(resp_payload, "error",
+                                   json_object_new_string("Failed to delete tokens"));
          }
-         json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
+         json_object_object_add(resp_payload, "success", json_object_new_boolean(rc == 0));
       }
       sodium_memzero(&google, sizeof(google));
    }

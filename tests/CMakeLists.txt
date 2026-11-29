@@ -2731,6 +2731,18 @@ if(ENABLE_WEBUI)
       LABEL   ci)
 endif()
 
+# The WebUI's oauth_disconnect request: refused while a calendar or email
+# account still uses the Google account.  Built with the WebUI and both tools.
+if(ENABLE_WEBUI AND DAWN_ENABLE_CALENDAR_TOOL AND DAWN_ENABLE_EMAIL_TOOL)
+   dawn_add_unit_test(test_webui_oauth_disconnect
+      SOURCES test_webui_oauth_disconnect.c
+              ${SRC_ROOT}/src/webui/webui_oauth.c
+      LIBS    dawn_common unity sodium ${JSONC_LIBRARIES}
+      LABEL   ci)
+   target_compile_definitions(test_webui_oauth_disconnect
+      PRIVATE DAWN_ENABLE_CALENDAR_TOOL DAWN_ENABLE_EMAIL_TOOL)
+endif()
+
 # A tool's config section survives a settings save: the registry refuses a
 # parser with no writer, and a writer writes back what the parser read.
 dawn_add_unit_test(test_tool_config_roundtrip
