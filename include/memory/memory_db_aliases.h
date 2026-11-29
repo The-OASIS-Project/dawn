@@ -721,8 +721,7 @@ int memory_db_entity_alias_existing_user_to_self(int user_id, bool *out_aliased)
 /**
  * @brief Resolve a pending merge proposal.
  *
- * On @p approved = true, runs both writes inside a single BEGIN IMMEDIATE
- * transaction:
+ * On @p approved = true, in this order:
  *   1. memory_db_entity_alias_link with reason="operator-approved-from-proposal"
  *   2. UPDATE memory_entity_merge_proposals SET resolved_at = now(),
  *      resolution = 'approved'

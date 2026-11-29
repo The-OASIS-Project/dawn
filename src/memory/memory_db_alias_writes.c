@@ -1613,120 +1613,67 @@ int memory_db_proposal_resolve(int user_id,
    if (proposal_id <= 0)
       return MEMORY_DB_FAILURE;
 
-   /* Race-discipline (Ckpt 5 fold-in for arch-M2 / emb-L4):
-    *
-    *   Phase 1: claim the proposal atomically — UPDATE …
-    *   resolution=? WHERE resolved_at IS NULL inside BEGIN IMMEDIATE +
-    *   COMMIT, capturing changes().  If changes()==0 a concurrent operator
-    *   resolved it first and we return NOT_FOUND with no further side
-    *   effects.
-    *
-    *   Phase 2: only when changes()==1 AND approved==true, call
-    *   memory_db_entity_alias_link.  If alias_link fails post-claim, the
-    *   proposal stays stamped resolved="approved" but no link materialized
-    *   — log loudly so an operator can split-and-reproposal-or-reject; the
-    *   row is still in a clean closed state.
-    *
-    * Inverted ordering vs Ckpt 4 fold-in: previously alias_link ran first
-    * and a no-op UPDATE risked leaving an orphan alias.  Claim-first
-    * eliminates the orphan-on-success-with-noop-update window. */
-
-   /* Phase 1: claim. */
+   /* Link first, then stamp: a link that refuses (the source has dependents, an
+    * entity is gone) leaves the proposal open, so the user can reject it.  The
+    * link runs its own transaction and takes the lock itself, so it can't share
+    * one with the stamp. */
    AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
-
-   /* BEGIN IMMEDIATE so we hold the reserved-lock across the load+update
-    * pair; this is also the explicit signal that we're stamping ownership
-    * before any later side effect. */
-   if (sqlite3_exec(s_db.db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) {
-      AUTH_DB_UNLOCK();
-      return MEMORY_DB_FAILURE;
-   }
-
-   /* Load source/target so we can fire alias_link after commit. */
    sqlite3_stmt *load = NULL;
    if (sqlite3_prepare_v2(s_db.db,
                           "SELECT source_entity_id, target_entity_id "
                           "FROM memory_entity_merge_proposals "
                           "WHERE id = ? AND user_id = ? AND resolved_at IS NULL",
                           -1, &load, NULL) != SQLITE_OK) {
-      sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
       AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
    sqlite3_bind_int64(load, 1, proposal_id);
    sqlite3_bind_int(load, 2, user_id);
-
    int rc = sqlite3_step(load);
-   if (rc == SQLITE_DONE) {
-      sqlite3_finalize(load);
-      sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
-      AUTH_DB_UNLOCK();
-      return MEMORY_DB_NOT_FOUND;
-   }
-   if (rc != SQLITE_ROW) {
-      sqlite3_finalize(load);
-      sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
-      AUTH_DB_UNLOCK();
-      return MEMORY_DB_FAILURE;
-   }
-   int64_t source_id = sqlite3_column_int64(load, 0);
-   int64_t target_id = sqlite3_column_int64(load, 1);
+   int64_t source_id = rc == SQLITE_ROW ? sqlite3_column_int64(load, 0) : 0;
+   int64_t target_id = rc == SQLITE_ROW ? sqlite3_column_int64(load, 1) : 0;
    sqlite3_finalize(load);
-
-   /* Stamp resolved_at + resolution.  Idempotent against concurrent
-    * resolvers via the resolved_at IS NULL predicate. */
-   sqlite3_stmt *upd = NULL;
-   if (sqlite3_prepare_v2(s_db.db,
-                          "UPDATE memory_entity_merge_proposals "
-                          "SET resolved_at = strftime('%s','now'), resolution = ? "
-                          "WHERE id = ? AND user_id = ? AND resolved_at IS NULL",
-                          -1, &upd, NULL) != SQLITE_OK) {
-      sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
-      AUTH_DB_UNLOCK();
-      return MEMORY_DB_FAILURE;
-   }
-   sqlite3_bind_text(upd, 1, approved ? "approved" : "rejected", -1, SQLITE_STATIC);
-   sqlite3_bind_int64(upd, 2, proposal_id);
-   sqlite3_bind_int(upd, 3, user_id);
-   rc = sqlite3_step(upd);
-   int changes = sqlite3_changes(s_db.db);
-   sqlite3_finalize(upd);
-
-   if (rc != SQLITE_DONE) {
-      sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
-      AUTH_DB_UNLOCK();
-      return MEMORY_DB_FAILURE;
-   }
-   if (changes == 0) {
-      /* Lost the race — another operator stamped the row between our load
-       * and our UPDATE (only possible if BEGIN IMMEDIATE was deferred or
-       * if a non-AUTH_DB_LOCK writer beat us — rare in practice but the
-       * predicate guards correctness either way). */
-      sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
-      AUTH_DB_UNLOCK();
-      return MEMORY_DB_NOT_FOUND;
-   }
-   if (sqlite3_exec(s_db.db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
-      AUTH_DB_UNLOCK();
-      return MEMORY_DB_FAILURE;
-   }
    AUTH_DB_UNLOCK();
+   if (rc == SQLITE_DONE)
+      return MEMORY_DB_NOT_FOUND;
+   if (rc != SQLITE_ROW)
+      return MEMORY_DB_FAILURE;
 
-   /* Phase 2: on approve, materialize the alias link.  If this fails
-    * after a successful claim the proposal stays stamped but no alias was
-    * created — log loudly so an operator can intervene. */
    int64_t link_id = 0;
    if (approved) {
       int link_rc = memory_db_entity_alias_link(user_id, source_id, target_id, "soft",
                                                 "operator-approved-from-proposal", -1.0f, NULL,
                                                 &link_id);
       if (link_rc != MEMORY_DB_SUCCESS) {
-         OLOG_WARNING("memory_db_alias: proposal %lld claimed approved but alias_link failed "
-                      "(rc=%d, source=%lld, target=%lld) — proposal stays stamped, no alias "
-                      "materialized; operator may need to manually re-link or split",
+         OLOG_WARNING("memory_db_alias: proposal %lld not approved, alias_link refused "
+                      "(rc=%d, source=%lld, target=%lld); it stays open",
                       (long long)proposal_id, link_rc, (long long)source_id, (long long)target_id);
          return MEMORY_DB_FAILURE;
       }
+   }
+
+   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+   int result = MEMORY_DB_FAILURE;
+   sqlite3_stmt *upd = NULL;
+   if (sqlite3_prepare_v2(s_db.db,
+                          "UPDATE memory_entity_merge_proposals "
+                          "SET resolved_at = strftime('%s','now'), resolution = ? "
+                          "WHERE id = ? AND user_id = ? AND resolved_at IS NULL",
+                          -1, &upd, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(upd, 1, approved ? "approved" : "rejected", -1, SQLITE_STATIC);
+      sqlite3_bind_int64(upd, 2, proposal_id);
+      sqlite3_bind_int(upd, 3, user_id);
+      if (sqlite3_step(upd) == SQLITE_DONE)
+         result = sqlite3_changes(s_db.db) > 0 ? MEMORY_DB_SUCCESS : MEMORY_DB_NOT_FOUND;
+   }
+   sqlite3_finalize(upd);
+   AUTH_DB_UNLOCK();
+   if (result != MEMORY_DB_SUCCESS) {
+      if (link_id > 0) {
+         OLOG_ERROR("memory_db_alias: proposal %lld linked (link %lld) but not stamped",
+                    (long long)proposal_id, (long long)link_id);
+      }
+      return result;
    }
 
    if (out_link_id)

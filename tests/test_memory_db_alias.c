@@ -2177,6 +2177,38 @@ static void test_proposal_resolve_approved_creates_alias(void) {
    TEST_ASSERT_GREATER_THAN(0, get_proposal_resolved_at(prop2));
 }
 
+static void test_proposal_resolve_failed_link_stays_pending(void) {
+   /* An approve whose link refuses (the source has a dependent alias) leaves
+    * the proposal open and listed, with no merge made. */
+   int64_t dependent = insert_entity_typed(g_test_user_id, "Dependent", "thing");
+   int64_t source = insert_entity_typed(g_test_user_id, "Source", "thing");
+   int64_t target = insert_entity_typed(g_test_user_id, "Target", "thing");
+   int64_t link1 = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_entity_alias_link(g_test_user_id, dependent, source, "soft",
+                                                     "operator", 0.0f, NULL, &link1));
+   int64_t prop = insert_proposal(g_test_user_id, source, target, 0.78, 100, NULL);
+
+   int64_t link_id = 0;
+   int rc = memory_db_proposal_resolve(g_test_user_id, prop, /* approved */ true, &link_id);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_FAILURE, rc);
+   TEST_ASSERT_EQUAL_INT64(0, link_id);
+   TEST_ASSERT_EQUAL_INT64(0, get_entity_canonical_id(source));
+   TEST_ASSERT_EQUAL_INT64(0, get_proposal_resolved_at(prop));
+
+   memory_alias_proposal_row_t rows[8];
+   int count = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_proposal_list_pending(g_test_user_id, rows, 8, &count));
+   TEST_ASSERT_EQUAL_INT(1, count);
+   TEST_ASSERT_EQUAL_INT64(prop, rows[0].proposal_id);
+
+   /* Still open, so it can be rejected. */
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_proposal_resolve(g_test_user_id, prop, false, NULL));
+   TEST_ASSERT_GREATER_THAN(0, get_proposal_resolved_at(prop));
+}
+
 static void test_entity_list_for_admin_canonical_only_default(void) {
    int64_t canonical = insert_entity_typed(g_test_user_id, "Canon", "person");
    int64_t alias = insert_entity_typed(g_test_user_id, "AliasOfCanon", "person");
@@ -4107,6 +4139,7 @@ int main(void) {
    RUN_TEST(test_summary_list_window_asc_returns_oldest_first);
    RUN_TEST(test_proposal_list_returns_pending_only);
    RUN_TEST(test_proposal_resolve_approved_creates_alias);
+   RUN_TEST(test_proposal_resolve_failed_link_stays_pending);
 
    /* Ckpt 5: alias_summary helper + LLM-tool integration smoke */
    RUN_TEST(test_alias_summary_returns_alias_canonical_pairs);
