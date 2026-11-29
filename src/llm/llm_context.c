@@ -829,6 +829,21 @@ static void calibrate_locked(session_token_tracking_t *t, int prompt, int64_t co
    t->pending_estimate = 0;
 }
 
+static __thread uint32_t t_usage_session = LLM_USAGE_NO_SESSION;
+
+uint32_t llm_context_set_usage_session(uint32_t session_id) {
+   const uint32_t previous = t_usage_session;
+   t_usage_session = session_id;
+   return previous;
+}
+
+uint32_t llm_context_usage_session(const session_t *session) {
+   if (session) {
+      return session->session_id;
+   }
+   return t_usage_session;
+}
+
 void llm_context_update_usage(uint32_t session_id, const llm_usage_report_t *usage) {
    if (!usage) {
       return;
@@ -854,7 +869,11 @@ void llm_context_update_usage(uint32_t session_id, const llm_usage_report_t *usa
 
    pthread_mutex_lock(&s_state.mutex);
 
-   session_token_tracking_t *tracking = get_session_tracking(session_id, true);
+   /* A call on no session's behalf (extraction, a detached side call) adds to
+    * no session's totals. */
+   session_token_tracking_t *tracking = session_id == LLM_USAGE_NO_SESSION
+                                            ? NULL
+                                            : get_session_tracking(session_id, true);
    if (tracking) {
       tracking->total_prompt_tokens += prompt_tokens;
       tracking->total_completion_tokens += completion_tokens;

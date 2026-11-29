@@ -277,6 +277,8 @@ static void test_row_reader(void) {
    /* Legacy cloud rows: the provider from the model's prefix, else none of its own. */
    llm_selection_from_row("cloud", "", "gpt-5", "", "", &c);
    TEST_ASSERT_EQUAL(CLOUD_PROVIDER_OPENAI, c.cloud_provider);
+   llm_selection_from_row("cloud", "", "o3", "", "", &c); /* a bare o-series id */
+   TEST_ASSERT_EQUAL(CLOUD_PROVIDER_OPENAI, c.cloud_provider);
    llm_selection_from_row("cloud", "OpenRouter", "anthropic/claude-x", "", "", &c);
    TEST_ASSERT_EQUAL(CLOUD_PROVIDER_OPENROUTER, c.cloud_provider);
    llm_selection_from_row("cloud", "none", "mystery", "", "", &c);

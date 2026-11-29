@@ -67,6 +67,35 @@ static void namemap_translate_arg(struct json_object *args, const char *key) {
       json_object_object_add(args, key, json_object_new_string(graph)); /* replaces existing key */
    }
 }
+
+/* Whether a cbm argument the model gave names a project @p uid may see: their
+ * own or a global one.  `project` is the whole value; a `qualified_name` names
+ * a project only before its first '.' (a bare one is a symbol, not a project).
+ * Absent is fine; anything else (another user's project, an unknown name, a
+ * failed lookup) is not, so a refusal doesn't tell which. */
+static bool cbm_arg_visible(int64_t uid, struct json_object *args, const char *key, bool prefix) {
+   struct json_object *v = NULL;
+   if (!json_object_object_get_ex(args, key, &v)) {
+      return true;
+   }
+   if (!json_object_is_type(v, json_type_string)) {
+      return false;
+   }
+   const char *value = json_object_get_string(v);
+   const char *dot = prefix ? strchr(value, '.') : NULL;
+   if (prefix && dot == NULL) {
+      return true;
+   }
+   const size_t len = dot != NULL ? (size_t)(dot - value) : strlen(value);
+   char name[CODE_PROJECT_NAME_MAX];
+   if (len == 0 || len >= sizeof(name)) {
+      return false;
+   }
+   memcpy(name, value, len);
+   name[len] = '\0';
+   bool visible = false;
+   return code_project_db_check_visible(uid, name, &visible) == AUTH_DB_SUCCESS && visible;
+}
 #endif
 
 /* One registered bridged tool. */
@@ -244,6 +273,14 @@ static char *mcp_bridge_dispatch(mcp_slot_t *slot,
     * into cbm's path-derived namespace so the on-disk slug/paths never have to be
     * known (or seen) by the LLM (the result is scrubbed symmetrically below). */
    if (strcmp(slot->server_alias, "cbm") == 0) {
+      /* A project the model names is checked like the one filled in below:
+       * cbm holds every user's graphs. */
+      if (!cbm_arg_visible(uid, args, "project", false) ||
+          !cbm_arg_visible(uid, args, "qualified_name", true)) {
+         json_object_put(args);
+         json_object_put(p);
+         return dispatch_error(should_respond, "No such project.");
+      }
       struct json_object *existing = NULL;
       if (!json_object_object_get_ex(args, "project", &existing)) {
          char active[64] = { 0 };

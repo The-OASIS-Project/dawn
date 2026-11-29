@@ -30,6 +30,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <sodium.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -279,7 +280,9 @@ pthread_mutex_t tts_mutex = PTHREAD_MUTEX_INITIALIZER;
 // Define the shared variables for LLM thread state
 pthread_mutex_t llm_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_t llm_thread;
-volatile int llm_processing = 0;     // Flag: 1 if LLM thread is running, 0 otherwise
+/* 1 while the LLM thread runs, else 0.  Atomic: the TTS thread reads it
+ * (is_llm_processing). */
+_Atomic int llm_processing = 0;
 struct timeval pipeline_start_time;  // Track when pipeline processing starts
 
 /* Vision is handled by native tool calling - viewing tool captures and streaming code

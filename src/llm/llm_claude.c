@@ -337,7 +337,7 @@ static char *claude_chat_completion_once(struct json_object *conversation_histor
          .cache_missed_tokens = missed_tokens,
          .drops = &drops,
       };
-      llm_context_update_usage(session ? session->session_id : 0, &usage);
+      llm_context_update_usage(llm_context_usage_session(session), &usage);
    }
 
    /* The reply is its text blocks; a model that can't turn thinking off may put

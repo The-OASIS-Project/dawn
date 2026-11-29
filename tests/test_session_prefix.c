@@ -61,10 +61,12 @@
 dawn_config_t g_config;
 
 /* ---- stubs for the compaction's runtime (session_compaction.c) ---- */
-static bool s_over;             /* the history reaches its threshold */
-static const char *s_summary;   /* what the summarizer writes */
-static char s_summarized[4096]; /* what it was given */
-static int s_noted_tokens = -1; /* the tracked count after a compaction */
+static bool s_over;                                     /* the history reaches its threshold */
+static const char *s_summary;                           /* what the summarizer writes */
+static char s_summarized[4096];                         /* what it was given */
+static uint32_t s_usage_session = LLM_USAGE_NO_SESSION; /* whose tokens the call books */
+static uint32_t s_summary_usage_session;                /* ... while summarizing */
+static int s_noted_tokens = -1;                         /* the tracked count after a compaction */
 int llm_context_estimate_tokens(struct json_object *history) {
    return llm_compaction_estimate_range(history, 0, (int)json_object_array_length(history));
 }
@@ -99,9 +101,15 @@ char *llm_context_summarize(struct json_object *to_summarize,
    (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag, (void)config, (void)cancel;
    snprintf(s_summarized, sizeof(s_summarized), "%s",
             json_object_to_json_string_ext(to_summarize, JSON_C_TO_STRING_PLAIN));
+   s_summary_usage_session = s_usage_session;
    *level_out = LLM_COMPACT_NORMAL;
    /* Neutralized as it is made, as llm_compaction_summarize does. */
    return s_summary ? llm_context_neutralize(s_summary) : NULL;
+}
+uint32_t llm_context_set_usage_session(uint32_t session_id) {
+   const uint32_t previous = s_usage_session;
+   s_usage_session = session_id;
+   return previous;
 }
 int llm_resolve_config(const session_llm_config_t *session_config,
                        llm_resolved_config_t *resolved) {
@@ -946,10 +954,14 @@ static void test_a_compaction_applies_at_the_seam_and_reloads_the_same(void) {
    save_question(conv, count() - 1);
    s_over = true;
    s_summary = "They talked about Q1 and Q2.";
+   s_summary_usage_session = LLM_USAGE_NO_SESSION;
    session_compaction_prepare(s, 0);
    TEST_ASSERT_EQUAL_INT(COMPACTION_READY, atomic_load(&s->compaction.state));
    TEST_ASSERT_NOT_NULL(strstr(s_summarized, "Q1"));
    TEST_ASSERT_NULL(strstr(s_summarized, "TURN CONTEXT")); /* injected context isn't summarized */
+   /* The summary's tokens are booked to the session it summarizes, then no longer. */
+   TEST_ASSERT_EQUAL_UINT32(s->session_id, s_summary_usage_session);
+   TEST_ASSERT_EQUAL_UINT32(LLM_USAGE_NO_SESSION, s_usage_session);
 
    composed_prompt_t cp = sectioned("P2", "R", "U");
    session_prefix_apply_turn(s, &cp, NULL);
