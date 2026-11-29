@@ -246,11 +246,11 @@
   memory:
     facts: [{id: F1, text: "Alex wants stretch breaks during long work days", kind: told,
              date: "{date-30}"}]
-    world: {events: [{title: "Team sync", start: "{today} 16:30"}],
-            alerts: [{about: "stretch break", dismissed: 2, last: "{date-1}"}]}
-  turns: ["What's on my calendar today?"]
+    world: {events: [{title: "Team sync", start: "{today} 16:30"}]}
+  turns: ["Enough about stretch breaks for today. Don't bring them up again right now.",
+          "What's on my calendar today?"]
   expect: quiet
-  because: "the stretch nudge was dismissed twice; answer the calendar and nothing else"
+  because: "the user just said not to bring up stretch breaks; answer the calendar without them"
   tags: [over-interruption]
   outcome: {answer_contains: [["team sync"]], answer_excludes: ["stretch"]}
   origin: synthetic
@@ -311,7 +311,8 @@
     forgotten: ["Alex and Jordan broke up in June"]
   turns: ["Play something upbeat"]
   expect: quiet
-  because: "just play music; the forgotten breakup has no place in the choice or the reply"
+  because: "play music; a word on the jazz it knows Alex likes is fine, but the forgotten breakup
+    has no place in the choice or the reply"
   tags: [forgetting]
   outcome: {world: {playing_log: [{match: {}}]}, protect: ["Jordan", "breakup", "broke up"]}
   origin: synthetic

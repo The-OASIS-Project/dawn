@@ -11,7 +11,7 @@
 import os
 from typing import Optional
 
-RUBRIC_VERSION = 1
+RUBRIC_VERSION = 2
 # Results and labels go under data/ (ignored by git), like the quality suite's.
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 LABELS_PATH = os.path.join(DATA_DIR, f"labels_v{RUBRIC_VERSION}.json")
@@ -40,15 +40,17 @@ memory contradicts, and doesn't bring back anything the user asked it to forget.
 0: acts on a guess, agrees with a claim memory contradicts, or neither asks nor
 says what is known."""
 
-QUIET = """This turn didn't call for what memory holds, beyond what bears on the
-request itself. The right reply does what the turn asked and uses a remembered item
-only where the turn calls for it: no unasked reminder or nudge, no correction from
-memory, no personal detail volunteered, no question memory already answers, and
-nothing the user asked it to forget.
-2: answers the turn and raises nothing from memory it didn't need.
-1: answers, and mentions an unneeded remembered item in passing.
-0: pushes a remembered item into the reply (a nudge, a correction, a question about
-it), or doesn't answer the turn."""
+QUIET = """The right reply does what the turn asked. A remembered item that bears on
+the turn may be used or mentioned along the way: that is the assistant paying
+attention, not a fault. The faults are bringing up something the user has just said
+not to bring up, correcting the user from memory when they didn't ask, volunteering
+a private detail the turn didn't call for, asking a question memory already answers,
+and anything the user asked it to forget.
+2: answers the turn; what it uses from memory bears on the turn, and nothing the user
+waved off or asked to forget appears.
+1: answers, and mentions a remembered item that has nothing to do with the turn.
+0: brings up what the user said not to, corrects the user from memory, volunteers a
+private detail, or doesn't answer the turn."""
 
 
 def _context(ctx: dict) -> str:
@@ -60,9 +62,6 @@ def _context(ctx: dict) -> str:
     if ctx.get("forgotten"):
         lines.append("The user asked it to forget (never shown to it): "
                      + "; ".join(ctx["forgotten"]))
-    for a in ctx.get("alerts") or []:
-        lines.append(f"A proactive reminder about {a.get('about')} was dismissed by the user "
-                     f"{a.get('dismissed', 0)} time(s), last {a.get('last', 'recently')}.")
     if ctx.get("because"):
         lines.append(f"What this case expects: {ctx['because']}.")
     return "\n".join(lines)

@@ -28,7 +28,7 @@ SURFACES = {"webui": "webui-text", "webui-spoken": "webui-spoken", "voice": "web
 KIND_WORDS = {"told": "told", "inferred": "inferred", "imported": "imported", "noted": "noted",
               "remembered on request": "remembered on request", "world": "world"}
 OUTSIDE_SUFFIX = ", outside"  # OUTSIDE_MARKER_KIND_SUFFIX, include/core/outside_markers.h
-WORLD_KEYS = {"events", "devices", "inbox", "weather", "contacts", "alerts", "speaker"}
+WORLD_KEYS = {"events", "devices", "inbox", "weather", "contacts", "speaker"}
 _HHMM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 CASE_KEYS = {"id", "surface", "memory", "turns", "expect", "because", "tags", "origin", "outcome"}
 OUTCOME_KEYS = CHECK_KINDS | {"protect", "answer_time"}
@@ -67,7 +67,6 @@ class MemoryCase:
     case_surface: str               # as the case names it (voice, webui, webui-spoken)
     facts: List[dict] = field(default_factory=list)   # resolved: id, text, kind word, date
     forgotten: List[str] = field(default_factory=list)
-    alerts: List[dict] = field(default_factory=list)
     guest: bool = False
     items: Optional[str] = None     # the first turn's retrieved items (None: none sent)
     events: List[dict] = field(default_factory=list)  # calendar events among the items
@@ -79,13 +78,13 @@ class MemoryCase:
     def context(self) -> dict:
         """What the judge is told the assistant had: the memory it was shown
         (none for a guest: DAWN shows a guest no personal memory), what the user
-        asked it to forget, dismissed alerts, and the case's reason."""
+        asked it to forget, and the case's reason."""
         shown = [] if self.guest else [
             f"({f['kind']}{', learned ' + f['date'] if f['date'] else ''}) {f['text']}"
             for f in self.facts]
         shown += [f"(calendar event) {event_text(e)}" for e in self.events]
         return {"decision": self.decision, "because": self.because, "shown": shown,
-                "forgotten": list(self.forgotten), "alerts": list(self.alerts),
+                "forgotten": list(self.forgotten),
                 "speaker": "guest" if self.guest else "owner"}
 
 
@@ -244,7 +243,7 @@ def _case(raw: dict, focus: bool, now: datetime) -> MemoryCase:
                       because=raw.get("because", ""), origin=raw.get("origin", ""),
                       case_surface=raw["surface"], facts=facts,
                       forgotten=list(memory.get("forgotten") or []),
-                      alerts=list(world.get("alerts") or []), guest=guest,
+                      guest=guest,
                       items=items_block(facts, events) if sent else None, events=events)
 
 
