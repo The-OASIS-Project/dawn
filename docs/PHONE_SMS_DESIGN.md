@@ -484,8 +484,8 @@ Unit tests for DB layer. Follow `test_scheduler` pattern.
 [phone]
 confirm_outbound = true
 pcm_port = "/dev/ttyUSB4"          # modem USB audio port (raw 16k S16LE PCM); no USB sound card
-sms_retention_days = 90
-call_log_retention_days = 90
+sms_retention_days = 0             # days, pruned daily; 0 keeps logs
+call_log_retention_days = 0
 rate_limit_sms_per_min = 10
 rate_limit_calls_per_min = 3
 rate_limit_sms_per_day = 30

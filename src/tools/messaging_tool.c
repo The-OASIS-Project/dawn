@@ -555,9 +555,9 @@ static bool s_slack_registered = false;
  * listener takes messages before the daemon can answer them. */
 static bool s_started = false;
 /* Guards the flags + the register calls: the start phase (main thread) and the
- * live refresh (lws service thread, once the WebUI is up).  Cleanup holds it
- * while the drivers' listeners are joined (under the registry lock), so no
- * driver path may take the tool registry's lock or this one. */
+ * live refresh (lws service thread, once the WebUI is up).  The stop holds it
+ * while the drivers' listeners are joined (under the registry lock when it runs
+ * from cleanup), so no driver path may take the tool registry's lock or this one. */
 static pthread_mutex_t s_driver_reg_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* Register the optional token-gated drivers whose tokens are present and which
@@ -642,7 +642,22 @@ static int messaging_tool_start(void) {
    return SUCCESS;
 }
 
-static void messaging_tool_cleanup(void) {
+/* The engine and its drivers stop early in shutdown, while the database (its
+ * sessions' last writes, their memory extraction) and MQTT (an SMS send goes
+ * through the phone service) are still up.  Runs once: the stop phase, or
+ * cleanup when the stop phase never ran. */
+static bool s_stopped = false;
+
+static void messaging_tool_stop(void) {
+   pthread_mutex_lock(&s_driver_reg_mutex);
+   const bool already = s_stopped;
+   s_stopped = true;
+   s_started = false; /* a later refresh (a secrets save) registers nothing */
+   pthread_mutex_unlock(&s_driver_reg_mutex);
+   if (already) {
+      return;
+   }
+
    /* In-flight sends finish while the drivers they send through are still up.
     * One that hasn't, past its own timeout, keeps them: the process is exiting,
     * and a driver torn down under a live send is a crash on the way out. */
@@ -663,6 +678,10 @@ static void messaging_tool_cleanup(void) {
       OLOG_WARNING("messaging: a send is still running; leaving the drivers up");
    }
    messaging_engine_shutdown();
+}
+
+static void messaging_tool_cleanup(void) {
+   messaging_tool_stop(); /* no-op once the stop phase has run */
 }
 
 static const tool_action_kind_entry_t s_messaging_action_kinds[] = {
@@ -708,6 +727,7 @@ static const tool_metadata_t messaging_metadata = {
 
    .init = messaging_tool_init,
    .start = messaging_tool_start,
+   .stop = messaging_tool_stop,
    .cleanup = messaging_tool_cleanup,
    .callback = messaging_callback,
 };

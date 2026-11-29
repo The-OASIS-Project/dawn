@@ -65,12 +65,18 @@ static phone_service_config_t s_config = {
    .enabled = true,
    .confirm_outbound = true,
    .user_id = 1,
-   .sms_retention_days = 90,
-   .call_log_retention_days = 90,
-   .rate_limit_sms_per_min = 10,
-   .rate_limit_calls_per_min = 3,
-   .rate_limit_sms_per_day = 30,
+   .limits =
+       {
+           .sms_per_min = PHONE_SMS_PER_MIN_DEFAULT,
+           .calls_per_min = PHONE_CALLS_PER_MIN_DEFAULT,
+           .sms_per_day = PHONE_SMS_PER_DAY_DEFAULT,
+           .sms_retention_days = PHONE_RETENTION_DAYS_DEFAULT,
+           .call_log_retention_days = PHONE_RETENTION_DAYS_DEFAULT,
+       },
 };
+
+/* How often logs past their retention are pruned. */
+#define PHONE_RETENTION_SWEEP_INTERVAL_SEC (24 * 60 * 60)
 
 static phone_state_t s_state = PHONE_STATE_IDLE;
 static pthread_mutex_t s_state_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -81,13 +87,15 @@ static int64_t s_active_entity_id = -1;
 static time_t s_call_start_time = 0;
 static char s_active_number[24] = "";
 static char s_active_contact[64] = "";
+/* When the current answer was claimed (CLOCK_MONOTONIC seconds), for its watchdog */
+static time_t s_answering_since = 0;
 
-/* Rate limiting — simple sliding window */
-static time_t s_call_timestamps[16];
+/* Rate limiting — sliding windows, protected by s_state_mutex */
+static time_t s_call_timestamps[PHONE_CALLS_PER_MIN_MAX];
 static unsigned int s_call_count = 0;
-static time_t s_sms_timestamps[64];
+static time_t s_sms_timestamps[PHONE_SMS_PER_MIN_MAX];
 static unsigned int s_sms_count = 0;
-static time_t s_sms_day_timestamps[64];
+static time_t s_sms_day_timestamps[PHONE_SMS_PER_DAY_MAX];
 static unsigned int s_sms_day_count = 0;
 
 /* ECHO online status */
@@ -145,6 +153,12 @@ static void clear_call_tracking(void) {
    pthread_mutex_unlock(&s_state_mutex);
 }
 
+static time_t monotonic_sec(void) {
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return ts.tv_sec;
+}
+
 static phone_state_t get_state(void) {
    pthread_mutex_lock(&s_state_mutex);
    phone_state_t st = s_state;
@@ -179,37 +193,6 @@ static void reverse_lookup(int user_id,
          *entity_id_out = match.entity_id;
       }
    }
-}
-
-/**
- * @brief Check rate limit for an action type.
- */
-static bool check_rate_limit(time_t *timestamps,
-                             unsigned int *count,
-                             int max_count,
-                             int window_sec,
-                             unsigned int array_size) {
-   time_t now = time(NULL);
-   time_t cutoff = now - window_sec;
-
-   /* Count active entries in the window */
-   unsigned int scan = (*count < array_size) ? *count : array_size;
-   int active = 0;
-   for (unsigned int i = 0; i < scan; i++) {
-      if (timestamps[i] >= cutoff) {
-         active++;
-      }
-   }
-
-   if (active >= max_count) {
-      return false;
-   }
-
-   /* Record */
-   unsigned int idx = *count % array_size;
-   timestamps[idx] = now;
-   (*count)++;
-   return true;
 }
 
 /**
@@ -659,6 +642,11 @@ void phone_service_handle_event(const char *payload, int payload_len) {
        * hot-mic primitive.  Read state under the mutex like the other handlers. */
       pthread_mutex_lock(&s_state_mutex);
       bool call_active = (s_state == PHONE_STATE_ACTIVE || s_state == PHONE_STATE_ANSWERING);
+      /* Audio flowing proves the answer connected (even if call_connected was
+       * lost): the answer watchdog must not hang it up. */
+      if (call_active) {
+         s_answering_since = 0;
+      }
       /* Snapshot the audio config under the lock — it can be written concurrently
        * by the WebUI thread via phone_service_set_audio_config (arch-H2). */
       phone_audio_config_t acfg = s_audio_cfg_set ? s_audio_cfg : phone_audio_config_default();
@@ -726,6 +714,8 @@ void phone_service_handle_event(const char *payload, int payload_len) {
       if (json_object_object_get_ex(root, "reason", &j_reason)) {
          reason = json_object_get_string(j_reason);
       }
+      /* Always clear the HUD: after a restart or a lost modem DAWN is idle while
+       * the HUD may still show the call, and a second clear is harmless. */
       struct json_object *hud = json_object_new_object();
       json_object_object_add(hud, "number", json_object_new_string(num_copy));
       json_object_object_add(hud, "name", json_object_new_string(name_copy));
@@ -733,16 +723,19 @@ void phone_service_handle_event(const char *payload, int payload_len) {
       json_object_object_add(hud, "reason", json_object_new_string(reason));
       publish_hud("call_ended", hud);
 
-      {
+      /* An end with no call (ECHO's answer to the hangup sent when an answer
+       * timed out, or to a dial that already failed) has no one to tell: what
+       * ended the call already told the conversations and cleared the banner. */
+      if (prev_state != PHONE_STATE_IDLE) {
          char ctx[128];
          snprintf(ctx, sizeof(ctx), "[Call with %s ended (%s).]",
                   name_copy[0] ? name_copy : num_copy, reason);
          broadcast_call_context(ctx);
-      }
 
-      /* Clear the browser banner / in-call panel. */
-      webui_broadcast_phone_call(s_config.user_id, PHONE_CALL_NOTIF_ENDED, num_copy, name_copy,
-                                 log_id, 0, NULL);
+         /* Clear the browser banner / in-call panel. */
+         webui_broadcast_phone_call(s_config.user_id, PHONE_CALL_NOTIF_ENDED, num_copy, name_copy,
+                                    log_id, 0, NULL);
+      }
 
       OLOG_INFO("phone_service: call ended (duration=%ds, reason=%s)", duration, reason);
    }
@@ -982,12 +975,12 @@ int phone_service_call(int user_id, const char *name_or_number, char *result_buf
 
    /* Rate limit (under state mutex to prevent concurrent bypass) */
    pthread_mutex_lock(&s_state_mutex);
-   bool allowed = check_rate_limit(s_call_timestamps, &s_call_count,
-                                   s_config.rate_limit_calls_per_min, 60, 16);
+   const int calls_per_min = s_config.limits.calls_per_min;
+   bool allowed = phone_rate_allow(s_call_timestamps, &s_call_count, PHONE_CALLS_PER_MIN_MAX,
+                                   calls_per_min, PHONE_RATE_MINUTE_SEC, time(NULL));
    pthread_mutex_unlock(&s_state_mutex);
    if (!allowed) {
-      snprintf(result_buf, buf_size, "Error: call rate limit exceeded (%d/min)",
-               s_config.rate_limit_calls_per_min);
+      snprintf(result_buf, buf_size, "Error: call rate limit exceeded (%d/min)", calls_per_min);
       return 1;
    }
 
@@ -1097,6 +1090,7 @@ int phone_service_answer(int user_id, char *result_buf, size_t buf_size) {
    phone_state_t prev = s_state;
    if (prev == PHONE_STATE_RINGING_IN) {
       s_state = PHONE_STATE_ANSWERING;
+      s_answering_since = monotonic_sec();
    }
    pthread_mutex_unlock(&s_state_mutex);
 
@@ -1156,9 +1150,8 @@ int phone_service_answer(int user_id, char *result_buf, size_t buf_size) {
     * relies on ECHO always emitting a terminal event for an answered call:
     * call_connected on success, call_ended on failure, or modem_lost if the
     * modem drops — all three clear ANSWERING.  If ECHO acks the answer but then
-    * emits none of those, the state wedges until the modem-lost/reconnect cycle
-    * or a daemon restart (same terminal-event dependency as the pre-existing
-    * ACTIVE state).  A bounded ANSWERING watchdog is the follow-up hardening. */
+    * emits none of those, phone_service_tick() gives the answer up after
+    * PHONE_ANSWER_TIMEOUT_SEC. */
    snprintf(result_buf, buf_size, "Call answered");
    return 0;
 }
@@ -1255,21 +1248,22 @@ static int send_sms(int user_id,
 
    /* Rate limit — per minute and per day (under mutex for thread safety) */
    pthread_mutex_lock(&s_state_mutex);
-   bool min_ok = !counted || check_rate_limit(s_sms_timestamps, &s_sms_count,
-                                              s_config.rate_limit_sms_per_min, 60, 64);
-   bool day_ok = !counted ||
-                 (min_ok && check_rate_limit(s_sms_day_timestamps, &s_sms_day_count,
-                                             s_config.rate_limit_sms_per_day, 86400, 64));
+   const int sms_per_min = s_config.limits.sms_per_min;
+   const int sms_per_day = s_config.limits.sms_per_day;
+   const time_t now = time(NULL);
+   bool min_ok = !counted || phone_rate_allow(s_sms_timestamps, &s_sms_count, PHONE_SMS_PER_MIN_MAX,
+                                              sms_per_min, PHONE_RATE_MINUTE_SEC, now);
+   bool day_ok = !counted || (min_ok && phone_rate_allow(s_sms_day_timestamps, &s_sms_day_count,
+                                                         PHONE_SMS_PER_DAY_MAX, sms_per_day,
+                                                         PHONE_RATE_DAY_SEC, now));
    pthread_mutex_unlock(&s_state_mutex);
 
    if (!min_ok) {
-      snprintf(result_buf, buf_size, "Error: SMS rate limit exceeded (%d/min)",
-               s_config.rate_limit_sms_per_min);
+      snprintf(result_buf, buf_size, "Error: SMS rate limit exceeded (%d/min)", sms_per_min);
       return 1;
    }
    if (!day_ok) {
-      snprintf(result_buf, buf_size, "Error: daily SMS limit exceeded (%d/day)",
-               s_config.rate_limit_sms_per_day);
+      snprintf(result_buf, buf_size, "Error: daily SMS limit exceeded (%d/day)", sms_per_day);
       return 1;
    }
 
@@ -1389,6 +1383,94 @@ bool phone_service_get_call_snapshot(phone_call_notif_status_t *status_out,
 
 const phone_service_config_t *phone_service_get_config(void) {
    return &s_config;
+}
+
+void phone_service_set_limits(const phone_limits_t *limits) {
+   if (!limits) {
+      return;
+   }
+   phone_limits_t copy = *limits;
+   phone_limits_clamp(&copy);
+   pthread_mutex_lock(&s_state_mutex);
+   s_config.limits = copy;
+   pthread_mutex_unlock(&s_state_mutex);
+}
+
+/* Give up an answer ECHO acked but never connected or ended: back to idle, the
+ * call logged as failed, and cleared everywhere a call end clears it. */
+static void answer_watchdog(void) {
+   pthread_mutex_lock(&s_state_mutex);
+   if (!phone_answer_timed_out(s_state == PHONE_STATE_ANSWERING, s_answering_since,
+                               monotonic_sec())) {
+      pthread_mutex_unlock(&s_state_mutex);
+      return;
+   }
+   int64_t log_id = s_active_call_log_id;
+   char num_copy[24], name_copy[64];
+   snprintf(num_copy, sizeof(num_copy), "%s", s_active_number);
+   snprintf(name_copy, sizeof(name_copy), "%s", s_active_contact);
+   s_state = PHONE_STATE_IDLE;
+   s_active_call_log_id = -1;
+   s_active_entity_id = -1;
+   s_call_start_time = 0;
+   s_active_number[0] = '\0';
+   s_active_contact[0] = '\0';
+   pthread_mutex_unlock(&s_state_mutex);
+
+   OLOG_WARNING("phone_service: answer not connected after %d s; ending the call",
+                PHONE_ANSWER_TIMEOUT_SEC);
+
+   /* The modem may have picked up without ECHO saying so: hang it up, so it
+    * doesn't hold a call DAWN no longer tracks. */
+   if (publish_echo_cmd("hangup", NULL, "fire_and_forget", NULL) != 0) {
+      OLOG_WARNING("phone_service: failed to send hangup after the answer timed out");
+   }
+   phone_bridge_stop(); /* pcm_ready may have started it while answering */
+   if (log_id >= 0) {
+      phone_db_call_log_update(log_id, 0, PHONE_CALL_FAILED);
+   }
+
+   struct json_object *hud = json_object_new_object();
+   json_object_object_add(hud, "number", json_object_new_string(num_copy));
+   json_object_object_add(hud, "name", json_object_new_string(name_copy));
+   json_object_object_add(hud, "duration", json_object_new_int(0));
+   json_object_object_add(hud, "reason", json_object_new_string("answer_timeout"));
+   publish_hud("call_ended", hud);
+
+   char ctx[160];
+   snprintf(ctx, sizeof(ctx),
+            "[The call with %s could not be answered: the modem never connected it.]",
+            name_copy[0] ? name_copy : num_copy);
+   broadcast_call_context(ctx);
+
+   webui_broadcast_phone_call(s_config.user_id, PHONE_CALL_NOTIF_ENDED, num_copy, name_copy, log_id,
+                              0, NULL);
+}
+
+/* Prune call and SMS logs past their retention, once a day (first at the first
+ * tick). */
+static void retention_sweep(time_t now) {
+   static time_t s_last_sweep = 0; /* main thread only */
+   if (s_last_sweep != 0 && now - s_last_sweep < PHONE_RETENTION_SWEEP_INTERVAL_SEC) {
+      return;
+   }
+   s_last_sweep = now;
+
+   pthread_mutex_lock(&s_state_mutex);
+   const int call_days = s_config.limits.call_log_retention_days;
+   const int sms_days = s_config.limits.sms_retention_days;
+   pthread_mutex_unlock(&s_state_mutex);
+   if (call_days <= 0 && sms_days <= 0) {
+      return;
+   }
+   if (phone_db_cleanup(call_days, sms_days) != 0) {
+      OLOG_WARNING("phone_service: log retention sweep failed");
+   }
+}
+
+void phone_service_tick(time_t now) {
+   answer_watchdog();
+   retention_sweep(now);
 }
 
 /* =============================================================================

@@ -2798,6 +2798,15 @@ dawn_add_unit_test(test_phone_audio_config
    LIBS    unity
    LABEL   ci)
 
+# The [phone] rate limits and log retention: parse<->write symmetry, clamps, and
+# a parsed limit being the one the rate check enforces.
+dawn_add_unit_test(test_phone_limits
+   SOURCES test_phone_limits.c
+           ${SRC_ROOT}/src/tools/phone_limits.c
+           ${SRC_ROOT}/third_party/tomlc99/toml.c
+   LIBS    unity
+   LABEL   ci)
+
 dawn_add_unit_test(test_device_types
    SOURCES test_device_types.c
            ${SRC_ROOT}/src/core/device_types.c
