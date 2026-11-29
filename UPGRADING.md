@@ -12,6 +12,20 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-11-29 — The `[phone]` limits and log retention are read
+
+**What changed.** `rate_limit_sms_per_min`, `rate_limit_calls_per_min`, `rate_limit_sms_per_day`,
+`sms_retention_days` and `call_log_retention_days` in `[phone]` were listed in
+`dawn.toml.example` but ignored. DAWN now reads them. The limits keep their old values unless
+you set them. Retention now defaults to 0 (keep everything), which is what DAWN always did.
+
+**What you need to do.** If your `dawn.toml` sets `sms_retention_days` or
+`call_log_retention_days` (the old example showed 90), DAWN deletes call and SMS log entries
+older than that at its first start and once a day after. To keep your history, remove those
+lines or set them to 0 before upgrading.
+
+---
+
 ## 2026-11-28 — Two password checks that let anything through
 
 **What changed.** Until this version, `dawn-admin` accepted any password for an existing admin

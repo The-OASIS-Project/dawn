@@ -42,6 +42,7 @@
 #include "tools/phone_audio_config.h"
 #include "tools/phone_contacts.h"
 #include "tools/phone_db.h"
+#include "tools/phone_limits.h"
 #include "tools/phone_service.h"
 #include "tools/tool_pending.h"
 #include "tools/tool_registry.h"
@@ -61,12 +62,21 @@ typedef struct {
    bool confirm_outbound;
    bool warn_on_multi_segment;
    int delete_rate_limit_per_hour; /* confirm_delete_* per hour */
+   phone_limits_t limits;          /* rate limits + log retention, pushed to phone_service */
 } phone_tool_config_t;
 
 static phone_tool_config_t s_config = {
    .confirm_outbound = true,
    .warn_on_multi_segment = true,
    .delete_rate_limit_per_hour = 10,
+   .limits =
+       {
+           .sms_per_min = PHONE_SMS_PER_MIN_DEFAULT,
+           .calls_per_min = PHONE_CALLS_PER_MIN_DEFAULT,
+           .sms_per_day = PHONE_SMS_PER_DAY_DEFAULT,
+           .sms_retention_days = PHONE_RETENTION_DAYS_DEFAULT,
+           .call_log_retention_days = PHONE_RETENTION_DAYS_DEFAULT,
+       },
 };
 
 /* Parsed [phone] call-audio config, forwarded to phone_service at init.  Owned as
@@ -1224,6 +1234,7 @@ static int phone_tool_init(void) {
       s_audio_parsed = true;
    }
    phone_service_set_audio_config(&s_audio);
+   phone_service_set_limits(&s_config.limits);
    return rc;
 }
 
@@ -1261,6 +1272,8 @@ static void phone_tool_config_parse(toml_table_t *table, void *config) {
    if (dlim.ok)
       cfg->delete_rate_limit_per_hour = (int)dlim.u.i;
 
+   phone_limits_parse(table, &cfg->limits);
+
    /* Call-audio block — one symmetric parse/write unit (see phone_audio_config.h).
     * Guarded because phone_tool_update_config (WebUI thread) writes s_audio too. */
    pthread_mutex_lock(&s_phone_tool_mutex);
@@ -1274,11 +1287,10 @@ static void phone_tool_config_parse(toml_table_t *table, void *config) {
  * save (which truncates + rewrites dawn.toml via config_write_toml) does not drop
  * this section — a tool with a parser but no writer is silently clobbered.
  *
- * Two sources (parse<->write symmetry, or a key clobbers on every save): the three
- * base keys come from @p config (the registered phone_tool_config_t, HA-style);
- * the audio block comes from the module-static s_audio via phone_audio_config_write.
- * NOTE: hand-added but unparsed [phone] keys (user_id, retention, rate_limit_*)
- * are documented-but-unwired and NOT round-tripped (separate gap). */
+ * Two sources (parse<->write symmetry, or a key clobbers on every save): the base
+ * keys and the limits come from @p config (the registered phone_tool_config_t,
+ * HA-style); the audio block comes from the module-static s_audio via
+ * phone_audio_config_write. */
 static void phone_tool_config_write(void *fp, const void *config) {
    const phone_tool_config_t *cfg = (const phone_tool_config_t *)config;
    FILE *f = (FILE *)fp;
@@ -1286,6 +1298,7 @@ static void phone_tool_config_write(void *fp, const void *config) {
    fprintf(f, "confirm_outbound = %s\n", cfg->confirm_outbound ? "true" : "false");
    fprintf(f, "warn_on_multi_segment = %s\n", cfg->warn_on_multi_segment ? "true" : "false");
    fprintf(f, "delete_rate_limit_per_hour = %d\n", cfg->delete_rate_limit_per_hour);
+   phone_limits_write(f, &cfg->limits);
 
    /* Snapshot the audio config under the lock (update_config may write it on
     * another thread).  This runs under the registry write lock, so the order is

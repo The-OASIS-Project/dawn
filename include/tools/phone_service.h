@@ -28,8 +28,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "tools/phone_audio_config.h" /* phone_audio_config_t for the audio-config setter */
+#include "tools/phone_limits.h"       /* phone_limits_t */
 
 /* Phone states.
  *
@@ -58,11 +60,7 @@ typedef struct {
    char audio_device[64]; /* legacy — unused (was the USB-sound-card device) */
    char pcm_port[64];     /* legacy — unused; pcm_port now lives in phone_audio_config_t */
    int user_id;           /* owner of the modem — contacts/logs scoped to this user */
-   int sms_retention_days;
-   int call_log_retention_days;
-   int rate_limit_sms_per_min;
-   int rate_limit_calls_per_min;
-   int rate_limit_sms_per_day;
+   phone_limits_t limits; /* rate limits + log retention, from [phone] */
 } phone_service_config_t;
 
 /* Forward decl so this Layer-3 header doesn't pull in json-c. */
@@ -145,6 +143,24 @@ int phone_service_init(void);
  * @param audio Full call-audio config (port + uplink + downlink + gains). Copied.
  */
 void phone_service_set_audio_config(const phone_audio_config_t *audio);
+
+/**
+ * @brief Set the rate limits and log retention (from the [phone] config section).
+ *
+ * Copied and clamped under the service's lock.  Call at startup, before any call.
+ */
+void phone_service_set_limits(const phone_limits_t *limits);
+
+/**
+ * @brief Once-per-second phone work, from the main loop's heartbeat.
+ *
+ * Ends an answer the modem daemon never confirmed (the state returns to idle and
+ * the call is logged as failed), and prunes call and SMS logs past their
+ * retention once a day.
+ *
+ * @param now Current wall-clock time.
+ */
+void phone_service_tick(time_t now);
 
 /**
  * @brief Shutdown the phone service.

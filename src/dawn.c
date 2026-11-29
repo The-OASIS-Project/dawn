@@ -110,6 +110,9 @@
 #ifdef DAWN_ENABLE_MUSIC_TOOL
 #include "tools/music_tool.h"
 #endif
+#ifdef DAWN_ENABLE_PHONE_TOOL
+#include "tools/phone_service.h"
+#endif
 #include "tools/search_summarizer.h"
 #include "tools/tfidf_summarizer.h"
 #include "tools/tool_registry.h"
@@ -1494,6 +1497,10 @@ static void main_heartbeat_tick(time_t now) {
    memory_embeddings_tick(now);
    /* Per-call usage rows to the database (queued off the provider paths). */
    llm_cache_monitor_flush();
+#ifdef DAWN_ENABLE_PHONE_TOOL
+   /* An answer the modem never confirmed; the daily log-retention sweep. */
+   phone_service_tick(now);
+#endif
 #ifdef ENABLE_WEBUI
    /* Background-job completion monitor (dirty-gated). */
    jobs_monitor_tick(now);
