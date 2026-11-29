@@ -170,10 +170,23 @@ void handle_scheduler_list_events(ws_connection_t *conn) {
        * call chains, switch these to calloc/free. */
       sched_event_t active[SCHED_MAX_RESULTS];
       sched_event_t missed[SCHED_MAX_RESULTS];
-      int active_count = scheduler_db_list_user_events(conn->auth_user_id, -1, active,
-                                                       SCHED_MAX_RESULTS);
-      int missed_count = scheduler_db_list_user_missed(conn->auth_user_id, missed,
-                                                       SCHED_MAX_RESULTS);
+      int active_count = 0;
+      int missed_count = 0;
+      if (scheduler_db_list_user_events(conn->auth_user_id, -1, active, SCHED_MAX_RESULTS,
+                                        &active_count) != SCHED_DB_SUCCESS ||
+          scheduler_db_list_user_missed(conn->auth_user_id, missed, SCHED_MAX_RESULTS,
+                                        &missed_count) != SCHED_DB_SUCCESS) {
+         /* An empty list here would read as "nothing scheduled". */
+         OLOG_ERROR("Scheduler: couldn't list events for user %d", conn->auth_user_id);
+         json_object_put(events_array);
+         json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
+         json_object_object_add(resp_payload, "error",
+                                json_object_new_string("Couldn't load scheduled events"));
+         json_object_object_add(response, "payload", resp_payload);
+         send_json_response(conn, response);
+         json_object_put(response);
+         return;
+      }
 
       /* Batch-load briefing steps for both arrays under a single lock
        * acquisition each — old path acquired the auth_db mutex per briefing

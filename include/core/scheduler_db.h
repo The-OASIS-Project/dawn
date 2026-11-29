@@ -165,11 +165,8 @@ typedef struct {
    char source_location[SCHED_LOCATION_MAX];
    sched_source_type_t source_client_type;
    bool announce_all;
-   /* Legacy single-tool fields — populated for tasks AND for pre-v50
-    * backfilled briefings.  Post-v50 NEW briefings write to briefing_steps
-    * instead; these fields stay empty on new briefing rows.  Reads must
-    * check briefing_steps first and fall through to these only when the
-    * steps list is empty (legacy backfilled row). */
+   /* A task's tool.  A briefing runs only from briefing_steps; these may
+    * still hold a copy on briefings backfilled at v50, never read. */
    char tool_name[SCHED_TOOL_NAME_MAX];
    char tool_action[SCHED_TOOL_NAME_MAX];
    char tool_value[SCHED_TOOL_VALUE_MAX];
@@ -247,8 +244,8 @@ sched_source_type_t sched_source_type_from_str(const char *str);
  * IMPORTANT for briefing-type events: post-v50, callers that insert briefings
  * MUST also populate briefing_steps for the new row (use
  * scheduler_db_briefing_steps_set or scheduler_db_insert_with_step_clone for
- * the recurrence-chain path).  A briefing row with no steps and no legacy
- * tool_name will silently no-op at fire time.
+ * the recurrence-chain path).  A briefing row with no steps fails at fire
+ * time.
  *
  * @param event Event to insert (id and created_at are set by this function)
  * @param id_out Output: event ID on success
@@ -387,9 +384,14 @@ int scheduler_db_get_due_events(sched_event_t *events, int max_count);
  * @param type Event type filter (-1 for all types)
  * @param events Output array
  * @param max_count Maximum events to return
- * @return Number of events found
+ * @param count_out Number of events found (0 on failure)
+ * @return SCHED_DB_SUCCESS, or SCHED_DB_FAILURE when the database could not be read
  */
-int scheduler_db_list_user_events(int user_id, int type, sched_event_t *events, int max_count);
+int scheduler_db_list_user_events(int user_id,
+                                  int type,
+                                  sched_event_t *events,
+                                  int max_count,
+                                  int *count_out);
 
 /**
  * @brief List `missed`-status events for a user, newest first
@@ -402,9 +404,13 @@ int scheduler_db_list_user_events(int user_id, int type, sched_event_t *events, 
  * @param user_id User ID
  * @param events Output array
  * @param max_count Maximum events to return
- * @return Number of events found
+ * @param count_out Number of events found (0 on failure)
+ * @return SCHED_DB_SUCCESS, or SCHED_DB_FAILURE when the database could not be read
  */
-int scheduler_db_list_user_missed(int user_id, sched_event_t *events, int max_count);
+int scheduler_db_list_user_missed(int user_id,
+                                  sched_event_t *events,
+                                  int max_count,
+                                  int *count_out);
 
 /**
  * @brief Find event by name for a user (case-insensitive)
@@ -506,11 +512,8 @@ int scheduler_db_briefing_steps_set(int64_t event_id,
  *   1. reads status, user_id, event_type for @p event_id;
  *   2. rejects with SCHED_DB_NOT_EDITABLE unless the row is owned by @p user_id,
  *      is a briefing, and is still pending or snoozed;
- *   3. on @p append, seeds the list from the current steps — materializing a
- *      pre-v50 legacy single-tool briefing's tool_name/action/value as step[0]
- *      first (otherwise appending would orphan the original tool, since the
- *      steps table takes total precedence at fire time) — then appends @p steps;
- *      on replace, uses @p steps as the whole list;
+ *   3. on @p append, seeds the list from the current steps, then appends
+ *      @p steps; on replace, uses @p steps as the whole list;
  *   4. caps the result at SCHED_BRIEFING_STEPS_MAX (SCHED_DB_FAILURE on overflow);
  *   5. replaces the stored steps atomically.
  * On append, a new step exactly matching an existing (tool_name, tool_action,
@@ -570,8 +573,8 @@ int scheduler_db_update_fields(int64_t id,
 /**
  * @brief List steps for a briefing event in seq order
  *
- * count_out == 0 means "no steps stored" — caller falls back to the legacy
- * single-tool fields on the scheduled_events row (pre-v50 backfilled row).
+ * count_out == 0 means "no steps stored" — a broken briefing; the caller
+ * fails it rather than running it.
  *
  * @param event_id Briefing event ID
  * @param out Output array

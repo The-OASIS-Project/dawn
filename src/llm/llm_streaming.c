@@ -802,7 +802,7 @@ static void parse_openai_chunk(llm_stream_context_t *ctx, const char *event_data
                                    cached_tokens);
 
          // Update context usage tracking with actual session ID
-         uint32_t session_id = ws_session ? ws_session->session_id : 0;
+         uint32_t session_id = llm_context_usage_session(ws_session);
          llm_usage_report_t usage = { .prompt_tokens = input_tokens,
                                       .completion_tokens = output_tokens,
                                       .cached_tokens = cached_tokens,
@@ -1141,7 +1141,7 @@ static void parse_claude_event(llm_stream_context_t *ctx, const char *event_data
             // cache_creation as three separate additive counts, so the full
             // prompt = their sum. Use that as prompt_tokens so cached <= prompt
             // (the cache-hit-rate denominator) and context occupancy are correct.
-            uint32_t session_id = ws_session ? ws_session->session_id : 0;
+            uint32_t session_id = llm_context_usage_session(ws_session);
             int claude_prompt_tokens = ctx->provider.claude.input_tokens +
                                        ctx->provider.claude.cache_read_input_tokens +
                                        ctx->provider.claude.cache_creation_input_tokens;

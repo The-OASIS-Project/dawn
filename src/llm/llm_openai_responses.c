@@ -834,11 +834,7 @@ static void responses_handle_event(const char *event_type, const char *event_dat
             if (input_tokens > 0 || output_tokens > 0) {
                metrics_record_llm_tokens(LLM_CLOUD, CLOUD_PROVIDER_OPENAI, input_tokens,
                                          output_tokens, cached_tokens);
-#ifdef ENABLE_WEBUI
-               uint32_t session_id = (ws != NULL) ? ws->session_id : 0;
-#else
-               uint32_t session_id = 0;
-#endif
+               uint32_t session_id = llm_context_usage_session(session_get_command_context());
                llm_usage_report_t usage = { .prompt_tokens = input_tokens,
                                             .completion_tokens = output_tokens,
                                             .cached_tokens = cached_tokens,

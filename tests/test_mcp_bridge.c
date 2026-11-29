@@ -46,6 +46,7 @@
 #include "config/dawn_config.h"
 #include "core/session_manager.h"
 #include "dawn_error.h"
+#include "tools/code_project_db.h"
 #include "tools/mcp_bridge.h"
 #include "tools/mcp_bridge_schema.h"
 #include "tools/mcp_client.h"
@@ -492,6 +493,82 @@ static void test_dangerous_tool_blocks_non_admin(void) {
    free(s);
 }
 
+/* The project check exists only in builds with code projects. */
+#ifdef DAWN_ENABLE_CODE_PROJECTS
+static void add_project(const char *name, int64_t owner, bool global) {
+   code_project_t p;
+   memset(&p, 0, sizeof(p));
+   snprintf(p.name, sizeof(p.name), "%s", name);
+   snprintf(p.local_path, sizeof(p.local_path), "/tmp/%s", name);
+   snprintf(p.status, sizeof(p.status), "ready");
+   p.user_id = owner;
+   p.is_global = global;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, code_project_db_create(&p, NULL));
+}
+
+/* A project the model names must be one the caller may see; a refusal reads the
+ * same for another user's project and one that doesn't exist. */
+static void test_cbm_project_must_be_visible(void) {
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_create_user("bob", "h", false));
+   auth_user_t bob;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_get_user("bob", &bob));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_mcp_grant(bob.id, "cbm"));
+   add_project("secret", g_admin_uid, false);
+   add_project("shared", g_admin_uid, true);
+   add_project("mine", bob.id, false);
+
+   mcp_param_set_t params = empty_params();
+   TEST_ASSERT_EQUAL_INT(SUCCESS,
+                         mcp_bridge_register_tool(g_client, "cbm", "search_graph",
+                                                  "cbm_search_graph", "desc", &params, false, 0));
+   const tool_metadata_t *meta = tool_registry_find("cbm_search_graph");
+   TEST_ASSERT_NOT_NULL(meta);
+   session_t *s = push_session(bob.id);
+   TEST_ASSERT_NOT_NULL(s);
+
+   static const char *const refused[] = {
+      "{\"project\":\"secret\"}",
+      "{\"project\":\"nonexistent\"}",
+      "{\"qualified_name\":\"secret.main\"}",
+      "{\"project\":\"mine\",\"qualified_name\":\"secret.main\"}",
+      "{\"project\":7}",
+      "{\"project\":\"mine.x\"}",
+   };
+   for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+      char value[128];
+      snprintf(value, sizeof(value), "%s", refused[i]);
+      int should_respond = 0;
+      char *result = meta->callback(NULL, value, &should_respond);
+      TEST_ASSERT_NOT_NULL(result);
+      TEST_ASSERT_TRUE(tool_result_is_error(result));
+      TEST_ASSERT_NOT_NULL(strstr(result, "No such project."));
+      free(result);
+   }
+   TEST_ASSERT_EQUAL_INT(0, mock_toolscall_count(&g_srv));
+
+   static const char *const allowed[] = {
+      "{\"project\":\"mine\"}",
+      "{\"project\":\"SHARED\"}",
+      "{\"qualified_name\":\"shared.main\"}",
+      "{\"query\":\"mqtt\"}",
+      "{\"project\":\"mine\",\"qualified_name\":\"handle_list\"}",
+   };
+   for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+      char value[128];
+      snprintf(value, sizeof(value), "%s", allowed[i]);
+      int should_respond = 0;
+      char *result = meta->callback(NULL, value, &should_respond);
+      TEST_ASSERT_NOT_NULL(result);
+      TEST_ASSERT_EQUAL_STRING("called search_graph", result);
+      free(result);
+   }
+   TEST_ASSERT_EQUAL_INT(5, mock_toolscall_count(&g_srv));
+
+   session_set_command_context(NULL);
+   free(s);
+}
+#endif /* DAWN_ENABLE_CODE_PROJECTS */
+
 /* A tool's result size hint comes from its tools/list _meta, capped. */
 static void test_result_size_hint(void) {
    struct json_object *t = json_tokener_parse(
@@ -523,5 +600,8 @@ int main(void) {
    RUN_TEST(test_dispatch_denies_without_session);
    RUN_TEST(test_dangerous_tool_marked);
    RUN_TEST(test_dangerous_tool_blocks_non_admin);
+#ifdef DAWN_ENABLE_CODE_PROJECTS
+   RUN_TEST(test_cbm_project_must_be_visible);
+#endif
    return UNITY_END();
 }

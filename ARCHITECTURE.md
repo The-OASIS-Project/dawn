@@ -764,7 +764,7 @@ Per-module locks (scoped to a single subsystem):
 
 4. **Keep critical sections minimal.** Copy data, release the lock, *then* process. Avoid I/O while holding locks.
 
-5. **Prefer lock-free patterns for high-frequency updates.** The audio ring buffer uses volatile read/write pointers; state flags use `volatile` booleans or C11 atomics; `llm_processing` is a `volatile int` (`src/dawn.c`) and `llm_interrupt_requested` an `_Atomic sig_atomic_t` (`src/llm/llm_interface.c`).
+5. **Prefer lock-free patterns for high-frequency updates.** The audio ring buffer uses volatile read/write pointers; state flags use `volatile` booleans or C11 atomics; `llm_processing` is an `_Atomic int` (`src/dawn.c`, read by the TTS thread) and `llm_interrupt_requested` an `_Atomic sig_atomic_t` (`src/llm/llm_interface.c`).
 
 ### Testing Lock Discipline
 

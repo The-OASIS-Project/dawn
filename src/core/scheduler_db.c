@@ -691,8 +691,13 @@ int scheduler_db_get_due_events(sched_event_t *events, int max_count) {
    return count;
 }
 
-int scheduler_db_list_user_events(int user_id, int type, sched_event_t *events, int max_count) {
-   AUTH_DB_LOCK_OR_RETURN(0);
+int scheduler_db_list_user_events(int user_id,
+                                  int type,
+                                  sched_event_t *events,
+                                  int max_count,
+                                  int *count_out) {
+   *count_out = 0;
+   AUTH_DB_LOCK_OR_RETURN(SCHED_DB_FAILURE);
 
    const char *sql;
    if (type >= 0) {
@@ -709,7 +714,7 @@ int scheduler_db_list_user_events(int user_id, int type, sched_event_t *events, 
    int rc = sqlite3_prepare_v2(s_db.db, sql, -1, &stmt, NULL);
    if (rc != SQLITE_OK) {
       AUTH_DB_UNLOCK();
-      return 0;
+      return SCHED_DB_FAILURE;
    }
 
    sqlite3_bind_int(stmt, 1, user_id);
@@ -722,18 +727,28 @@ int scheduler_db_list_user_events(int user_id, int type, sched_event_t *events, 
    }
 
    int count = 0;
-   while (sqlite3_step(stmt) == SQLITE_ROW && count < max_count) {
+   int step_rc = SQLITE_DONE;
+   while (count < max_count && (step_rc = sqlite3_step(stmt)) == SQLITE_ROW) {
       extract_event_row(stmt, &events[count]);
       count++;
    }
+   /* The LIMIT bounds the rows to max_count, so a full array ended on a row;
+    * anything short of it must end on DONE, or the read failed partway. */
+   int rc_out = (count == max_count || step_rc == SQLITE_DONE) ? SCHED_DB_SUCCESS
+                                                               : SCHED_DB_FAILURE;
 
    sqlite3_finalize(stmt);
    AUTH_DB_UNLOCK();
-   return count;
+   *count_out = (rc_out == SCHED_DB_SUCCESS) ? count : 0;
+   return rc_out;
 }
 
-int scheduler_db_list_user_missed(int user_id, sched_event_t *events, int max_count) {
-   AUTH_DB_LOCK_OR_RETURN(0);
+int scheduler_db_list_user_missed(int user_id,
+                                  sched_event_t *events,
+                                  int max_count,
+                                  int *count_out) {
+   *count_out = 0;
+   AUTH_DB_LOCK_OR_RETURN(SCHED_DB_FAILURE);
 
    /* Separate helper from _list_user_events because the active queue and the
     * missed bucket are sorted differently — active ascends to "what fires
@@ -746,21 +761,27 @@ int scheduler_db_list_user_missed(int user_id, sched_event_t *events, int max_co
    int rc = sqlite3_prepare_v2(s_db.db, sql, -1, &stmt, NULL);
    if (rc != SQLITE_OK) {
       AUTH_DB_UNLOCK();
-      return 0;
+      return SCHED_DB_FAILURE;
    }
 
    sqlite3_bind_int(stmt, 1, user_id);
    sqlite3_bind_int(stmt, 2, max_count);
 
    int count = 0;
-   while (sqlite3_step(stmt) == SQLITE_ROW && count < max_count) {
+   int step_rc = SQLITE_DONE;
+   while (count < max_count && (step_rc = sqlite3_step(stmt)) == SQLITE_ROW) {
       extract_event_row(stmt, &events[count]);
       count++;
    }
+   /* The LIMIT bounds the rows to max_count, so a full array ended on a row;
+    * anything short of it must end on DONE, or the read failed partway. */
+   int rc_out = (count == max_count || step_rc == SQLITE_DONE) ? SCHED_DB_SUCCESS
+                                                               : SCHED_DB_FAILURE;
 
    sqlite3_finalize(stmt);
    AUTH_DB_UNLOCK();
-   return count;
+   *count_out = (rc_out == SCHED_DB_SUCCESS) ? count : 0;
+   return rc_out;
 }
 
 int scheduler_db_find_by_name(int user_id, const char *name, sched_event_t *event) {
@@ -1026,11 +1047,8 @@ int scheduler_db_briefing_steps_update(int64_t event_id,
 
    sqlite3_exec(s_db.db, "BEGIN IMMEDIATE", NULL, NULL, NULL);
 
-   /* 1. Read the guard columns + legacy single-tool fields under the txn. */
-   const char *sel_sql =
-       "SELECT user_id, status, event_type, "
-       "COALESCE(tool_name,''), COALESCE(tool_action,''), COALESCE(tool_value,'') "
-       "FROM scheduled_events WHERE id = ?";
+   /* 1. Read the guard columns under the txn. */
+   const char *sel_sql = "SELECT user_id, status, event_type FROM scheduled_events WHERE id = ?";
    sqlite3_stmt *sel = NULL;
    if (sqlite3_prepare_v2(s_db.db, sel_sql, -1, &sel, NULL) != SQLITE_OK) {
       sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
@@ -1040,9 +1058,6 @@ int scheduler_db_briefing_steps_update(int64_t event_id,
    sqlite3_bind_int64(sel, 1, event_id);
 
    int guard_rc = SCHED_DB_NOT_EDITABLE;
-   sched_briefing_step_t legacy_step;
-   bool have_legacy = false;
-   memset(&legacy_step, 0, sizeof(legacy_step));
 
    if (sqlite3_step(sel) == SQLITE_ROW) {
       int row_user = sqlite3_column_int(sel, 0);
@@ -1053,18 +1068,6 @@ int scheduler_db_briefing_steps_update(int64_t event_id,
       bool editable = (status == SCHED_STATUS_PENDING || status == SCHED_STATUS_SNOOZED);
       if (row_user == user_id && etype == SCHED_EVENT_BRIEFING && editable) {
          guard_rc = SCHED_DB_SUCCESS;
-         /* Capture the legacy single-tool fields for append materialization. */
-         const unsigned char *ltn = sqlite3_column_text(sel, 3);
-         if (ltn && ltn[0]) {
-            safe_strscpy(legacy_step.tool_name, (const char *)ltn);
-            const unsigned char *lta = sqlite3_column_text(sel, 4);
-            const unsigned char *ltv = sqlite3_column_text(sel, 5);
-            if (lta)
-               safe_strscpy(legacy_step.tool_action, (const char *)lta);
-            if (ltv)
-               safe_strscpy(legacy_step.tool_value, (const char *)ltv);
-            have_legacy = true;
-         }
       }
    }
    sqlite3_finalize(sel);
@@ -1087,12 +1090,6 @@ int scheduler_db_briefing_steps_update(int64_t event_id,
          return SCHED_DB_FAILURE;
       }
       final_count = existing;
-      /* Materialize a legacy single-tool briefing as step[0] so appending does
-       * not silently orphan the original tool (steps table wins at fire time). */
-      if (final_count == 0 && have_legacy) {
-         final[0] = legacy_step;
-         final_count = 1;
-      }
       for (int i = 0; i < step_count; i++) {
          /* Idempotent retry: skip an exact duplicate of an existing step. */
          bool dup = false;

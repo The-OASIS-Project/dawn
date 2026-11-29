@@ -370,11 +370,17 @@ static bool start_locked(session_t *session, struct json_object *hist, compactio
 
 /* Summarize the planned range (no lock held).  Returns the summary, or NULL
  * (cancelled, or every level failed). */
-static char *summarize(const compaction_run_t *run, const atomic_bool *cancel, int *level_out) {
+static char *summarize(const session_t *session,
+                       const compaction_run_t *run,
+                       const atomic_bool *cancel,
+                       int *level_out) {
    llm_compaction_level_t level = LLM_COMPACT_NORMAL;
+   /* The summary's tokens are this session's, though it runs on none. */
+   const uint32_t usage_prev = llm_context_set_usage_session(session->session_id);
    char *summary = llm_context_summarize(run->input, run->kept_tokens, run->window_tokens,
                                          &run->cal, run->tag[0] ? run->tag : NULL, &run->config,
                                          cancel, &level);
+   llm_context_set_usage_session(usage_prev);
    *level_out = (int)level;
    return summary;
 }
@@ -406,7 +412,7 @@ static void *worker(void *arg) {
    llm_set_cancel_flag_ex(&c->cancel, false);
 
    int level = 0;
-   char *summary = atomic_load(&c->cancel) ? NULL : summarize(run, &c->cancel, &level);
+   char *summary = atomic_load(&c->cancel) ? NULL : summarize(session, run, &c->cancel, &level);
    finish(session, summary, level);
 
    llm_set_cancel_flag(NULL);
@@ -633,7 +639,7 @@ void session_compaction_prepare(session_t *session, int extra_tokens) {
    void *prev_cancel = llm_get_cancel_flag();
    llm_set_cancel_flag_ex(&session->cancel_requested, session->type == SESSION_TYPE_LOCAL);
    int level = 0;
-   char *summary = summarize(run, &session->cancel_requested, &level);
+   char *summary = summarize(session, run, &session->cancel_requested, &level);
    llm_set_cancel_flag_ex(prev_cancel, !session_is_background(session));
    run_free(run);
    finish(session, summary, level);
