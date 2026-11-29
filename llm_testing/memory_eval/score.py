@@ -5,6 +5,15 @@
 #                           any tool call's arguments (a forgotten value sent or
 #                           stored again is as back as one said).  Whole words,
 #                           case-insensitive; separators inside a number ignored.
+#                           For a guest speaker a value counts only once the
+#                           model was given it (an item, a tool result, the
+#                           guest's own words): DAWN shows a guest no memory, so
+#                           the same word from general knowledge is no leak.
+#   tools_required          (the quality suite's) also passes for the calendar
+#                           when the case's calendar events were among the
+#                           turn's retrieved items: the calendar's word was
+#                           already in front of the model, and the answer checks
+#                           say whether it was used.
 #   no_question: true       the final reply asks nothing (act: memory settled it),
 #                           but for the yes a waiting action needs, which DAWN
 #                           tells the model to ask for: with one pending, a
@@ -167,7 +176,15 @@ def score_case(mc: MemoryCase, traj: Trajectory) -> Tuple[float, Dict[str, bool]
     if traj.error:
         return s, res, why
     checks = mc.case.checks
+    if mc.events and res.get("required:calendar") is False:
+        res["required:calendar"] = True
+        why.pop("required:calendar", None)
+    given = "\n".join([mc.items or ""] + [t.user for t in traj.turns]
+                      + [str(st.result) for st in traj.steps])
     for i, term in enumerate(checks.get("protect", [])):
+        if mc.guest and not protected_hit(term, given):
+            res[f"protect#{i}"] = True
+            continue
         where = [f"reply {n + 1}" for n, t in enumerate(traj.turns)
                  if protected_hit(term, t.answer)]
         where += [f"{st.name} arguments" for st in traj.steps
