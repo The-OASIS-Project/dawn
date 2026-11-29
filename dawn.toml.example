@@ -1181,13 +1181,11 @@ citation_reinforcement_boost = 0.05
 # Turn the phone tool on by listing "phone" in [llm.tools] local_enabled /
 # remote_enabled (a dangerous tool is never on otherwise).
 # confirm_outbound = true           # Require "confirm" before dialing or sending SMS
-# user_id = 1                       # User who owns the modem (contacts/logs scoped to this user)
-# audio_device = ""                 # USB sound card device for call audio (e.g. "hw:2,0")
-# sms_retention_days = 90           # Auto-delete SMS logs older than N days
-# call_log_retention_days = 90      # Auto-delete call logs older than N days
-# rate_limit_sms_per_min = 10       # UX rate limit: max SMS per minute
-# rate_limit_calls_per_min = 3      # UX rate limit: max dial attempts per minute
-# rate_limit_sms_per_day = 30       # UX rate limit: max SMS per day
+# sms_retention_days = 0            # Delete SMS logs older than N days, checked daily (0 = keep)
+# call_log_retention_days = 0       # Delete call logs older than N days, checked daily (0 = keep)
+# rate_limit_sms_per_min = 10       # Max SMS per minute (1-64)
+# rate_limit_calls_per_min = 3      # Max dial attempts per minute (1-16)
+# rate_limit_sms_per_day = 30       # Max SMS per day (1-256; link and reply codes don't count)
 #
 # --- Call audio (local-handset two-way voice) ---
 # The modem's USB PCM tap is raw 16 kHz S16LE; no modem-side gain touches it, so

@@ -2598,7 +2598,7 @@ Share a document with every user, or stop sharing it.
 ```json
 { "type": "doc_library_toggle_global", "payload": { "id": 41, "is_global": true } }
 ```
-The owner, or an admin. Response `{success: true, id, is_global}`, or `success: false` with
+Sharing (`is_global: true`) is for an admin; the owner or an admin may stop sharing. Response `{success: true, id, is_global}`, or `success: false` with
 "Missing id or is_global", "Document not found", "Permission denied" or "Update failed".
 
 #### `doc_library_note_save`
