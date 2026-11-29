@@ -148,6 +148,19 @@ static void reset_for_listening_locked(always_on_ctx_t *ctx, int64_t now) {
    set_state(ctx, ALWAYS_ON_LISTENING);
 }
 
+/* A wake check or a command recording ends with nothing to hand on (no audio,
+ * no worker, a stalled check, no command spoken): back to listening with a clean
+ * ring and VAD, and the client told, since it was last sent "wake_check",
+ * "wake_pending" or "recording".  LWS thread, ctx->mutex held. */
+static void listen_again_locked(always_on_ctx_t *ctx) {
+   vad_silero_reset(ctx->vad_ctx);
+   ctx->valid_len = 0;
+   ctx->read_pos = 0;
+   ctx->write_pos = 0;
+   set_state(ctx, ALWAYS_ON_LISTENING);
+   send_always_on_state(ctx->wsi, "listening");
+}
+
 /* PROCESSING ends with no answer to wait for (no turn started, a duplicate,
  * nothing heard): back to listening, and the client told so it stops showing
  * "thinking".  LWS thread, ctx->mutex not held. */
@@ -417,8 +430,7 @@ static void dispatch_wake_check(always_on_ctx_t *ctx, ws_connection_t *conn) {
    if (!pcm_data || pcm_samples == 0) {
       OLOG_WARNING("Always-on: no audio to check for wake word");
       free(spec_text);
-      vad_silero_reset(ctx->vad_ctx);
-      set_state(ctx, ALWAYS_ON_LISTENING);
+      listen_again_locked(ctx);
       return;
    }
 
@@ -427,8 +439,7 @@ static void dispatch_wake_check(always_on_ctx_t *ctx, ws_connection_t *conn) {
       OLOG_ERROR("Always-on: failed to allocate wake check work");
       free(spec_text);
       free(pcm_data);
-      vad_silero_reset(ctx->vad_ctx);
-      set_state(ctx, ALWAYS_ON_LISTENING);
+      listen_again_locked(ctx);
       return;
    }
 
@@ -460,8 +471,7 @@ static void dispatch_wake_check(always_on_ctx_t *ctx, ws_connection_t *conn) {
       free(work->spec_text);
       free(pcm_data);
       free(work);
-      vad_silero_reset(ctx->vad_ctx);
-      set_state(ctx, ALWAYS_ON_LISTENING);
+      listen_again_locked(ctx);
    }
 }
 
@@ -1375,11 +1385,7 @@ bool always_on_check_timeouts(always_on_ctx_t *ctx, void *conn, session_t *sessi
          if (elapsed >= ALWAYS_ON_WAKE_PENDING_TIMEOUT_MS) {
             OLOG_ERROR(
                 "Always-on: WAKE_PENDING timeout (ASR worker stalled), returning to LISTENING");
-            vad_silero_reset(ctx->vad_ctx);
-            ctx->valid_len = 0;
-            ctx->read_pos = 0;
-            ctx->write_pos = 0;
-            set_state(ctx, ALWAYS_ON_LISTENING);
+            listen_again_locked(ctx);
          }
          break;
 
@@ -1395,11 +1401,7 @@ bool always_on_check_timeouts(always_on_ctx_t *ctx, void *conn, session_t *sessi
              * the mic open to RECORDING_TIMEOUT — there is nothing to transcribe. */
             OLOG_INFO("Always-on: no command after wake word (%lld ms), returning to LISTENING",
                       (long long)elapsed);
-            vad_silero_reset(ctx->vad_ctx);
-            ctx->valid_len = 0;
-            ctx->read_pos = 0;
-            ctx->write_pos = 0;
-            set_state(ctx, ALWAYS_ON_LISTENING);
+            listen_again_locked(ctx);
          } else if (elapsed >= ALWAYS_ON_RECORDING_TIMEOUT_MS) {
             OLOG_WARNING("Always-on: RECORDING timeout (%lld ms), dispatching ASR",
                          (long long)elapsed);
