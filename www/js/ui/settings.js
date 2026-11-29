@@ -113,15 +113,17 @@
       Config.requestConfig();
       Config.requestModelsList();
       Config.requestInterfacesList();
-      // Request users list for admin settings (default voice user dropdown)
+      // Admin-only requests (the default voice user dropdown, Home Assistant
+      // status, phone audio): the server refuses them for anyone else, with an
+      // error toast and an audit row each.
       if (typeof DawnState !== 'undefined' && DawnState.authState && DawnState.authState.isAdmin) {
          Config.requestUsersList();
-      }
-      if (typeof DawnHomeAssistant !== 'undefined') {
-         DawnHomeAssistant.requestStatus();
-      }
-      if (typeof DawnPhoneAudio !== 'undefined') {
-         DawnPhoneAudio.requestConfig();
+         if (typeof DawnHomeAssistant !== 'undefined') {
+            DawnHomeAssistant.requestStatus();
+         }
+         if (typeof DawnPhoneAudio !== 'undefined') {
+            DawnPhoneAudio.requestConfig();
+         }
       }
    }
 
