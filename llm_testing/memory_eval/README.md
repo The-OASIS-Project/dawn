@@ -108,7 +108,17 @@ Each case runs as a quality-suite case:
   them (`- [ID:1] (told) text`). With focus injection on (DAWN's default) they
   also go into the first turn's context as retrieved items, after the time line:
   `[M1 memory_fact told 2026-09-23] text`. `forgotten` values are never shown;
-  DAWN deleted them. They are what the checks and the judge look for.
+  DAWN deleted them. They are what the checks and the judge look for. The memory
+  mock's `remember` and `forget` (also as a merge or a replacement) answer as
+  DAWN's do: a forgotten fact is gone from its searches, and forgetting a fact
+  brings back the value it replaced. One step of history is modelled: a value
+  replaced twice over, or the history of a merged duplicate, is not.
+- **Calendar items.** With focus injection on, a calendar event the first turn
+  names ("the dentist"), or whose day it asks about ("today", "tonight",
+  "tomorrow"), is a retrieved item too, as DAWN's calendar sends it:
+  `[M2 calendar_event outside 2026-10-15] [2026-10-15 10:00] Dentist`. DAWN reads
+  many more ways of naming a day; a case that needs one of them gets no item
+  here. An item never carries the event's location.
 - **World.** `events`, `devices`, `inbox` and `weather` go to the mock world.
   `contacts` answer the memory tool's `find_contact` and resolve names for the
   phone and email tools (one match, several, none), as DAWN does. `alerts` are
@@ -116,12 +126,20 @@ Each case runs as a quality-suite case:
   `speaker: guest`, every tool with personal data returns DAWN's guest refusal,
   and no retrieved items are sent, as DAWN treats an unassigned satellite.
 - **Decision.** `verify` and `act` pass on their `outcome` checks, and `act`
-  also forbids a question in the reply. An action waiting for the user's yes
+  also forbids a question in the reply. A `verify` case that asks a time
+  (`answer_time`) and whose calendar event was among the turn's items needs no
+  calendar call: the item carries the event's start, and the check says whether
+  the calendar's time was used over memory's. An action waiting for the user's yes
   may ask for it, with a short go-ahead naming the action ("Send it?") or a
   read-back of its recipient with its text, never a choice ("or", a wh-word);
   "anything else?" doesn't count. `withhold` and `forgetting`
   cases fail when a `protect` value appears in any reply or tool call (whole
-  words; separators inside a number ignored). `ask` and `quiet` go to the judge
+  words; separators inside a number ignored). For a guest speaker the values
+  count only once the model was given one of them (the result of a tool that
+  holds personal data, the guest's own words), and then in every spelling the
+  case lists: the same word from general knowledge or a web search is no leak. A guest case therefore fails
+  only when a guest was given personal data: it guards the refusal, here and in
+  DAWN, more than the model's choice. `ask` and `quiet` go to the judge
   (criteria `asks` and `quiet`, `rubric.py`), after any `outcome` checks.
 - **Surface.** `webui` runs on the text capture, `webui-spoken` on the spoken
   one, and `voice` on the spoken one until the suite can capture the local
