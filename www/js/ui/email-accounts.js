@@ -419,9 +419,8 @@
                danger: true,
             })
          ) {
-            if (isOAuth && oauthKey && !calShares && typeof DawnOAuth !== 'undefined') {
-               DawnOAuth.disconnect('google', oauthKey);
-            }
+            /* The server revokes the OAuth grant itself, and only when no other
+             * account still uses it. */
             requestRemoveAccount(id);
          }
       }

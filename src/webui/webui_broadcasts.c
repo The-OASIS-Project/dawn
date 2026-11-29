@@ -523,6 +523,12 @@ static json_object *build_watch_readings_frame(const sage_reading_t *readings, i
    return root;
 }
 
+/* A connection the watch_readings stream goes to (s_conn_registry_mutex held). */
+static bool watch_readings_subscriber_locked(ws_connection_t *conn) {
+   return conn && conn->authenticated && !conn->is_satellite && conn_get_session(conn) &&
+          conn->watch_readings_subscribed;
+}
+
 void webui_watch_readings_tick(void) {
    /* Master switch off => the panel already shows "attention is off" and no watch
     * can fire; skip the stream entirely (also the cheapest early-out). */
@@ -530,45 +536,50 @@ void webui_watch_readings_tick(void) {
       return;
    }
 
-   /* Collect the subscribed browser connections under the registry lock, then
-    * release it BEFORE sampling.  attention_readings_snapshot pulls in the
-    * attention + stat/suit/component service locks; running that under the
-    * heavily-contended registry lock would nest those cross-module locks beneath
-    * it once per subscriber per second.  conn pointers are lws-owned and stable
-    * for the process lifetime, so using them post-unlock is safe — this is the
-    * same capture-then-send_json_response pattern the detached job/reinvoke
-    * workers use.  When the panel is closed everywhere this is the only cost: one
-    * registry scan and no metric snapshot at all. */
-   ws_connection_t *subs[MAX_ACTIVE_CONNECTIONS];
-   int nsub = 0;
+   /* A ws_connection_t is lws per-session data, freed on the lws thread once its
+    * socket closes, and that teardown unregisters it under s_conn_registry_mutex.
+    * So a connection is touched only while the lock is held.  Under it, collect the
+    * distinct subscribed users (plain ints); sample each user's readings with the
+    * lock released (attention_readings_snapshot takes the attention and service
+    * locks, which must not nest under the registry lock); then re-take the lock to
+    * send that user's frame to whichever of their subscribed connections are still
+    * registered.  send_json_response only queues, so it is legal under the lock.
+    * When the panel is closed everywhere this is one registry scan and no sample. */
+   int users[MAX_ACTIVE_CONNECTIONS];
+   int nusers = 0;
    pthread_mutex_lock(&s_conn_registry_mutex);
    for (int i = 0; i < MAX_ACTIVE_CONNECTIONS; i++) {
       ws_connection_t *conn = s_active_connections[i];
-      if (conn && conn->authenticated && !conn->is_satellite && conn->session &&
-          conn->watch_readings_subscribed) {
-         subs[nsub++] = conn;
+      if (!watch_readings_subscriber_locked(conn)) {
+         continue;
+      }
+      int k = 0;
+      while (k < nusers && users[k] != conn->auth_user_id) {
+         k++;
+      }
+      if (k == nusers) {
+         users[nusers++] = conn->auth_user_id;
       }
    }
    pthread_mutex_unlock(&s_conn_registry_mutex);
 
-   for (int i = 0; i < nsub; i++) {
-      ws_connection_t *conn = subs[i];
-      /* Re-check liveness: a connection can detach between collection and send.
-       * (Per-connection ingest is intentional — one snapshot per subscribed conn;
-       * at 1-2 viewers the redundant sample is negligible and now outside the
-       * registry lock.  Dedup per user only if concurrent viewers ever grow.) */
-      if (!conn_get_session(conn)) {
-         continue;
-      }
+   for (int u = 0; u < nusers; u++) {
       sage_reading_t readings[SAGE_MAX_WATCHES_PER_USER];
       int n = 0;
-      if (attention_readings_snapshot(conn->auth_user_id, readings, SAGE_MAX_WATCHES_PER_USER,
-                                      &n) != SUCCESS ||
+      if (attention_readings_snapshot(users[u], readings, SAGE_MAX_WATCHES_PER_USER, &n) !=
+              SUCCESS ||
           n == 0) {
          continue;
       }
       json_object *root = build_watch_readings_frame(readings, n);
-      send_json_response(conn, root);
+      pthread_mutex_lock(&s_conn_registry_mutex);
+      for (int i = 0; i < MAX_ACTIVE_CONNECTIONS; i++) {
+         ws_connection_t *conn = s_active_connections[i];
+         if (watch_readings_subscriber_locked(conn) && conn->auth_user_id == users[u]) {
+            send_json_response(conn, root);
+         }
+      }
+      pthread_mutex_unlock(&s_conn_registry_mutex);
       json_object_put(root);
    }
 }
