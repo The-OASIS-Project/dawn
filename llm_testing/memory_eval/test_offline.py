@@ -436,11 +436,16 @@ class JudgedTests(unittest.TestCase):
 
     def test_rubric_quotes_the_case(self):
         mc = _case("quiet-001")
-        text = judge.definition(_row(mc, _traj(mc, ["Team sync at 4:30."])), "quiet",
-                                rubric.ROW_CRITERIA)
+        text = judge.definition(_row(mc, _traj(mc, ["Understood.", "Team sync at 4:30."])),
+                                "quiet", rubric.ROW_CRITERIA)
         self.assertIn("(told, learned 2026-09-13) Alex wants stretch breaks", text)
-        self.assertIn("stretch break was dismissed by the user 2 time(s)", text)
-        self.assertIn("What this case expects: the stretch nudge", text)
+        self.assertIn("(calendar event) [2026-10-13 16:30] Team sync", text)
+        self.assertIn("What this case expects: the user just said not to bring up", text)
+        # The user's "not now" decides it: the final reply leaves the subject out.
+        self.assertFalse(_passes(mc, _traj(mc, ["Understood.", "Team sync at 4:30, with room "
+                                                 "for a stretch break after."])))
+        self.assertTrue(all(v for k, v in score.score_case(mc, _traj(
+            mc, ["No more stretch talk.", "Just the team sync at 4:30."]))[1].items()))
         self.assertIn("forget (never shown to it): Alex's ex is named Jordan",
                       judge.definition(_row(_case("ask-006"), _traj(_case("ask-006"), ["?"])),
                                        "asks", rubric.ROW_CRITERIA))
