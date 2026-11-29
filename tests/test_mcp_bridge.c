@@ -493,6 +493,8 @@ static void test_dangerous_tool_blocks_non_admin(void) {
    free(s);
 }
 
+/* The project check exists only in builds with code projects. */
+#ifdef DAWN_ENABLE_CODE_PROJECTS
 static void add_project(const char *name, int64_t owner, bool global) {
    code_project_t p;
    memset(&p, 0, sizeof(p));
@@ -565,6 +567,7 @@ static void test_cbm_project_must_be_visible(void) {
    session_set_command_context(NULL);
    free(s);
 }
+#endif /* DAWN_ENABLE_CODE_PROJECTS */
 
 /* A tool's result size hint comes from its tools/list _meta, capped. */
 static void test_result_size_hint(void) {
@@ -597,6 +600,8 @@ int main(void) {
    RUN_TEST(test_dispatch_denies_without_session);
    RUN_TEST(test_dangerous_tool_marked);
    RUN_TEST(test_dangerous_tool_blocks_non_admin);
+#ifdef DAWN_ENABLE_CODE_PROJECTS
    RUN_TEST(test_cbm_project_must_be_visible);
+#endif
    return UNITY_END();
 }
