@@ -120,16 +120,27 @@ def event_text(event: dict) -> str:
     return f"[{_event_when(event)}] {event['title']}"
 
 
+def _event_start(event: dict) -> datetime:
+    start = str(event["start"])
+    return datetime.strptime(start, "%Y-%m-%d %H:%M" if " " in start else "%Y-%m-%d")
+
+
 def focus_events(events: List[dict], turn: str, now: datetime) -> List[dict]:
     """The @p events DAWN's calendar adapter would send with @p turn: one the
     turn names (two of its title's distinctive words, or half of them with one
-    no other title has; generic words never count), and those on a day the turn
-    asks about.  Only "today", "tonight" and "tomorrow" are read as a day here;
-    DAWN's own reader (calendar_query_window) knows many more forms."""
+    no other title has; generic words never count; of events with one title,
+    the nearest), and those on a day the turn asks about.  Only "today",
+    "tonight" and "tomorrow" are read as a day here; DAWN's own reader
+    (calendar_query_window) knows many more forms."""
     said = set(_stems(turn))
-    titles = [[w for w in _stems(e["title"])
-               if not any(w.startswith(g[:STEM_LEN]) for g in GENERIC_TITLE_STEMS)]
-              for e in events]
+    here = now.replace(tzinfo=None)
+    # One entry per distinct title, the nearest occurrence.
+    nearest: Dict[tuple, int] = {}
+    for i in sorted(range(len(events)), key=lambda i: abs(_event_start(events[i]) - here)):
+        nearest.setdefault(tuple(_stems(events[i]["title"])), i)
+    titles = {i: [w for w in key
+                  if not any(w.startswith(g[:STEM_LEN]) for g in GENERIC_TITLE_STEMS)]
+              for key, i in nearest.items()}
     days = set()
     if said & {"today", "tonig"}:
         days.add(now.strftime("%Y-%m-%d"))
@@ -137,8 +148,8 @@ def focus_events(events: List[dict], turn: str, now: datetime) -> List[dict]:
         days.add((now + timedelta(days=1)).strftime("%Y-%m-%d"))
     out = []
     for i, e in enumerate(events):
-        matched = [w for w in titles[i] if w in said]
-        unique = any(sum(w in t for t in titles) == 1 for w in matched)
+        matched = [w for w in titles.get(i, []) if w in said]
+        unique = any(sum(w in t for t in titles.values()) == 1 for w in matched)
         named = len(matched) >= 2 or (matched and 2 * len(matched) >= len(titles[i]) and unique)
         if named or _event_day(e) in days:
             out.append(e)

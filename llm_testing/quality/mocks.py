@@ -142,6 +142,9 @@ class World:
         self.inbox: List[dict] = st.get("inbox", [])
         self.facts: List[str] = st.get("facts", [])
         self.replaced: Dict[str, List[str]] = {}  # a newer fact's id -> the values it replaced
+        # Ids are never reused, as DAWN's aren't.
+        self._last_fact_id = max([int(m.group(1)) for m in map(_FACT_ID.match, self.facts) if m]
+                                 + [len(self.facts)])
         # {name, phone?, email?}: what the memory tool's contacts and the phone and
         # email tools' name resolution read.
         self.contacts: List[dict] = st.get("contacts", [])
@@ -525,8 +528,8 @@ class World:
                 else "No memories found."
         if action == "remember":
             text = a.get("value") or a.get("query") or ""
-            ids = [int(m.group(1)) for m in map(_FACT_ID.match, self.facts) if m]
-            new_id = max(ids + [len(self.facts)]) + 1
+            self._last_fact_id += 1
+            new_id = self._last_fact_id
             self.facts.append(f"[ID:{new_id}] (remembered on request) {text}")
             return f'Remembered: "{text}" (ID:{new_id})'
         if action == "forget":
@@ -535,21 +538,33 @@ class World:
             # brings back the values it replaced.
             keeper = a.get("duplicate_of") or a.get("newer_fact_id")
             newer = not a.get("duplicate_of")
-            done, missing, back, first = [], [], [], ""
+            done, missing, already, back, first = [], [], [], [], ""
             for tok in re.findall(r"\d+", str(a.get("query", ""))):
-                hit = next((f for f in self.facts if f.startswith(f"[ID:{tok}]")), None)
-                if hit is None:
+                head = f"[ID:{tok}]"
+                hit = next((f for f in self.facts if f.startswith(head)), None)
+                held = next((v for v in self.replaced.values()
+                             if any(f.startswith(head) for f in v)), None)
+                if hit is None and held is None:
                     missing.append(tok)
                     continue
-                self.facts.remove(hit)
+                if hit is None and keeper:  # a replaced value is left as it is
+                    already.append(tok)
+                    continue
+                if hit is None:  # a replaced value, deleted for good
+                    hit = next(f for f in held if f.startswith(head))
+                    held.remove(hit)
+                else:
+                    self.facts.remove(hit)
                 first = first or _FACT_HEAD.sub("", hit)
                 done.append(tok)
                 if keeper and newer:
                     self.replaced.setdefault(str(keeper), []).append(hit)
-                elif not keeper:
-                    back += self.replaced.pop(tok, [])
-            self.facts += back
-            if len(done) == 1 and not missing:  # forget_one_reply
+                elif not keeper:  # the values it replaced are current again
+                    restored = self.replaced.pop(tok, [])
+                    self.facts += restored
+                    back += restored
+            back = [f for f in back if f in self.facts]  # not one this call forgot too
+            if len(done) == 1 and not missing and not already:  # forget_one_reply
                 if keeper and newer:
                     out = (f"ID {done[0]} is now an older value ID {keeper} replaced (hidden "
                            f'from recall; back if {keeper} is forgotten): "{first}"')
@@ -568,6 +583,9 @@ class World:
                 if done:
                     out += f" (IDs {', '.join(done)}" + \
                         ("; hidden from recall, recoverable)" if keeper else ")")
+                if already:
+                    out += (f"; {len(already)} already merged or replaced, so left as they are "
+                            f"({', '.join(already)})")
                 if missing:
                     out += f"; {len(missing)} not found ({', '.join(missing)})"
             if back:  # forget_reply
