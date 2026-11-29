@@ -637,6 +637,10 @@ char *llm_context_summarize(struct json_object *to_summarize,
    *level_out = LLM_COMPACT_NORMAL;
    return s_summary ? strdup(s_summary) : NULL;
 }
+uint32_t llm_context_set_usage_session(uint32_t session_id) {
+   (void)session_id;
+   return LLM_USAGE_NO_SESSION;
+}
 int llm_context_get_size(llm_type_t type, cloud_provider_t provider, const char *model) {
    (void)type, (void)provider, (void)model;
    return 200000;

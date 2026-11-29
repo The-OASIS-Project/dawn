@@ -613,14 +613,49 @@ static void test_list_user_events(void) {
 
    sched_event_t results[10];
 
-   int count = scheduler_db_list_user_events(1, -1, results, 10);
+   int count = 0;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, scheduler_db_list_user_events(1, -1, results, 10, &count));
    TEST_ASSERT_EQUAL_INT(2, count);
 
-   count = scheduler_db_list_user_events(1, SCHED_EVENT_ALARM, results, 10);
+   TEST_ASSERT_EQUAL_INT(SUCCESS,
+                         scheduler_db_list_user_events(1, SCHED_EVENT_ALARM, results, 10, &count));
    TEST_ASSERT_EQUAL_INT(1, count);
 
-   count = scheduler_db_list_user_events(2, -1, results, 10);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, scheduler_db_list_user_events(2, -1, results, 10, &count));
    TEST_ASSERT_EQUAL_INT(1, count);
+
+   /* A full array is still success */
+   TEST_ASSERT_EQUAL_INT(SUCCESS, scheduler_db_list_user_events(1, -1, results, 1, &count));
+   TEST_ASSERT_EQUAL_INT(1, count);
+}
+
+/* A database that can't be read reports failure, never an empty schedule. */
+static void test_list_user_events_db_failure(void) {
+   sched_event_t ev = make_event();
+   ev.user_id = 1;
+   scheduler_db_insert(&ev, NULL);
+   sched_event_t results[10];
+   int count = 7;
+
+   /* Prepare fails */
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db,
+                                                 "DROP TABLE briefing_steps;"
+                                                 "DROP TABLE scheduled_events;",
+                                                 NULL, NULL, NULL));
+   TEST_ASSERT_EQUAL_INT(FAILURE, scheduler_db_list_user_events(1, -1, results, 10, &count));
+   TEST_ASSERT_EQUAL_INT(0, count);
+   count = 7;
+   TEST_ASSERT_EQUAL_INT(FAILURE, scheduler_db_list_user_missed(1, results, 10, &count));
+   TEST_ASSERT_EQUAL_INT(0, count);
+
+   /* Database not open */
+   s_db.initialized = false;
+   count = 7;
+   TEST_ASSERT_EQUAL_INT(FAILURE, scheduler_db_list_user_events(1, -1, results, 10, &count));
+   TEST_ASSERT_EQUAL_INT(0, count);
+   count = 7;
+   TEST_ASSERT_EQUAL_INT(FAILURE, scheduler_db_list_user_missed(1, results, 10, &count));
+   TEST_ASSERT_EQUAL_INT(0, count);
 }
 
 /* ============================================================================
@@ -866,25 +901,29 @@ static void test_list_user_missed(void) {
    scheduler_db_insert(&u2m, NULL);
 
    sched_event_t results[10];
-   int count = scheduler_db_list_user_missed(1, results, 10);
+   int count = 0;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, scheduler_db_list_user_missed(1, results, 10, &count));
    TEST_ASSERT_EQUAL_INT(2, count);
    /* DESC by fire_at — newest first */
    TEST_ASSERT_EQUAL_STRING("U1 Missed Newer", results[0].name);
    TEST_ASSERT_EQUAL_STRING("U1 Missed Older", results[1].name);
 
    /* User 2 sees only their own */
-   int u2_count = scheduler_db_list_user_missed(2, results, 10);
+   int u2_count = 0;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, scheduler_db_list_user_missed(2, results, 10, &u2_count));
    TEST_ASSERT_EQUAL_INT(1, u2_count);
    TEST_ASSERT_EQUAL_STRING("U2 Missed", results[0].name);
 
    /* Limit honored */
-   int limited = scheduler_db_list_user_missed(1, results, 1);
+   int limited = 0;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, scheduler_db_list_user_missed(1, results, 1, &limited));
    TEST_ASSERT_EQUAL_INT(1, limited);
    TEST_ASSERT_EQUAL_STRING("U1 Missed Newer", results[0].name);
 
    /* User with no missed rows returns zero */
    sched_event_t results_empty[10];
-   int none = scheduler_db_list_user_missed(99, results_empty, 10);
+   int none = 7;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, scheduler_db_list_user_missed(99, results_empty, 10, &none));
    TEST_ASSERT_EQUAL_INT(0, none);
 }
 
@@ -1483,31 +1522,6 @@ static void test_briefing_steps_update_rejects_non_briefing(void) {
                          scheduler_db_briefing_steps_update(id, 1, &add, 1, /*append=*/true));
 }
 
-static void test_briefing_steps_update_legacy_materialization(void) {
-   /* A pre-v50 briefing: legacy tool_* on the row, zero rows in briefing_steps. */
-   sched_event_t ev = make_event();
-   ev.event_type = SCHED_EVENT_BRIEFING;
-   strncpy(ev.tool_name, "weather", SCHED_TOOL_NAME_MAX - 1);
-   strncpy(ev.tool_action, "get", SCHED_TOOL_NAME_MAX - 1);
-   strncpy(ev.tool_value, "Sugar Hill", SCHED_TOOL_VALUE_MAX - 1);
-   int64_t id = 0;
-   scheduler_db_insert(&ev, &id);
-
-   sched_briefing_step_t add = one_step("search", "news", "stock holdings");
-   TEST_ASSERT_EQUAL_INT(SCHED_DB_SUCCESS,
-                         scheduler_db_briefing_steps_update(id, 1, &add, 1, /*append=*/true));
-
-   /* The legacy tool must survive as step[0], with the new step appended. */
-   sched_briefing_step_t out[SCHED_BRIEFING_STEPS_MAX];
-   int count = 0;
-   scheduler_db_briefing_steps_list(id, out, SCHED_BRIEFING_STEPS_MAX, &count);
-   TEST_ASSERT_EQUAL_INT(2, count);
-   TEST_ASSERT_EQUAL_STRING("weather", out[0].tool_name);
-   TEST_ASSERT_EQUAL_STRING("Sugar Hill", out[0].tool_value);
-   TEST_ASSERT_EQUAL_STRING("search", out[1].tool_name);
-   TEST_ASSERT_EQUAL_STRING("stock holdings", out[1].tool_value);
-}
-
 static void test_briefing_steps_update_cap_overflow(void) {
    int64_t id = make_briefing_with_steps(1, SCHED_BRIEFING_STEPS_MAX); /* already full */
    sched_briefing_step_t add = one_step("search", "news", "one too many");
@@ -1737,6 +1751,7 @@ int main(void) {
    RUN_TEST(test_list_pending_repeating);
    RUN_TEST(test_due_events);
    RUN_TEST(test_list_user_events);
+   RUN_TEST(test_list_user_events_db_failure);
    RUN_TEST(test_find_by_name);
    RUN_TEST(test_count_events);
    RUN_TEST(test_get_ringing);
@@ -1762,7 +1777,6 @@ int main(void) {
    RUN_TEST(test_briefing_steps_update_ownership);
    RUN_TEST(test_briefing_steps_update_not_editable_status);
    RUN_TEST(test_briefing_steps_update_rejects_non_briefing);
-   RUN_TEST(test_briefing_steps_update_legacy_materialization);
    RUN_TEST(test_briefing_steps_update_cap_overflow);
    RUN_TEST(test_briefing_steps_update_append_dedup);
    RUN_TEST(test_briefing_steps_update_clone_propagation);

@@ -539,7 +539,7 @@ char *llm_openai_cc_chat_completion(struct json_object *conversation_history,
                                 cached_tokens);
 
       session_t *session = session_get_command_context();
-      uint32_t session_id = session ? session->session_id : 0;
+      uint32_t session_id = llm_context_usage_session(session);
       llm_usage_report_t usage = { .prompt_tokens = input_tokens,
                                    .completion_tokens = output_tokens,
                                    .cached_tokens = cached_tokens,

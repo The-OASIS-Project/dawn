@@ -206,6 +206,19 @@ static int parse_validate_steps(struct json_object *steps_arr,
    return SUCCESS;
 }
 
+/* Move the event's single validated tool into step 0 and clear the row's own
+ * tool fields: a briefing runs only from its steps. */
+static void move_tool_to_step(sched_event_t *event, sched_briefing_step_t *steps, int *count_out) {
+   memset(&steps[0], 0, sizeof(steps[0]));
+   safe_strscpy(steps[0].tool_name, event->tool_name);
+   safe_strscpy(steps[0].tool_action, event->tool_action);
+   safe_strscpy(steps[0].tool_value, event->tool_value);
+   *count_out = 1;
+   event->tool_name[0] = '\0';
+   event->tool_action[0] = '\0';
+   event->tool_value[0] = '\0';
+}
+
 /* =============================================================================
  * Action Handlers
  * ============================================================================= */
@@ -470,24 +483,20 @@ static char *handle_create(struct json_object *details,
     * Action tools (lights, send message) stay tasks: their result is a status
     * and "completed" is the right feedback.  The single tool is rewritten into
     * a 1-step briefing (steps table owns it, legacy event tool_* fields
-    * cleared — the new-briefing convention), so it fires through the validated
-    * multi-step path rather than the legacy single-tool compat branch.  The
+    * cleared — the briefing convention), so it fires through the validated
+    * steps path like every briefing.  The
     * tool + tool_value were already validated by the single-tool branch above,
     * so the promoted step carries validated data.  say_aloud stays
     * SCHED_SAY_ALOUD_DEFAULT here (the briefing-only override block ran earlier
     * while this was still a TASK) → fire-time source heuristic speaks for
     * voice-created events and stays silent for WebUI, which is the intent. */
-   if (type == SCHED_EVENT_TASK && event.tool_name[0]) {
+   if (type == SCHED_EVENT_BRIEFING && !has_steps_array && event.tool_name[0]) {
+      /* A briefing given one tool instead of a `steps` array. */
+      move_tool_to_step(&event, parsed_steps, &parsed_step_count);
+   } else if (type == SCHED_EVENT_TASK && event.tool_name[0]) {
       const tool_metadata_t *promote_meta = tool_registry_find(event.tool_name);
       if (promote_meta && (promote_meta->capabilities & TOOL_CAP_INFORMATIONAL)) {
-         memset(parsed_steps, 0, sizeof(parsed_steps));
-         safe_strscpy(parsed_steps[0].tool_name, event.tool_name);
-         safe_strscpy(parsed_steps[0].tool_action, event.tool_action);
-         safe_strscpy(parsed_steps[0].tool_value, event.tool_value);
-         parsed_step_count = 1;
-         event.tool_name[0] = '\0';
-         event.tool_action[0] = '\0';
-         event.tool_value[0] = '\0';
+         move_tool_to_step(&event, parsed_steps, &parsed_step_count);
          type = SCHED_EVENT_BRIEFING;
          event.event_type = SCHED_EVENT_BRIEFING;
          /* Keep the confirmation text (and the LLM's relayed reply) coherent
@@ -586,7 +595,12 @@ static char *handle_list(struct json_object *details, int user_id) {
    sched_event_t *events = calloc(SCHED_MAX_RESULTS, sizeof(sched_event_t));
    if (!events)
       return strdup(TOOL_RESULT_ERROR_MARK "Error: out of memory.");
-   int count = scheduler_db_list_user_events(user_id, type_filter, events, SCHED_MAX_RESULTS);
+   int count = 0;
+   if (scheduler_db_list_user_events(user_id, type_filter, events, SCHED_MAX_RESULTS, &count) !=
+       SCHED_DB_SUCCESS) {
+      free(events);
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: couldn't read the schedule. Try again shortly.");
+   }
 
    if (count == 0) {
       free(events);
@@ -682,13 +696,6 @@ static char *handle_list(struct json_object *details, int user_id) {
                   if (steps[s].tool_value[0])
                      strbuf_appendf(&sb, "(%s)", steps[s].tool_value);
                }
-            } else if (e->tool_name[0]) {
-               /* Legacy single-tool briefing — same shape as task rendering */
-               strbuf_appendf(&sb, " — runs %s", e->tool_name);
-               if (e->tool_action[0])
-                  strbuf_appendf(&sb, ".%s", e->tool_action);
-               if (e->tool_value[0])
-                  strbuf_appendf(&sb, "(%s)", e->tool_value);
             }
          } else if (e->event_type == SCHED_EVENT_TASK && e->tool_name[0]) {
             strbuf_appendf(&sb, " — runs %s", e->tool_name);

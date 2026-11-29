@@ -142,10 +142,34 @@ typedef struct {
  * Call once per completed LLM sub-call with its usage. Tracks per-session token
  * usage and derives the provider-discounted cache saving for later display.
  *
- * @param session_id Session to update
+ * @param session_id Session to update (llm_context_usage_session()), or
+ *        LLM_USAGE_NO_SESSION for a call made on no session's behalf
  * @param usage This sub-call's usage report (must be non-NULL)
  */
 void llm_context_update_usage(uint32_t session_id, const llm_usage_report_t *usage);
+
+/** A usage report's session id for a call on no session's behalf (no session
+ *  has it: ids count up from 1, and 0 is the local microphone's). */
+#define LLM_USAGE_NO_SESSION UINT32_MAX
+
+struct session;
+
+/**
+ * @brief The session a call's usage is booked to
+ *
+ * @p session (the command context) when there is one; else the session set
+ * with llm_context_set_usage_session() on this thread (a compaction's); else
+ * LLM_USAGE_NO_SESSION.
+ */
+uint32_t llm_context_usage_session(const struct session *session);
+
+/**
+ * @brief Book this thread's session-less calls to @p session_id
+ *
+ * @param session_id A session id, or LLM_USAGE_NO_SESSION to stop
+ * @return The previous value, to restore
+ */
+uint32_t llm_context_set_usage_session(uint32_t session_id);
 
 /**
  * @brief The last turn's cache-facing token snapshot for a session

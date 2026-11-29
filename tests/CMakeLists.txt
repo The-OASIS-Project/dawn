@@ -163,6 +163,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v115.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v116.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v117.c
+    ${SRC_ROOT}/src/auth/auth_db_migrations_v118.c
     ${SRC_ROOT}/src/core/tz.c
     ${SRC_ROOT}/src/core/user_tz.c
     ${SRC_ROOT}/src/core/iso8601.c
@@ -2239,6 +2240,13 @@ dawn_add_unit_test(test_auth_db_migrations_v114
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# A briefing stored with a tool and no steps gets it as step 0.
+dawn_add_unit_test(test_auth_db_migrations_v118
+   SOURCES test_auth_db_migrations_v118.c
+           ${SRC_ROOT}/src/auth/auth_db_migrations_v118.c
+   LIBS    dawn_common unity sqlite3 pthread
+   LABEL   ci)
+
 dawn_add_unit_test(test_auth_db_migrations_v75
    SOURCES test_auth_db_migrations_v75.c
            ${SRC_ROOT}/src/auth/auth_db_migrations_v72.c
@@ -2619,6 +2627,7 @@ dawn_add_unit_test(test_llm_model_retire
 dawn_add_unit_test(test_llm_selection
    SOURCES test_llm_selection.c
            ${SRC_ROOT}/src/llm/llm_selection.c
+           ${SRC_ROOT}/src/llm/llm_model_family.c
            ${SRC_ROOT}/src/config/config_defaults.c
    LIBS    dawn_common unity pthread
    LABEL   ci)

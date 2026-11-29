@@ -976,6 +976,11 @@
 
    function handleListResponse(payload) {
       if (!payload) return;
+      if (payload.success === false) {
+         /* Keep what the panel shows; an empty list would read as "nothing scheduled". */
+         if (typeof DawnToast !== 'undefined') DawnToast.show(payload.error, 'error');
+         return;
+      }
       state.events = Array.isArray(payload.events) ? payload.events : [];
       updateIndicator();
       if (state.isOpen) render();

@@ -41,6 +41,10 @@ void llm_context_update_usage(uint32_t session_id, const llm_usage_report_t *usa
    (void)session_id;
    (void)usage;
 }
+uint32_t llm_context_usage_session(const struct session *session) {
+   (void)session;
+   return LLM_USAGE_NO_SESSION;
+}
 void llm_set_last_error(int code) {
    (void)code;
 }

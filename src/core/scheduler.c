@@ -777,13 +777,11 @@ static void *briefing_thread_func(void *arg) {
     * single tool_result buffer, short-circuit to fail if 0-of-N succeeded.
     * Per-step failure → structured placeholder so the LLM has clean data.
     *
-    * Legacy path: count == 0 means a pre-v50 backfilled row (or a briefing
-    * with no steps at all).  Fall back to the single-tool fields on the
-    * event row.  This branch survives solely for backward compat — new
-    * briefings always go through the steps table. */
+    * A briefing with no steps fails like one whose steps all failed. */
    sched_briefing_step_t steps[SCHED_BRIEFING_STEPS_MAX];
    int step_count = 0;
-   scheduler_db_briefing_steps_list(event->id, steps, SCHED_BRIEFING_STEPS_MAX, &step_count);
+   int steps_rc = scheduler_db_briefing_steps_list(event->id, steps, SCHED_BRIEFING_STEPS_MAX,
+                                                   &step_count);
 
    /* Establish the owning user for the duration of the tool-callback
     * invocations.  The scheduler thread has no session, so without this a
@@ -891,9 +889,8 @@ static void *briefing_thread_func(void *arg) {
       }
       if (succeeded == 0) {
          /* Don't ask the LLM to summarize an all-failures buffer — it will
-          * hallucinate around the placeholders.  Match the legacy fail
-          * semantics: TTS "Briefing failed", status=missed, next-occurrence
-          * scheduled. */
+          * hallucinate around the placeholders.  Fail: TTS "Briefing failed",
+          * status=missed, next-occurrence scheduled. */
          OLOG_ERROR("scheduler: briefing %lld all %d step(s) failed", (long long)event->id,
                     step_count);
          strbuf_free(&combined);
@@ -907,74 +904,11 @@ static void *briefing_thread_func(void *arg) {
       OLOG_INFO("scheduler: briefing %lld multi-step result: %d/%d succeeded, %zu bytes",
                 (long long)event->id, succeeded, step_count, strlen(tool_result));
    } else {
-      /* Legacy single-tool path — pre-v50 backfilled briefings only.
-       *
-       * Intentionally does NOT call tool_registry_validate_schedulable here:
-       * pre-v50 rows were created before TOOL_CAP_REQUIRES_VALUE existed and
-       * may legitimately carry an empty tool_value (e.g. a weather briefing
-       * relying on the user's configured default location).  Failing those
-       * legacy rows at fire time would regress working production schedules.
-       * New rows always go through the steps path above and DO get full
-       * validation per step. */
-      const tool_metadata_t *meta = tool_registry_find(event->tool_name);
-      if (!meta || !(meta->capabilities & TOOL_CAP_SCHEDULABLE) || !meta->callback) {
-         OLOG_ERROR("scheduler: briefing %lld tool '%s' unavailable", (long long)event->id,
-                    event->tool_name);
-         goto fail;
-      }
-
-      char value_buf[SCHED_TOOL_VALUE_MAX];
-      char value_err[160];
-      if (scheduled_call_value(meta, event->tool_value, value_buf, sizeof(value_buf), value_err,
-                               sizeof(value_err)) != SUCCESS) {
-         OLOG_ERROR("scheduler: briefing %lld: %s", (long long)event->id, value_err);
-         goto fail;
-      }
-      int should_respond = 0;
-      /* Called directly, as a briefing step is (see above). */
-      tool_result = llm_context_neutralize_owned(
-          meta->callback(event->tool_action, value_buf, &should_respond));
-
-      if (!tool_result) {
-         OLOG_ERROR("scheduler: briefing %lld tool returned NULL", (long long)event->id);
-         goto fail;
-      }
-
-      /* Strip the opt-in tool error-marker — the legacy single-tool path
-       * doesn't track per-step success; just keep the marker out of the LLM
-       * input.  (New briefings go through the multi-step path above, which
-       * counts a marked failure honestly.) */
-      /* Capture before stripping: an error body is not reference data (matches
-       * the multi-step path, which only persists non-error results). */
-      bool legacy_was_error = tool_result_is_error(tool_result);
-      tool_result_strip_error_mark(tool_result);
-      if (!legacy_was_error) {
-         tool_result = briefing_frame_step(meta, event->tool_action, tool_result);
-         if (!tool_result) {
-            OLOG_ERROR("scheduler: briefing %lld: out of memory framing its result",
-                       (long long)event->id);
-            goto fail;
-         }
-      }
-
-      if (meta->persist_scheduled_output && !legacy_was_error &&
-          !memory_filter_check_injection_commands(tool_result)) {
-         briefing_persist_step_t *ps = &persist_steps[0];
-         snprintf(ps->call_id, sizeof(ps->call_id), "sched_%lld_0", (long long)event->id);
-         snprintf(ps->name, sizeof(ps->name), "%s", event->tool_name);
-         ps->args = briefing_build_step_args(event->tool_action, event->tool_value);
-         ps->result = strdup(tool_result);
-         if (ps->args && ps->result) {
-            persist_count = 1;
-         } else {
-            free(ps->args);
-            ps->args = NULL;
-            free(ps->result);
-            ps->result = NULL;
-         }
-      }
-
-      OLOG_INFO("scheduler: briefing %lld tool result: %.200s", (long long)event->id, tool_result);
+      /* Every writer stores a briefing with its steps; one without them is a
+       * broken row, not one to run from the event's own tool fields. */
+      OLOG_ERROR("scheduler: briefing %lld has no steps%s", (long long)event->id,
+                 steps_rc == SCHED_DB_SUCCESS ? "" : " (steps could not be read)");
+      goto fail;
    }
 
    /* Tool execution done — drop the scheduled-origin marker before the LLM
@@ -1182,8 +1116,11 @@ fail:
     * WebUI briefing doesn't get a chatty failure announcement. */
    {
       char fail_msg[256];
-      snprintf(fail_msg, sizeof(fail_msg), "Briefing failed for '%s'",
-               event->name[0] ? event->name : event->tool_name);
+      if (event->name[0]) {
+         snprintf(fail_msg, sizeof(fail_msg), "Briefing failed for '%s'", event->name);
+      } else {
+         snprintf(fail_msg, sizeof(fail_msg), "Briefing failed");
+      }
       if (briefing_should_speak(event)) {
          announce_briefing(event, fail_msg, false);
       }

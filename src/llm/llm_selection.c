@@ -30,6 +30,7 @@
 
 #include "config/dawn_config.h"
 #include "dawn_error.h"
+#include "llm/llm_model_family.h"
 #include "utils/string_utils.h"
 
 /* ---- provider names (declared in llm_interface.h) ---- */
@@ -297,21 +298,6 @@ cloud_provider_t llm_configured_model_provider(const char *model) {
    return p;
 }
 
-/* The provider a bare model id names (OpenRouter's "vendor/model" ids name none). */
-static cloud_provider_t provider_from_model(const char *model) {
-   if (strncmp(model, "gpt-", 4) == 0 || strncmp(model, "o1-", 3) == 0 ||
-       strncmp(model, "o3-", 3) == 0) {
-      return CLOUD_PROVIDER_OPENAI;
-   }
-   if (strncmp(model, "claude-", 7) == 0) {
-      return CLOUD_PROVIDER_CLAUDE;
-   }
-   if (strncmp(model, "gemini-", 7) == 0) {
-      return CLOUD_PROVIDER_GEMINI;
-   }
-   return CLOUD_PROVIDER_NONE;
-}
-
 void llm_selection_from_row(const char *llm_type,
                             const char *provider,
                             const char *model,
@@ -352,7 +338,7 @@ void llm_selection_from_row(const char *llm_type,
       name[i] = (char)tolower((unsigned char)provider[i]);
    }
    if (cloud_provider_from_string(name, &t, &p) != SUCCESS || t != LLM_CLOUD) {
-      p = provider_from_model(model); /* a row stored before the provider column */
+      p = llm_model_provider_from_name(model); /* a row stored before the provider column */
    }
    if (p == CLOUD_PROVIDER_NONE) {
       return; /* cloud with no provider it names: follows the default, its model dropped */

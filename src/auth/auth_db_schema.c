@@ -761,10 +761,10 @@ static const char *SCHEMA_SQL =
     "CREATE INDEX IF NOT EXISTS idx_sched_user_name ON scheduled_events(user_id, status, name);"
     "CREATE INDEX IF NOT EXISTS idx_sched_source ON scheduled_events(source_uuid);"
 
-    /* Multi-step briefing steps (v50).  One row per step; briefings without
-     * a row here are either single-tool legacy rows (read tool_name from
-     * scheduled_events) or no-ops.  FK ON DELETE CASCADE so steps go with
-     * their parent event when scheduler_db_cleanup_old_events purges. */
+    /* Briefing steps (v50).  One row per step; every briefing has at least
+     * one (v118 moved the older single-tool rows here).  FK ON DELETE CASCADE
+     * so steps go with their parent event when
+     * scheduler_db_cleanup_old_events purges. */
     "CREATE TABLE IF NOT EXISTS briefing_steps ("
     "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
     "  event_id INTEGER NOT NULL,"
