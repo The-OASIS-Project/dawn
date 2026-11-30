@@ -225,7 +225,7 @@ typedef struct {
    int cap_unshown;
    int n_pairs; /* entity pairs a link could name */
    /* Each new entity with the best entity it may be (E indexes): what the
-    * extraction gate would decide when no round does. */
+    * ladder decides when no round does. */
    int best_pair[MC_MAX_ENTITIES][2];
    int n_best;
    /* A user's Keep of a candidate this op set aside (0: a batch): its first

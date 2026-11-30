@@ -1260,6 +1260,12 @@ static void parse_memory(toml_table_t *table, memory_config_t *config) {
                                              "graph_retrieval", /* Phase 1A sub-table */
                                              NULL };
    warn_unknown_keys(table, "memory", known_keys);
+   static const char *const retired_memory_keys[] = { "consolidator", "paraphrase_dedup_enabled",
+                                                      NULL };
+   static bool s_retired_memory_told;
+   note_retired_keys(table, "memory", retired_memory_keys,
+                     "every batch is stored by the consolidator (see UPGRADING.md)",
+                     &s_retired_memory_told);
 
    PARSE_BOOL(table, "enabled", config->enabled);
    PARSE_INT(table, "context_budget_tokens", config->context_budget_tokens);
@@ -1268,8 +1274,6 @@ static void parse_memory(toml_table_t *table, memory_config_t *config) {
    PARSE_STRING(table, "extraction_model", config->extraction_model);
    PARSE_INT(table, "extraction_timeout_ms", config->extraction_timeout_ms);
    PARSE_STRING(table, "extraction_effort", config->extraction_effort);
-   PARSE_STRING(table, "consolidator", config->consolidator);
-   PARSE_BOOL(table, "paraphrase_dedup_enabled", config->paraphrase_dedup_enabled);
    PARSE_DOUBLE(table, "paraphrase_dedup_threshold", config->paraphrase_dedup_threshold);
    CONFIG_CLAMP(config->paraphrase_dedup_threshold, 0.5f, 1.0f);
    PARSE_BOOL(table, "note_extraction_guard", config->note_extraction_guard);
@@ -1810,12 +1814,6 @@ void config_clamp_memory(memory_config_t *config) {
       OLOG_WARNING("Invalid [memory] extraction_effort '%s'; using 'off'",
                    config->extraction_effort);
       safe_strscpy(config->extraction_effort, "off");
-   }
-
-   /* consolidator: "prompt" or "agent"; anything else is "prompt". */
-   if (strcmp(config->consolidator, "prompt") != 0 && strcmp(config->consolidator, "agent") != 0) {
-      OLOG_WARNING("Invalid [memory] consolidator '%s'; using 'prompt'", config->consolidator);
-      safe_strscpy(config->consolidator, "prompt");
    }
 
    /* Clamp context_budget_tokens to valid range */

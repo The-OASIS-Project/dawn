@@ -1031,8 +1031,8 @@ void test_the_record_prune_removes_old_batches(void) {
 
 /* ---- targeted review cases ---- */
 
-/* A batch with no round (its request over the ceiling): the extraction gate's
- * entity pairs are decided and recorded; from outside text only proposed. */
+/* A batch with no round (its request over the ceiling): each new entity's
+ * best pair is decided and recorded; from outside text only proposed. */
 static memory_consolidate_result_t no_round_with_a_pair(int outside) {
    g_config.memory.entity_merge_auto_threshold = 0.0f;
    g_config.memory.entity_merge_review_threshold = 0.0f;

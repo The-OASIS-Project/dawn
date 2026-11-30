@@ -921,7 +921,7 @@ int memory_consolidate_batch(const memory_consolidate_input_t *in,
    res->stop = stop;
    res->partial = partial || capped;
    mc_apply(b, stop, res->partial);
-   /* No round, so nothing linked: the extraction gate's pairs, recorded. */
+   /* No round, so nothing linked: each new entity's best pair, recorded. */
    if (res->rounds == 0) {
       mc_link_unjudged(b);
    }

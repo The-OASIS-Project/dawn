@@ -674,8 +674,6 @@ typedef struct {
    int extraction_timeout_ms;    /* LLM timeout for fact extraction (default 120s) */
    char extraction_effort[8];    /* Reasoning for fact extraction: "off" (the model's cheapest
                                     setting), "low", "medium" or "high" */
-   char consolidator[8];         /* How a batch's extracted facts are stored: "prompt" (code's
-                                    rules) or "agent" (a follow-on model reply decides each one) */
 
    /* Pruning settings */
    bool pruning_enabled;             /* Enable automatic fact pruning */
@@ -791,17 +789,12 @@ typedef struct {
     * — the helper itself (memory_search_apply_score_floor) stays pure (no
     * config dep) precisely to preserve that seam. */
    float search_score_floor;
-   /* Paraphrase-dedup gate at extraction time.  Replaces the old LIKE-based
-    * fact-similar prefilter with an embedding-cosine check: if a newly
-    * extracted fact's embedding scores >= paraphrase_dedup_threshold
-    * against any existing fact in the user's cache, the new fact is merged
-    * into the existing one (confidence bumped, provenance extended) instead
-    * of being stored.  Set paraphrase_dedup_enabled = false to bypass the
-    * gate entirely (kill switch when calibration is in flight or false
-    * positives are observed).  Threshold band is conservative — false-
-    * merge cost (lost distinct fact) > false-miss cost (a duplicate row),
-    * so calibrate for precision. */
-   bool paraphrase_dedup_enabled;
+   /* Embedding cosine at or above which a new fact says what a stored one
+    * says: the stored one is reinforced instead (confidence bumped,
+    * provenance extended).  Used for a fact the consolidator's plan never
+    * reached, and by the remember tool's near-duplicate band.  Conservative:
+    * a false merge (lost distinct fact) costs more than a false miss (a
+    * duplicate row), so calibrate for precision. */
    float paraphrase_dedup_threshold;
 
    /* Note-extraction guard (Phase 9 of the notes/reference-text store).  When a

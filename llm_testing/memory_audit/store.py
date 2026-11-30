@@ -6,7 +6,7 @@
 # closed; near-duplicate live facts (embedding cosine at the memory tool's
 # find_duplicates threshold); relations whose subject is the assistant; facts
 # without a relation; subjects holding two open values of a one-at-a-time
-# relation; and, for a consolidator run, its record: batches by stop and path,
+# relation; and the consolidator's record: batches by stop and path,
 # ops by kind and status, ops per batch, triage's rules, outside-text batches
 # by conversation origin.  With the run's usage file, tokens per batch by call
 # kind (p50/p90).

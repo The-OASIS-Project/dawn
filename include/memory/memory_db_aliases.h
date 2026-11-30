@@ -268,8 +268,8 @@ int memory_db_entity_score_pair(int user_id,
                                 memory_alias_evidence_t *out_evidence);
 
 /**
- * @brief Entities @p entity_id may be the same as: the extraction gate's
- *        cascade, with no write: the same canonical name, then candidates at
+ * @brief Entities @p entity_id may be the same as: the resolver's cascade,
+ *        with no write: the same canonical name, then candidates at
  *        or above `review_threshold` with no type or name veto, best first
  * @param out_ids   Caller array of @p max
  * @return MEMORY_DB_SUCCESS (none for an alias), MEMORY_DB_NOT_FOUND, MEMORY_DB_FAILURE
@@ -284,7 +284,7 @@ int memory_db_entity_link_candidates(int user_id,
  * @brief Decide one pair of entities someone nominated as the same (the
  *        consolidator's link)
  *
- * The extraction gate's ladder on this pair only: the same canonical name, or
+ * The ladder on this pair only: the same canonical name, or
  * a composite at or above `auto_threshold`, links them (the longer name stays
  * canonical); differing types or names refuse it; anything else is proposed
  * for the user.  @p propose_only (outside text nominated it) never links.

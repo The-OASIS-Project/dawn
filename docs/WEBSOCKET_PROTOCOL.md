@@ -2013,7 +2013,7 @@ that replaced it stays current too) and `error` on failure
 #### Consolidation: what memory learned per batch
 
 With `memory_batches` advertised.  Each time memory consolidates a conversation (a *batch*, run
-when the conversation ends or goes quiet with `[memory] consolidator = "agent"`), DAWN records
+when the conversation ends or goes quiet), DAWN records
 what it did: each fact it added, reinforced, merged or replaced, each relation it closed, each
 entity it linked, each preference it set, and each candidate it dropped or set aside for later.
 A client shows a batch as a marker in its conversation and in a Learned list, and lets the user

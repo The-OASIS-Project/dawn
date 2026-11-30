@@ -15,9 +15,8 @@
 # coverage of a run's kept facts against another run's candidates splits what
 # was never proposed from what the store lost.
 #
-# --consolidator prompt|agent stores each batch with the fixed rules or the
-# consolidator (over the config's [memory] consolidator); --samples 1|2 sets
-# the consolidator's extraction samples per batch (default 1).  --forgotten
+# --samples 1|2 sets the consolidator's extraction samples per batch
+# (default 1).  --forgotten
 # <file> seeds forgotten-fact records under data/ before the first batch, for
 # `comebacks`.  Each conversation's model calls and tokens are saved by call
 # kind (reextract_<label>_usage.jsonl; the consolidator's split into its
@@ -77,12 +76,10 @@ def pick_conversations(db, user_id, n, since, min_messages):
     return sorted(chosen)
 
 
-def bench_command(binary, provider, model, effort, config="", candidates="", consolidator="",
-                  samples=0):
+def bench_command(binary, provider, model, effort, config="", candidates="", samples=0):
     """The bench's command line.  candidates: where it writes each batch's raw
-    extraction facts (--dump-candidates), or none; consolidator: "prompt" or
-    "agent" over the config's, or none; samples: the consolidator's extraction
-    samples per batch (1 or 2; 0: its default)."""
+    extraction facts (--dump-candidates), or none; samples: the consolidator's
+    extraction samples per batch (1 or 2; 0: its default)."""
     # The bench runs from run_dir: resolve relative paths here.
     cmd = [os.path.abspath(binary), "--memory-pipeline", "--extraction-provider", provider,
            "--extraction-model", model]
@@ -92,8 +89,6 @@ def bench_command(binary, provider, model, effort, config="", candidates="", con
         cmd += ["--config", os.path.abspath(config)]
     if candidates:
         cmd += ["--dump-candidates", os.path.abspath(candidates)]
-    if consolidator:
-        cmd += ["--consolidator", consolidator]
     if samples:
         cmd += ["--samples", str(samples)]
     return cmd
@@ -110,9 +105,8 @@ class Bench:
     """One bench_retrieval --memory-pipeline process, spoken to over JSON lines."""
 
     def __init__(self, binary, run_dir, provider, model, effort, config="", candidates="",
-                 consolidator="", samples=0):
-        cmd = bench_command(binary, provider, model, effort, config, candidates, consolidator,
-                            samples)
+                 samples=0):
+        cmd = bench_command(binary, provider, model, effort, config, candidates, samples)
         # umask 077: the scratch DB and the saved snapshot hold copied
         # conversations, so nothing the bench creates is readable by others.
         self.proc = subprocess.Popen(cmd, cwd=run_dir, stdin=subprocess.PIPE,
@@ -224,7 +218,7 @@ def run(a, data):
         cand_tmp = data(f"reextract_candidates_{os.getpid()}.part.jsonl")
         private_open(cand_tmp).close()
     bench = Bench(a.binary, a.run_dir, a.provider, a.model, a.effort, a.config, cand_tmp,
-                  getattr(a, "consolidator", ""), getattr(a, "samples", 0))
+                  getattr(a, "samples", 0))
     ready = bench.ready
     if getattr(a, "forgotten", ""):
         texts = load_forgotten(data(a.forgotten))
@@ -240,7 +234,7 @@ def run(a, data):
     db_out, map_out = data(f"reextract_{label}.db"), data(f"reextract_{label}.map.json")
     # What the bench reports it runs, not what was asked for.
     print(f"prompt {sha}, {ready.get('extraction_provider', '?')} {model} effort {effort} "
-          f"consolidator {ready.get('consolidator', '?')} -> {db_out}")
+          f"-> {db_out}")
     usage_rows = []
 
     outcome = Counter()

@@ -1334,7 +1334,7 @@ void mc_link_unjudged(mc_batch_t *b) {
    if (!g_config.memory.entity_merge_enabled) {
       return;
    }
-   /* A pair the ladder refuses is left alone, as the extraction gate does. */
+   /* A pair the ladder refuses is left alone. */
    for (int i = 0; i < b->n_best; i++) {
       link_pair(b, b->best_pair[i][0], b->best_pair[i][1], MC_REASON_NO_ROUND);
    }
@@ -1463,8 +1463,8 @@ static void apply_triage(mc_batch_t *b) {
       mc_cand_t *mc = &b->c[i];
       const mc_slot_t s = slot_of_cand(b, i);
       if (mc->triage == MC_TRI_REINFORCE) {
-         /* Through the store, so its subject, expiry and relations are kept
-          * as the prompt path keeps them; retired meanwhile, it is stored. */
+         /* Through the store, so its subject, expiry and relations are kept;
+          * retired meanwhile, it is stored. */
          store_slot(b, s, MC_REASON_TRIAGE_SAME, false);
       } else if (mc->triage == MC_TRI_FORGOTTEN) {
          mc->stored = true;
