@@ -640,7 +640,6 @@ typedef struct {
    sqlite3_stmt *stmt_memory_entity_update_embedding;
    sqlite3_stmt *stmt_memory_entity_get_embeddings;
    sqlite3_stmt *stmt_memory_relation_create;
-   sqlite3_stmt *stmt_memory_relation_close_open; /* v33 — supersede helper */
    sqlite3_stmt *stmt_memory_relation_list_by_subject;
    sqlite3_stmt *stmt_memory_relation_list_by_subject_at; /* v33 — as-of variant */
    sqlite3_stmt *stmt_memory_relation_list_by_object;
@@ -1159,28 +1158,6 @@ _Static_assert(OUTSIDE_WEB == 1 && OUTSIDE_EMAIL == 2 && OUTSIDE_DOCUMENT == 5 &
    "CREATE INDEX IF NOT EXISTS idx_mco_deferred ON "                                        \
    "memory_consolidation_ops(user_id, created_at) "                                         \
    "WHERE op = 'deferred' AND status = 'applied';"
-
-/* Close the open relations a new value supersedes (memory_db_relation_supersede_ex),
- * returning each one's fact_id.  ?1 close time, ?2 user, ?3 subject, ?4 relation,
- * ?5/?6 the new object (entity id / literal: the same object is never closed, so
- * a re-mention is idempotent), ?7 the one replaced value to close (a literal or an
- * entity's name, case aside), or NULL for every other open value, ?8 the new
- * value's fact (closed_by_fact_id: what a restore of the old fact reopens; NULL
- * with none), ?9 non-NULL when the new value comes from a batch that read
- * outside text: only rows from such a batch are closed then (a clean or
- * unjudged value stays open beside it).  Shared with the tests that prepare
- * it themselves. */
-#define MEMORY_RELATION_CLOSE_OPEN_SQL                                             \
-   "UPDATE memory_relations SET valid_to = ?1, closed_by_fact_id = ?8 "            \
-   "WHERE user_id = ?2 AND subject_entity_id = ?3 AND relation = ?4 "              \
-   "  AND valid_to IS NULL "                                                       \
-   "  AND (?9 IS NULL OR outside NOT IN (" OUTSIDE_UNTAINTED_SQL ")) "             \
-   "  AND (COALESCE(object_entity_id, 0) != COALESCE(?5, 0) "                      \
-   "    OR COALESCE(object_value, '') != COALESCE(?6, '')) "                       \
-   "  AND (?7 IS NULL OR object_value = ?7 COLLATE NOCASE OR object_entity_id IN " \
-   "    (SELECT id FROM memory_entities WHERE user_id = ?2 AND "                   \
-   "     (name = ?7 COLLATE NOCASE OR canonical_name = ?7 COLLATE NOCASE))) "      \
-   "RETURNING fact_id"
 
 /* =============================================================================
  * Schema + Statement Lifecycle (defined in sibling modules)

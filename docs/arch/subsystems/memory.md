@@ -261,7 +261,7 @@ users (..., real_name, preferred_address, identity_aliases, embeddings_model_id,
 ```
 
 Schema-version highlights since v33:
-- **v33** — `memory_relations.valid_from/valid_to` (bitemporal); auto-close via `memory_db_relation_supersede`
+- **v33** — `memory_relations.valid_from/valid_to` (bitemporal)
 - **v34** — `memory_facts.category` + `users.categories_backfilled_at` (fact categories are no longer computed; the columns stay)
 - **v37** — `document_chunks.created_at` for temporal scoring
 - **v38** — `summary_nodes` (LCM Phase-4 hierarchical compaction DAG)

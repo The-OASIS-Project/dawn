@@ -56,10 +56,7 @@ typedef struct {
    const char *object;
    int64_t valid_from; /* 0: open */
    int64_t valid_to;   /* 0: open; an inverted range is read as open on both ends */
-   /* "replaces": the old value the user said this replaced, MEMORY_RELATION_REPLACES_UNKNOWN
-    * when they couldn't say which, or NULL */
-   const char *replaces;
-   bool dropped; /* not stored (its subject is the assistant) */
+   bool dropped;       /* not stored (its subject is the assistant) */
 } memory_candidate_rel_t;
 
 /** One proposed fact.  Strings are borrowed from the reply. */

@@ -730,11 +730,16 @@ int memory_db_fact_find_by_note_doc_id(int user_id, int64_t note_doc_id, int64_t
    return MEMORY_DB_SUCCESS;
 }
 
-int memory_db_internal_fact_supersede_locked(int64_t old_fact_id,
-                                             int64_t new_fact_id,
-                                             int user_id,
-                                             int kind,
-                                             bool *changed) {
+/* Mark @p old_fact_id superseded by @p new_fact_id, as @p kind
+ * (MEMORY_SUPERSEDED_*).  Both the user's and both current (a superseded fact
+ * is never re-pointed, and never kept under a hidden one: no cycles).
+ * *changed says whether a row changed.  The sqlite3_step result.  Caller holds
+ * the lock. */
+static int fact_supersede_locked(int64_t old_fact_id,
+                                 int64_t new_fact_id,
+                                 int user_id,
+                                 int kind,
+                                 bool *changed) {
    /* SQL enforces (a) old_fact_id is owned by user_id AND (b) new_fact_id
     * is owned by user_id via EXISTS subquery.  CWE-639 defense-in-depth
     * + cross-user pointer prevention (foreign new_fact_id would let a
@@ -889,8 +894,7 @@ static int fact_supersede(int64_t old_id, int64_t new_id, int user_id, supersede
    }
    bool changed = false;
    const int kind = mode == SUPERSEDE_MERGE ? MEMORY_SUPERSEDED_MERGED : MEMORY_SUPERSEDED_REPLACED;
-   bool ok = memory_db_internal_fact_supersede_locked(old_id, new_id, user_id, kind, &changed) ==
-             SQLITE_DONE;
+   bool ok = fact_supersede_locked(old_id, new_id, user_id, kind, &changed) == SQLITE_DONE;
    if (ok && changed && mode == SUPERSEDE_MERGE) {
       /* The kept fact is the duplicate: its sources, what it stated (else a
        * later change of value would retire the duplicate, not the fact the

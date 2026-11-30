@@ -27,6 +27,7 @@
 #include <sqlite3.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "auth/auth_db.h"
 #include "auth/auth_db_internal.h"
@@ -227,9 +228,9 @@ void test_forget_reopens_a_relation_level_replace(void) {
    const int64_t lives = rel("lives_in", "Reno", f1);
    const int64_t works = rel("works_at", "Acme", f1);
    const int64_t f2 = fact("Pat moved from Reno to Tahoe", 0);
+   rel("lives_in", "Tahoe", f2);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_relation_supersede_ex(s_user, s_ent, "lives_in", 0, "Tahoe", f2,
-                                                         0.9f, 0, 0, "Reno", NULL, NULL));
+                         memory_db_relation_close(s_user, lives, (int64_t)time(NULL), f2));
    TEST_ASSERT_FALSE(open_rel(lives));
    TEST_ASSERT_EQUAL_INT64(f2, closed_by(lives));
    TEST_ASSERT_EQUAL_INT64(0, sup(f1)); /* still backs works_at */
@@ -244,34 +245,15 @@ void test_forget_reopens_one_at_a_time_after_the_delete(void) {
    const int64_t f1 = fact("Pat is married to Vic", 0);
    const int64_t r1 = rel("married_to", "Vic", f1);
    const int64_t f2 = fact("Pat is married to Wes", 0);
-   int64_t old_fact = 0;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_relation_supersede(s_user, s_ent, "married_to", 0, "Wes", f2,
-                                                      0.9f, 0, 0, NULL, &old_fact));
-   TEST_ASSERT_EQUAL_INT64(f1, old_fact);
+   rel("married_to", "Wes", f2);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_replace(f1, f2, s_user));
+   TEST_ASSERT_FALSE(open_rel(r1));
    TEST_ASSERT_EQUAL_INT64(MEMORY_SUPERSEDED_REPLACED, kind(f1));
    const memory_forget_result_t r = forget(f2);
    TEST_ASSERT_EQUAL_INT(1, r.restored);
    TEST_ASSERT_EQUAL_INT64(0, sup(f1));
    TEST_ASSERT_TRUE(open_rel(r1));
    TEST_ASSERT_EQUAL_INT64(0, q("SELECT COUNT(*) FROM memory_relations WHERE fact_id = ?", f2));
-}
-
-/* A batch that read outside text never replaces a fact such a batch didn't
- * teach, even through a relation it attached to that fact. */
-void test_outside_close_keeps_a_clean_fact(void) {
-   const int64_t f1 = fact("Pat is married to Vic", 0);
-   const memory_provenance_t web = { .outside = OUTSIDE_WEB };
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_relation_supersede_ex(s_user, s_ent, "married_to", 0, "Vic", f1,
-                                                         0.9f, 0, 0, NULL, &web, NULL));
-   int64_t f2 = 0;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_create(s_user, "Pat is married to Wes",
-                                                                  0.9f, "inferred", &web, &f2));
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_relation_supersede_ex(s_user, s_ent, "married_to", 0, "Wes", f2,
-                                                         0.9f, 0, 0, NULL, &web, NULL));
-   TEST_ASSERT_EQUAL_INT64(0, sup(f1));
 }
 
 /* The similar-fact and exact-repeat lookups report the kind of the fact they
@@ -589,7 +571,6 @@ int main(void) {
    RUN_TEST(test_forget_middle_value_hands_up);
    RUN_TEST(test_forget_reopens_a_relation_level_replace);
    RUN_TEST(test_forget_reopens_one_at_a_time_after_the_delete);
-   RUN_TEST(test_outside_close_keeps_a_clean_fact);
    RUN_TEST(test_find_similar_reports_outside);
    RUN_TEST(test_conversation_forget_restores_and_preview_agrees);
    RUN_TEST(test_prune_low_confidence_takes_history);

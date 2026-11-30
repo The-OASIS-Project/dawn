@@ -26,7 +26,6 @@
 #include <json-c/json.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "auth/auth_db.h"
 #include "config/dawn_config.h"
@@ -148,27 +147,6 @@ static int grow(void **arr, int *cap, int n, int more, size_t size) {
    return SUCCESS;
 }
 
-/* "replaces": the old value the user said a new one replaced, or that it
- * replaced one without saying which. */
-static const char *read_replaces(struct json_object *rel) {
-   struct json_object *repl_obj = NULL;
-   if (!json_object_object_get_ex(rel, "replaces", &repl_obj)) {
-      return NULL;
-   }
-   const char *v = json_object_is_type(repl_obj, json_type_string)
-                       ? json_object_get_string(repl_obj)
-                       : NULL;
-   /* "unknown" too: a model may spell "can't say which" that way. */
-   const bool unsure = v && (strcasecmp(v, "true") == 0 || strcasecmp(v, "unknown") == 0);
-   if (v && !unsure && strcasecmp(v, "false") != 0) {
-      return v[0] ? v : NULL;
-   }
-   if (v ? unsure : json_object_get_boolean(repl_obj)) {
-      return MEMORY_RELATION_REPLACES_UNKNOWN;
-   }
-   return NULL;
-}
-
 static int parse_relations(struct json_object *fact, int user_id, memory_candidates_t *out) {
    struct json_object *rels_arr = NULL;
    if (!json_object_object_get_ex(fact, "relations", &rels_arr) ||
@@ -211,7 +189,6 @@ static int parse_relations(struct json_object *fact, int user_id, memory_candida
          cr->valid_from = 0;
          cr->valid_to = 0;
       }
-      cr->replaces = read_replaces(rel);
       out->n_rels++;
    }
    return SUCCESS;
@@ -603,39 +580,24 @@ static void store_relation(memory_store_t *st,
    memory_fact_t fact_check;
    if (memory_db_fact_get(fact_id, st->user_id, &fact_check) != MEMORY_DB_SUCCESS) {
       OLOG_WARNING("memory_extraction: fact_id=%lld vanished before relation "
-                   "supersede (subj=%s pred=%s obj=%s) — relation not stored "
+                   "store (subj=%s pred=%s obj=%s) — relation not stored "
                    "[diag origin=%s conv=%lld fact_text='%.80s']",
                    (long long)fact_id, r->subject, canon_pred, r->object, fact_id_origin,
                    prov ? (long long)prov->conv_id : -1L, text);
       return;
    }
 
-   if (st->agent) {
-      /* The consolidator closes what a new value ends (close_relation). */
-      int64_t rel_id = 0;
-      bool created = false;
-      memory_db_relation_create_ex(st->user_id, r_subj_id, canon_pred, r_obj_id,
-                                   (r_obj_id == 0) ? r->object : NULL, fact_id, 0.8f, r->valid_from,
-                                   r->valid_to, prov, &rel_id, &created);
-      if (created && out->n_new_relations < MEMORY_STORE_NEW_RELATIONS_MAX) {
-         out->new_relation_valid_to[out->n_new_relations] = r->valid_to > 0 ? r->valid_to : 0;
-         out->new_relation_ids[out->n_new_relations++] = rel_id;
-      } else if (created) {
-         out->relations_overflow = true;
-      }
-   } else {
-      int64_t old_fact_id = 0;
-      int rel_rc = memory_db_relation_supersede_ex(st->user_id, r_subj_id, canon_pred, r_obj_id,
-                                                   (r_obj_id == 0) ? r->object : NULL, fact_id,
-                                                   0.8f, r->valid_from, r->valid_to, r->replaces,
-                                                   prov, &old_fact_id);
-      if (rel_rc == MEMORY_DB_SUCCESS && old_fact_id > 0) {
-         /* Superseded in the same transaction; the cache keeps current facts. */
-         memory_embeddings_invalidate_cache_for_user(st->user_id);
-         OLOG_INFO("memory_extraction: contradiction — fact %ld superseded by %ld "
-                   "(relation: %s)",
-                   (long)old_fact_id, (long)fact_id, canon_pred);
-      }
+   /* The consolidator closes what a new value ends (close_relation). */
+   int64_t rel_id = 0;
+   bool created = false;
+   memory_db_relation_create_ex(st->user_id, r_subj_id, canon_pred, r_obj_id,
+                                (r_obj_id == 0) ? r->object : NULL, fact_id, 0.8f, r->valid_from,
+                                r->valid_to, prov, &rel_id, &created);
+   if (created && out->n_new_relations < MEMORY_STORE_NEW_RELATIONS_MAX) {
+      out->new_relation_valid_to[out->n_new_relations] = r->valid_to > 0 ? r->valid_to : 0;
+      out->new_relation_ids[out->n_new_relations++] = rel_id;
+   } else if (created) {
+      out->relations_overflow = true;
    }
    if (r->valid_from || r->valid_to) {
       OLOG_INFO("memory_extraction: relation: (%s, %s, %s) valid [%ld..%ld]", r->subject,
