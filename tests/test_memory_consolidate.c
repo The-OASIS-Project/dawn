@@ -131,7 +131,24 @@ void tearDown(void) {
    auth_db_shutdown();
 }
 
+/* A forget of @p text, made when row @p msg_id was the newest. */
+static void forgot_at(const char *text, int64_t msg_id) {
+   sqlite3_stmt *st = NULL;
+   sqlite3_prepare_v2(s_db.db,
+                      "INSERT INTO memory_forgotten (user_id, fact_text, forget_msg_id, "
+                      "created_at) VALUES (?1, ?2, ?3, CAST(strftime('%s', 'now') AS INTEGER))",
+                      -1, &st, NULL);
+   sqlite3_bind_int(st, 1, s_user);
+   sqlite3_bind_text(st, 2, text, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(st, 3, msg_id);
+   TEST_ASSERT_EQUAL_INT(SQLITE_DONE, sqlite3_step(st));
+   sqlite3_finalize(st);
+}
+
+/* A forget made after the batch began: in the batch's list, and stored as
+ * every forget is. */
 static void forgot(const char *text) {
+   forgot_at(text, 1);
    s_forgotten.items = realloc(s_forgotten.items,
                                (size_t)(s_forgotten.count + 1) * sizeof(*s_forgotten.items));
    memory_forgotten_t *f = &s_forgotten.items[s_forgotten.count++];
@@ -1411,20 +1428,6 @@ static void set_aside_from(int64_t msg_id_start, const char *text) {
    sqlite3_finalize(st);
 }
 
-/* A forget of @p text, made when row @p msg_id was the newest. */
-static void forgot_at(const char *text, int64_t msg_id) {
-   sqlite3_stmt *st = NULL;
-   sqlite3_prepare_v2(s_db.db,
-                      "INSERT INTO memory_forgotten (user_id, fact_text, forget_msg_id, "
-                      "created_at) VALUES (?1, ?2, ?3, CAST(strftime('%s', 'now') AS INTEGER))",
-                      -1, &st, NULL);
-   sqlite3_bind_int(st, 1, s_user);
-   sqlite3_bind_text(st, 2, text, -1, SQLITE_STATIC);
-   sqlite3_bind_int64(st, 3, msg_id);
-   TEST_ASSERT_EQUAL_INT(SQLITE_DONE, sqlite3_step(st));
-   sqlite3_finalize(st);
-}
-
 static bool s_saw_f;
 static void see_f(int call) {
    if (call == 0) {
@@ -1479,6 +1482,17 @@ void test_one_forget_counts_only_against_a_set_aside_candidate_from_before_it(vo
    run(ONE_FACT("Jonathan Smith plays the oboe"), 0, 0);
    TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith collects stamps"));
    TEST_ASSERT_TRUE(current("Jonathan Smith collects stamps.") > 0);
+}
+
+/* A forget that counts against this batch's candidates (made after an older
+ * range's first row) says nothing of a set-aside candidate whose own batch
+ * began after it: the user said that one again. */
+void test_a_forget_before_a_set_aside_candidates_batch_does_not_count_against_it(void) {
+   set_aside_from(20, "Jonathan Smith collects stamps");
+   forgot("Jonathan Smith collects stamps");
+   script("{\"ops\": [{\"op\": \"add\", \"c\": \"D1\"}], \"finish\": true}", NULL);
+   run(ONE_FACT("Jonathan Smith plays the oboe"), 0, 0);
+   TEST_ASSERT_TRUE(current("Jonathan Smith collects stamps") > 0);
 }
 
 /* Near a forgotten fact and shortened by the plan: stored without its
@@ -1566,6 +1580,7 @@ int main(void) {
    RUN_TEST(test_a_set_aside_candidate_near_a_forget_since_its_batch_is_not_added);
    RUN_TEST(test_a_set_aside_candidate_with_words_forgotten_since_its_batch_is_not_stored);
    RUN_TEST(test_one_forget_counts_only_against_a_set_aside_candidate_from_before_it);
+   RUN_TEST(test_a_forget_before_a_set_aside_candidates_batch_does_not_count_against_it);
    RUN_TEST(test_a_shortened_candidate_near_a_forgotten_fact_keeps_no_relations);
    /* Last: it leaves the shutdown flag set. */
    RUN_TEST(test_cancelled_at_shutdown_stores_additions);

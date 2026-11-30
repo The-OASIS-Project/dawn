@@ -150,9 +150,9 @@ typedef struct {
    memory_candidates_t c;    /* one candidate */
    int outside;              /* its taint and the batch's */
    memory_provenance_t prov; /* its own batch's conversation and range, that taint */
-   /* What the user forgot after its own batch began (the batch's list holds
-    * only what was forgotten after this one began): the start of the batch's
-    * d_forgotten, not owned. */
+   /* What the user forgot after its own batch began, the only forgets it is
+    * checked against (the batch's list is for this batch's candidates): the
+    * start of the batch's d_forgotten, not owned. */
    memory_forgotten_list_t forgotten;
    bool near_forgotten; /* within MEMORY_FORGOTTEN_CANDIDATE of an F */
    mc_disp_t disp;

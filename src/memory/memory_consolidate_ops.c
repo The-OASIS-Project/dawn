@@ -162,11 +162,10 @@ static bool held_near_forgotten(const mc_batch_t *b, mc_slot_t s) {
    return near && (b->unfinished || b->tainted || outside_is_tainted(slot_outside(b, s)));
 }
 
-/* Whether @p text is word for word what the user forgot, for @p s: after the
- * batch began, or, for a D, after its own batch did. */
+/* Whether @p text is word for word what the user forgot after @p s was said:
+ * after the batch began, or, for a D, after its own batch did. */
 static bool names_forgotten(const mc_batch_t *b, mc_slot_t s, const char *text) {
-   return memory_forgotten_names(b->in->forgotten, text) ||
-          (s.d && memory_forgotten_names(&s.d->forgotten, text));
+   return memory_forgotten_names(s.d ? &s.d->forgotten : b->in->forgotten, text);
 }
 
 /* Whether what @p r names came from outside text. */

@@ -509,16 +509,12 @@ static void show_asked(mc_batch_t *b, const memory_forgotten_list_t *fl) {
  * MEMORY_FORGOTTEN_CANDIDATE).  The whole list would make it drop what else
  * the conversation said about the same people and topics; code checks every
  * forgotten fact, exact and near, either way.  A D is checked against what was
- * forgotten after its own batch began as well as after this one did. */
+ * forgotten after its own batch began, a C against what was after this one did. */
 static void load_forgotten(mc_batch_t *b) {
    memory_forgotten_list_t *fl = b->in->forgotten;
    memory_forgotten_prepare(&b->d_forgotten);
    for (int i = 0; i < b->n_d; i++) {
-      mc_deferred_t *d = &b->d[i];
-      const char *text = d->c.items[0].text;
-      /* Both, so each marks what it is near. */
-      const bool near_own = memory_forgotten_near(&d->forgotten, text);
-      d->near_forgotten = memory_forgotten_near(fl, text) || near_own;
+      b->d[i].near_forgotten = memory_forgotten_near(&b->d[i].forgotten, b->d[i].c.items[0].text);
    }
    show_asked(b, fl);
    show_asked(b, &b->d_forgotten);
