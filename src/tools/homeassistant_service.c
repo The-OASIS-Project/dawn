@@ -99,6 +99,10 @@ typedef struct {
 static struct {
    bool initialized;
    bool connected;
+   /* The realtime listener is subscribed and has seeded entities and areas, so
+    * the cache follows Home Assistant without a fetch.  Set only by that
+    * listener; read and written with __atomic. */
+   bool cache_live;
    char base_url[512];
    char token[512];
    ha_entity_list_t entity_cache;
@@ -341,14 +345,17 @@ static ha_error_t do_api_request(const char *method,
    return result;
 }
 
-/* Retry wrapper */
-static ha_error_t do_api_request_with_retry(const char *method,
-                                            const char *path,
-                                            const char *post_data,
-                                            curl_buffer_t *response,
-                                            long *http_code_out) {
-   ha_error_t err;
-   for (int attempt = 0; attempt < HA_API_MAX_RETRIES; attempt++) {
+/* Retry wrapper.  @p attempts is HA_API_MAX_RETRIES, or 1 for a call whose
+ * caller has already been told how it went (a retried POST could land after
+ * that, or twice). */
+static ha_error_t do_api_request_attempts(const char *method,
+                                          const char *path,
+                                          const char *post_data,
+                                          curl_buffer_t *response,
+                                          long *http_code_out,
+                                          int attempts) {
+   ha_error_t err = HA_ERR_NETWORK;
+   for (int attempt = 0; attempt < attempts; attempt++) {
       curl_buffer_reset(response);
       err = do_api_request(method, path, post_data, response, http_code_out);
 
@@ -358,7 +365,7 @@ static ha_error_t do_api_request_with_retry(const char *method,
       }
 
       /* Exponential backoff before retry */
-      if (attempt < HA_API_MAX_RETRIES - 1) {
+      if (attempt < attempts - 1) {
          int delay_ms = HA_API_RETRY_BASE_MS * (1 << attempt);
          struct timespec ts = { .tv_sec = delay_ms / 1000,
                                 .tv_nsec = (delay_ms % 1000) * 1000000L };
@@ -368,13 +375,23 @@ static ha_error_t do_api_request_with_retry(const char *method,
    return err;
 }
 
+static ha_error_t do_api_request_with_retry(const char *method,
+                                            const char *path,
+                                            const char *post_data,
+                                            curl_buffer_t *response,
+                                            long *http_code_out) {
+   return do_api_request_attempts(method, path, post_data, response, http_code_out,
+                                  HA_API_MAX_RETRIES);
+}
+
 /* =============================================================================
  * Service Call Helper (validates inputs, builds JSON)
  * ============================================================================= */
-static ha_error_t call_service_json(const char *domain,
-                                    const char *service,
-                                    const char *entity_id,
-                                    json_object *data) {
+static ha_error_t call_service_json_attempts(const char *domain,
+                                             const char *service,
+                                             const char *entity_id,
+                                             json_object *data,
+                                             int attempts) {
    /* Ownership of 'data' is taken unconditionally: free it on every path,
     * including the validation-failure early returns below, so an untrusted
     * caller (e.g. the WebUI ha_call_service handler) cannot leak it. */
@@ -412,7 +429,8 @@ static ha_error_t call_service_json(const char *domain,
    curl_buffer_init(&response);
 
    long http_code = 0;
-   ha_error_t err = do_api_request_with_retry("POST", path, json_str, &response, &http_code);
+   ha_error_t err = do_api_request_attempts("POST", path, json_str, &response, &http_code,
+                                            attempts);
 
    curl_buffer_free(&response);
    json_object_put(body);
@@ -425,9 +443,15 @@ static ha_error_t call_service_json(const char *domain,
    return err;
 }
 
+static ha_error_t call_service_json(const char *domain,
+                                    const char *service,
+                                    const char *entity_id,
+                                    json_object *data) {
+   return call_service_json_attempts(domain, service, entity_id, data, HA_API_MAX_RETRIES);
+}
+
 /* Public generic service call — derives the domain from the entity_id prefix when
- * the caller omits it, then delegates to call_service_json (which validates and
- * takes ownership of 'data'). */
+ * the caller omits it, then makes one attempt (see the header for why). */
 ha_error_t homeassistant_call_service(const char *domain,
                                       const char *service,
                                       const char *entity_id,
@@ -441,7 +465,7 @@ ha_error_t homeassistant_call_service(const char *domain,
          domain = derived;
       }
    }
-   return call_service_json(domain, service, entity_id, data);
+   return call_service_json_attempts(domain, service, entity_id, data, 1);
 }
 
 /* =============================================================================
@@ -496,6 +520,8 @@ void homeassistant_cleanup(void) {
    pthread_rwlock_wrlock(&s_ha.rwlock);
    s_ha.initialized = false;
    s_ha.connected = false;
+   /* The cache is emptied below; a listener that comes back marks it again. */
+   __atomic_store_n(&s_ha.cache_live, false, __ATOMIC_RELEASE);
    secure_zero(s_ha.token, sizeof(s_ha.token));
    s_ha.entity_cache.count = 0;
    s_ha.area_cache.count = 0;
@@ -1183,6 +1209,14 @@ ha_error_t homeassistant_refresh_entities(const ha_entity_list_t **list) {
    return err;
 }
 
+void homeassistant_cache_set_live(bool live) {
+   __atomic_store_n(&s_ha.cache_live, live, __ATOMIC_RELEASE);
+}
+
+bool homeassistant_cache_is_live(void) {
+   return __atomic_load_n(&s_ha.cache_live, __ATOMIC_ACQUIRE);
+}
+
 ha_error_t homeassistant_snapshot_entities(ha_entity_list_t *out, bool force_refresh) {
    if (!out)
       return HA_ERR_INVALID_PARAM;
@@ -1191,23 +1225,21 @@ ha_error_t homeassistant_snapshot_entities(ha_entity_list_t *out, bool force_ref
    if (!__atomic_load_n(&s_ha.connected, __ATOMIC_ACQUIRE))
       return HA_ERR_NOT_CONNECTED;
 
-   /* Bring the cache up to date OUTSIDE the read lock (fetch_entities takes the
-    * write lock internally).  Entity-only: unlike homeassistant_refresh_entities
-    * we do NOT zero the area cache, so a control-reconcile / board poll re-polls
-    * /api/states without a wasted /api/template area round-trip — areas keep
-    * their own 1h TTL and still refresh via fetch_area_data when it expires. */
-   if (force_refresh) {
+   /* A live cache is current however long nothing has changed, so neither a
+    * forced refresh nor the TTL fetches.  Otherwise bring the cache up to date
+    * OUTSIDE the read lock (fetch_entities takes the write lock internally).
+    * Entity-only: unlike homeassistant_refresh_entities we do NOT zero the area
+    * cache, so a control-reconcile / board poll re-polls /api/states without a
+    * wasted /api/template area round-trip — areas keep their own 1h TTL and
+    * still refresh via fetch_area_data when it expires. */
+   bool live = homeassistant_cache_is_live();
+   int64_t now = (int64_t)time(NULL);
+   if (!live &&
+       (force_refresh || !(s_ha.entity_cache.cached_at > 0 &&
+                           (now - s_ha.entity_cache.cached_at) < HA_ENTITY_CACHE_TTL_SEC))) {
       ha_error_t err = fetch_entities();
       if (err != HA_OK)
          return err;
-   } else {
-      int64_t now = (int64_t)time(NULL);
-      if (!(s_ha.entity_cache.cached_at > 0 &&
-            (now - s_ha.entity_cache.cached_at) < HA_ENTITY_CACHE_TTL_SEC)) {
-         ha_error_t err = fetch_entities();
-         if (err != HA_OK)
-            return err;
-      }
    }
 
    /* Copy the cache into caller memory under the read lock so the caller never
@@ -1215,6 +1247,9 @@ ha_error_t homeassistant_snapshot_entities(ha_entity_list_t *out, bool force_ref
    pthread_rwlock_rdlock(&s_ha.rwlock);
    *out = s_ha.entity_cache;
    pthread_rwlock_unlock(&s_ha.rwlock);
+   /* A live cache is true as of now, not as of its last change. */
+   if (live)
+      out->cached_at = now;
    return HA_OK;
 }
 

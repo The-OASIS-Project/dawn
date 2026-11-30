@@ -74,14 +74,6 @@ int homeassistant_ws_start(bool insecure_tls);
  */
 void homeassistant_ws_stop(void);
 
-/**
- * @brief True if the WS listener is authed AND liveness-fresh (pong within the
- *        keepalive window). This is the READ-plane liveness signal — it is
- *        deliberately SEPARATE from homeassistant_is_connected() (the REST
- *        command-plane reachability), which the WS plane must never write.
- */
-bool homeassistant_ws_is_connected(void);
-
 #ifdef __cplusplus
 }
 #endif

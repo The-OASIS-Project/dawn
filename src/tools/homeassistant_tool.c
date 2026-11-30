@@ -61,14 +61,12 @@ typedef struct {
    bool enabled;
    char url[256];
    int led_hue_correction; /* degrees to shift magenta region toward red (0-60) */
-   bool realtime;          /* subscribe to HA's WS state_changed stream for live updates */
    bool insecure_tls;      /* wss:// only — accept self-signed / skip hostname (self-hosted HA) */
 } ha_tool_config_t;
 
 static ha_tool_config_t s_config = { .enabled = true,
                                      .url = "",
                                      .led_hue_correction = 20,
-                                     .realtime = true,
                                      .insecure_tls = false };
 static pthread_mutex_t s_reconfig_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -102,11 +100,6 @@ static void ha_parse_config(toml_table_t *table, void *config) {
       cfg->led_hue_correction = val;
    }
 
-   toml_datum_t realtime = toml_bool_in(table, "realtime");
-   if (realtime.ok) {
-      cfg->realtime = realtime.u.b;
-   }
-
    toml_datum_t insecure_tls = toml_bool_in(table, "insecure_tls");
    if (insecure_tls.ok) {
       cfg->insecure_tls = insecure_tls.u.b;
@@ -133,9 +126,11 @@ static void ha_write_config(void *fp, const void *config) {
       }
    }
    fprintf(f, "led_hue_correction = %d\n", cfg->led_hue_correction);
-   fprintf(f, "realtime = %s\n", cfg->realtime ? "true" : "false");
    fprintf(f, "insecure_tls = %s\n", cfg->insecure_tls ? "true" : "false");
 }
+
+/* realtime: the realtime listener always runs when it is built in. */
+static const char *const ha_retired_keys[] = { "realtime", NULL };
 
 /* ========== Secret Requirements ========== */
 
@@ -252,6 +247,7 @@ static const tool_metadata_t ha_metadata = {
    .config_parser = ha_parse_config,
    .config_writer = ha_write_config,
    .config_section = "home_assistant",
+   .retired_keys = ha_retired_keys,
 
    .secret_requirements = ha_secrets,
    .describe_call = ha_describe_call,
@@ -277,7 +273,7 @@ static int ha_tool_init(void) {
       return 0; /* Not configured, not an error */
    }
    int rc = homeassistant_init(s_config.url, token) == HA_OK ? 0 : 1;
-   if (rc == 0 && s_config.realtime) {
+   if (rc == 0) {
       /* Read/event plane: subscribe to HA's state_changed stream. Command plane
        * stays on REST regardless (see homeassistant_ws.h). No-op stub unless
        * built with DAWN_ENABLE_HA_REALTIME. */
@@ -335,7 +331,7 @@ int homeassistant_tool_update_config(const char *url, int enabled, int led_hue_c
          inited = (result == 0);
       }
    }
-   if (inited && s_config.realtime) {
+   if (inited) {
       homeassistant_ws_start(s_config.insecure_tls);
    }
 
