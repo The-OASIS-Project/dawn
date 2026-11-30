@@ -308,14 +308,9 @@ class Reextract(unittest.TestCase):
         finally:
             os.unlink(path)
 
-    def test_bench_command_sets_the_consolidator(self):
-        self.assertNotIn("--consolidator", reextract.bench_command("b", "claude", "m", ""))
-        cmd = reextract.bench_command("b", "claude", "m", "", consolidator="agent")
-        self.assertEqual(cmd[cmd.index("--consolidator") + 1], "agent")
-
     def test_bench_command_sets_the_samples(self):
         self.assertNotIn("--samples", reextract.bench_command("b", "claude", "m", ""))
-        cmd = reextract.bench_command("b", "claude", "m", "", consolidator="agent", samples=2)
+        cmd = reextract.bench_command("b", "claude", "m", "", samples=2)
         self.assertEqual(cmd[cmd.index("--samples") + 1], "2")
 
     def test_usage_lines_carry_the_call_kind_and_step(self):

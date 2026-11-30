@@ -61,7 +61,6 @@
  *   MEMORY
  *     MEMORY_EXTRACTION_PROMPT_TEMPLATE
  *     MEMORY_EXTRACTION_EXPIRY_BLOCK
- *     MEMORY_FORGOTTEN_CHECK_PROMPT
  *     MEMORY_CONSOLIDATE_LEAD
  *     MEMORY_CONSOLIDATE_REPAIR_TEMPLATE
  *     MEMORY_CONTEXT_DATA_LEAD
@@ -532,8 +531,8 @@
  *
  * Shared by the live extraction worker and the summarize-missing backfill; do
  * not duplicate it.  Args, in order: anchor line, conversation JSON, existing
- * profile, expiry block.  Output parsed by process_extraction_response()
- * (memory_extraction.c).
+ * profile, expiry block.  Output read by memory_candidates_parse() and the
+ * consolidator (memory_consolidate.c).
  * ============================================================================= */
 #define MEMORY_EXTRACTION_PROMPT_TEMPLATE                                                        \
    "Analyze this conversation and extract user information in JSON format.\n\n"                  \
@@ -564,9 +563,6 @@
    "  \"preferences\": [\n"                                                                      \
    "    {\"category\": \"verbosity\", \"value\": \"prefers concise responses\", "                \
    "\"confidence\": 0.0-1.0}\n"                                                                  \
-   "  ],\n"                                                                                      \
-   "  \"corrections\": [\n"                                                                      \
-   "    {\"old_fact\": \"outdated statement\", \"new_fact\": \"corrected statement\"}\n"         \
    "  ],\n"                                                                                      \
    "  \"entities\": [\n"                                                                         \
    "    {\"name\": \"entity name\", \"type\": \"person|pet|place|org|thing\", "                  \
@@ -732,8 +728,7 @@
    "  This is DISTINCT from INSTANTANEOUS EVENTS (see TIME BOUNDS below): "                      \
    "an event that HAPPENED — a talk given, an appointment attended, a "                        \
    "purchase made — IS a durable fact; keep it with the date in "                              \
-   "fact_text.  A live STATE VALUE is not an event — drop it.\n"                               \
-   "- List corrections if new information contradicts existing profile\n\n"                      \
+   "fact_text.  A live STATE VALUE is not an event — drop it.\n\n"                             \
    "ENTITIES:\n"                                                                                 \
    "- Extract named entities (people, pets, places, organizations) mentioned by the user\n"      \
    "- IMPORTANT: Reuse entity names from EXISTING USER PROFILE exactly as listed. "              \
@@ -769,25 +764,6 @@
    "single moments.  If you're tempted to emit valid_from == valid_to, "                         \
    "the event is instantaneous — drop the bounds and rely on fact_text.\n\n"                   \
    "%s" /* Optional FACT EXPIRY block — empty unless [memory] expire_enabled */
-
-/* After an extraction of messages said before the user forgot facts: which
- * returned facts state one again, and the rest without what was forgotten
- * (memory_forgotten_screen).  First %s: the forgotten facts, "- <text>\n" each;
- * second: the new ones, "<n>. <text>\n".  Reply parsed as
- * {"same": [n, ...], "rewrite": {"<n>": "<text>", ...}}. */
-#define MEMORY_FORGOTTEN_CHECK_PROMPT                                                        \
-   "The user asked their assistant to forget the FORGOTTEN memories below. For each NEW "    \
-   "fact, say whether it states the same information as one of them: the same thing, "       \
-   "reworded, with less detail, or with more. A different or newer value for the same "      \
-   "thing, or a different fact about the same person, place or topic, is not the same.\n\n"  \
-   "Rewrite a NEW fact that is not the same only when part of it states a forgotten memory " \
-   "itself, for example \"..., replacing blue\" when \"favorite color is blue\" was "        \
-   "forgotten: remove just that part, keeping everything else it says. A different fact "    \
-   "that names the same person, place or thing (someone else drives the forgotten car) is "  \
-   "kept unchanged, with no rewrite.\n\n"                                                    \
-   "FORGOTTEN:\n%s\nNEW:\n%s\nReply with JSON only: {\"same\": [the numbers of the NEW "     \
-   "facts that are the same], \"rewrite\": {\"<number>\": \"<the fact without the "          \
-   "forgotten part>\"}}"
 
 /* The consolidator's message after the extraction reply (memory_consolidate.c):
  * the user's effective values half (the first %s), then how to decide; the
@@ -847,7 +823,7 @@
    "ones listed and the dispositions still missing. The rest of the plan stands.\n"
 
 /* The FACT EXPIRY block: the template's last "%s" when [memory] expire_enabled, else "".
- * Its "expires_at" field is read by process_extraction_response(). */
+ * Its "expires_at" field is read by memory_candidates_parse(). */
 #define MEMORY_EXTRACTION_EXPIRY_BLOCK                                                   \
    "FACT EXPIRY — set \"expires_at\" on transient dated facts:\n"                      \
    "- Add an \"expires_at\": \"YYYY-MM-DD\" field to any fact that LOSES VALUE after a " \

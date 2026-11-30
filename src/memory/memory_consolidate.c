@@ -491,20 +491,33 @@ static void entity_pairs(mc_batch_t *b) {
    }
 }
 
+/* Into F: @p fl's forgotten facts something shown is near, each once. */
+static void show_asked(mc_batch_t *b, const memory_forgotten_list_t *fl) {
+   for (int i = 0; fl && i < fl->count && b->n_f < MC_MAX_FORGOTTEN; i++) {
+      const memory_forgotten_t *f = &fl->items[i];
+      bool shown = f->known || !f->asked;
+      for (int k = 0; k < b->n_f && !shown; k++) {
+         shown = f->id > 0 && b->f[k]->id == f->id; /* in both lists */
+      }
+      if (!shown) {
+         b->f[b->n_f++] = f;
+      }
+   }
+}
+
 /* F: the forgotten facts near something the model decides (a C or a D, at
  * MEMORY_FORGOTTEN_CANDIDATE).  The whole list would make it drop what else
  * the conversation said about the same people and topics; code checks every
- * forgotten fact, exact and near, either way. */
+ * forgotten fact, exact and near, either way.  A D is checked against what was
+ * forgotten after its own batch began, a C against what was after this one did. */
 static void load_forgotten(mc_batch_t *b) {
    memory_forgotten_list_t *fl = b->in->forgotten;
+   memory_forgotten_prepare(&b->d_forgotten);
    for (int i = 0; i < b->n_d; i++) {
-      b->d[i].near_forgotten = memory_forgotten_near(fl, b->d[i].c.items[0].text);
+      b->d[i].near_forgotten = memory_forgotten_near(&b->d[i].forgotten, b->d[i].c.items[0].text);
    }
-   for (int i = 0; fl && i < fl->count && b->n_f < MC_MAX_FORGOTTEN; i++) {
-      if (!fl->items[i].known && fl->items[i].asked) {
-         b->f[b->n_f++] = i;
-      }
-   }
+   show_asked(b, fl);
+   show_asked(b, &b->d_forgotten);
 }
 
 static void load_deferred(mc_batch_t *b) {
@@ -513,6 +526,22 @@ static void load_deferred(mc_batch_t *b) {
    const int64_t since = (int64_t)time(NULL) - (int64_t)MEMORY_CONSOLIDATE_DEFERRED_DAYS * 86400;
    if (memory_db_consolidation_deferred_list(b->in->user_id, since, rows, MC_MAX_DEFERRED, &n) !=
        MEMORY_DB_SUCCESS) {
+      return;
+   }
+   /* Forgotten since the oldest one's batch began (from its first row; a row
+    * without row ids takes every forget). */
+   int64_t from = INT64_MAX;
+   for (int i = 0; i < n; i++) {
+      from = rows[i].msg_id_start < from ? rows[i].msg_id_start : from;
+   }
+   if (n > 0 &&
+       memory_forgotten_load(b->in->user_id, 0, from, 1, &b->d_forgotten) != MEMORY_DB_SUCCESS) {
+      OLOG_WARNING("memory_consolidate: conv %lld: forgotten facts unreadable; set-aside "
+                   "candidates stay for a later batch",
+                   (long long)b->in->conversation_id);
+      for (int i = 0; i < n; i++) {
+         free(rows[i].candidate);
+      }
       return;
    }
    for (int i = 0; i < n; i++) {
@@ -538,6 +567,13 @@ static void load_deferred(mc_batch_t *b) {
          json_object_put(d->root);
          free(rows[i].candidate);
          continue;
+      }
+      /* Its own: those forgotten at or after its first row (the list is the
+       * latest forget first). */
+      d->forgotten = b->d_forgotten;
+      while (rows[i].msg_id_start > 0 && d->forgotten.count > 0 &&
+             d->forgotten.items[d->forgotten.count - 1].forget_msg_id < rows[i].msg_id_start) {
+         d->forgotten.count--;
       }
       d->outside = outside_combine(rows[i].outside, b->outside);
       /* Stored, it is learned from the batch that set it aside. */
@@ -665,7 +701,7 @@ static char *step_message(mc_batch_t *b) {
    if (b->n_f > 0) {
       strbuf_append(&sb, MEMORY_CONSOLIDATE_HEAD_F);
       for (int i = 0; i < b->n_f; i++) {
-         strbuf_appendf(&sb, "F%d %s\n", i + 1, b->in->forgotten->items[b->f[i]].text);
+         strbuf_appendf(&sb, "F%d %s\n", i + 1, b->f[i]->text);
       }
    }
    if (b->n_d > 0) {
@@ -803,6 +839,7 @@ static void batch_free(mc_batch_t *b) {
       json_object_put(b->d[i].root);
       free(b->d[i].row.candidate);
    }
+   memory_forgotten_free(&b->d_forgotten);
    memory_candidates_free(&b->cands);
    free(b->unshown);
    for (int i = 0; i < b->n_roots; i++) {
@@ -888,7 +925,7 @@ int memory_consolidate_batch(const memory_consolidate_input_t *in,
       batch_free(b);
       return MEMORY_CONSOLIDATE_REVOKED;
    }
-   b->st = memory_store_open(in->user_id, in->conversation_id, in->prov, true);
+   b->st = memory_store_open(in->user_id, in->conversation_id, in->prov);
    if (!b->st) {
       OLOG_WARNING("memory_consolidate: conv %lld: out of memory", (long long)in->conversation_id);
       batch_free(b);
@@ -921,7 +958,7 @@ int memory_consolidate_batch(const memory_consolidate_input_t *in,
    res->stop = stop;
    res->partial = partial || capped;
    mc_apply(b, stop, res->partial);
-   /* No round, so nothing linked: the extraction gate's pairs, recorded. */
+   /* No round, so nothing linked: each new entity's best pair, recorded. */
    if (res->rounds == 0) {
       mc_link_unjudged(b);
    }
@@ -1075,7 +1112,7 @@ int memory_consolidate_keep(int user_id, int64_t batch_id, int64_t op_id, int64_
       rc = MEMORY_CONSOLIDATE_KEEP_FORGOTTEN;
    } else if ((rc = keep_known(b, fact_id_out)) != KEEP_STORE) {
       /* full, said already, or the database: decided without storing */
-   } else if (!(b->st = memory_store_open(user_id, prov.conv_id, &prov, true))) {
+   } else if (!(b->st = memory_store_open(user_id, prov.conv_id, &prov))) {
       rc = FAILURE;
    } else {
       *fact_id_out = mc_keep_store(b);

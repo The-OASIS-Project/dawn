@@ -542,30 +542,17 @@ bool llm_silent_observe_provider_is_valid(const char *provider) {
 }
 
 /* =============================================================================
- * Phase 2 entity-merge stubs — added 2026-05-13 to unblock bench_retrieval
- * after the entity-merge ship (commit 9bfda37, 2026-05-12) wired
- * memory_db_entity_consider_auto_merge / _get_user_self_id /
- * _maybe_auto_promote_user_self into memory_extraction.c without
- * updating the bench stub list.  The bench never drives entity merging,
+ * Entity-merge stubs: the store and the consolidator call
+ * memory_db_entity_link_candidates / _get_user_self_id /
+ * _maybe_auto_promote_user_self.  The bench never drives entity merging,
  * so these no-ops return MEMORY_DB_NOT_FOUND / sane defaults that keep
- * memory_extraction.c's branches falling through to the non-merge path.
+ * those branches falling through to the non-merge path.
  *
  * Signatures mirror include/memory/memory_db_aliases.h.  Weak, so a test that
  * links the real alias module gets it.
  * ============================================================================= */
 #include "memory/memory_db_aliases.h"
 #include "memory/memory_types.h"
-
-__attribute__((weak)) int memory_db_entity_consider_auto_merge(int user_id,
-                                                               int64_t entity_id,
-                                                               memory_alias_evaluate_t *out_eval) {
-   (void)user_id;
-   (void)entity_id;
-   if (out_eval != NULL) {
-      memset(out_eval, 0, sizeof(*out_eval));
-   }
-   return MEMORY_DB_NOT_FOUND;
-}
 
 __attribute__((weak)) int memory_db_entity_link_candidates(int user_id,
                                                            int64_t entity_id,

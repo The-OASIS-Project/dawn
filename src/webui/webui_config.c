@@ -815,7 +815,6 @@ static void apply_config_from_json(dawn_config_t *config, struct json_object *pa
       JSON_TO_CONFIG_STR(section, "extraction_model", config->memory.extraction_model);
       JSON_TO_CONFIG_INT(section, "extraction_timeout_ms", config->memory.extraction_timeout_ms);
       JSON_TO_CONFIG_STR(section, "extraction_effort", config->memory.extraction_effort);
-      JSON_TO_CONFIG_STR(section, "consolidator", config->memory.consolidator);
       JSON_TO_CONFIG_BOOL(section, "note_extraction_guard", config->memory.note_extraction_guard);
       JSON_TO_CONFIG_BOOL(section, "pruning_enabled", config->memory.pruning_enabled);
       JSON_TO_CONFIG_INT(section, "prune_superseded_days", config->memory.prune_superseded_days);
@@ -939,10 +938,8 @@ static void apply_config_from_json(dawn_config_t *config, struct json_object *pa
       CONFIG_CLAMP(config->memory.temporal_weight, 0.0f, 1.0f);
       CONFIG_CLAMP(config->memory.search_score_floor, 0.0f, 1.0f);
 
-      /* Paraphrase dedup gate (TOML-tunable, not surfaced in main settings
+      /* Paraphrase threshold (TOML-tunable, not surfaced in main settings
        * panel — calibration knob, not a casual user toggle). */
-      JSON_TO_CONFIG_BOOL(section, "paraphrase_dedup_enabled",
-                          config->memory.paraphrase_dedup_enabled);
       JSON_TO_CONFIG_DOUBLE(section, "paraphrase_dedup_threshold",
                             config->memory.paraphrase_dedup_threshold);
       CONFIG_CLAMP(config->memory.paraphrase_dedup_threshold, 0.5f, 1.0f);
@@ -1027,7 +1024,7 @@ static void apply_config_from_json(dawn_config_t *config, struct json_object *pa
          CONFIG_CLAMP(fi->dominant_token_heuristic.base_penalty, 0.01f, 1.0f);
       }
 
-      /* [memory.entity_merge] — Phase 2 auto-merge gate. */
+      /* [memory.entity_merge]: the consolidator's entity links. */
       json_object *emerge_obj = NULL;
       if (json_object_object_get_ex(section, "entity_merge", &emerge_obj)) {
          JSON_TO_CONFIG_BOOL(emerge_obj, "enabled", config->memory.entity_merge_enabled);

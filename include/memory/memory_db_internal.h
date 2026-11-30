@@ -202,16 +202,6 @@ int memory_db_internal_prune_with_history(int user_id,
         "JOIN " name " m ON f.superseded_by = m.id WHERE f.superseded_kind = " MEMORY_MERGED_SQL \
         " AND +f.user_id = " user_sql " AND m.d < " MEMORY_CHAIN_DEPTH_SQL ")"
 
-/* Mark @p old_id superseded by @p new_id, as @p kind (MEMORY_SUPERSEDED_*).
- * Both the user's and both current (a superseded fact is never re-pointed,
- * and never kept under a hidden one: no cycles).  *changed says whether a row
- * changed.  The sqlite3_step result.  Caller holds the lock. */
-int memory_db_internal_fact_supersede_locked(int64_t old_id,
-                                             int64_t new_id,
-                                             int user_id,
-                                             int kind,
-                                             bool *changed);
-
 /* Which *_sources table memory_db_internal_source_add_locked() writes. */
 typedef enum {
    MEMORY_SOURCE_FACT,
@@ -308,21 +298,6 @@ void memory_db_internal_source_add_locked(memory_source_kind_t kind,
  * current value). */
 #define MEMORY_FORGET_PREF_WHERE \
    MEMORY_FORGET_ONLY_FROM("p", "memory_preferences", "memory_preference_sources", "preference_id")
-
-/* Lightweight FK existence check (diagnostic — used by the relation_supersede
- * FK probe to pinpoint which FK fired on SQLITE_CONSTRAINT_FOREIGNKEY).
- * Returns 1 if a row exists, 0 if missing, -1 if the prepare itself failed.
- * The -1 is intentionally not SUCCESS/FAILURE — this is diagnostic-only and
- * the caller logs it verbatim ("-1=check_failed").  Caller must hold
- * AUTH_DB_LOCK.
- *
- * `user_id_scope`: when > 0, the probe also requires user_id = user_id_scope
- * (CWE-209 close — without this, the probe would report "subj_ok=1" for an
- * entity belonging to a DIFFERENT user, misleading operator triage and
- * weakly leaking cross-user row existence into the FK error log).  When 0
- * (legacy unscoped), the probe matches any user — appropriate for the
- * `users` table where the row itself IS the user. */
-int memory_db_internal_fk_row_exists(const char *table, int64_t id, int user_id_scope);
 
 #ifdef __cplusplus
 }

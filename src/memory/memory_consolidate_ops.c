@@ -162,6 +162,12 @@ static bool held_near_forgotten(const mc_batch_t *b, mc_slot_t s) {
    return near && (b->unfinished || b->tainted || outside_is_tainted(slot_outside(b, s)));
 }
 
+/* Whether @p text is word for word what the user forgot after @p s was said:
+ * after the batch began, or, for a D, after its own batch did. */
+static bool names_forgotten(const mc_batch_t *b, mc_slot_t s, const char *text) {
+   return memory_forgotten_names(s.d ? &s.d->forgotten : b->in->forgotten, text);
+}
+
 /* Whether what @p r names came from outside text. */
 static bool ref_tainted(const mc_batch_t *b, mc_ref_t r) {
    switch (r.kind) {
@@ -366,7 +372,7 @@ static void check_add(mc_batch_t *b, mc_op_t *op, int at) {
       }
       text = op->text;
    }
-   if (memory_forgotten_names(b->in->forgotten, text)) {
+   if (names_forgotten(b, s, text)) {
       reject(op, "it says what the user asked you to forget");
       return;
    }
@@ -884,7 +890,7 @@ static void record_candidate(mc_batch_t *b, mc_slot_t s, const char *what, const
       return; /* a D stays open (not claimed) for the next batch */
    }
    const memory_candidate_t *cand = slot_cand(s);
-   const bool forgotten = memory_forgotten_names(b->in->forgotten, cand->text);
+   const bool forgotten = names_forgotten(b, s, cand->text);
    if (s.d && !forgotten && strcmp(what, "deferred") == 0) {
       return;
    }
@@ -1046,7 +1052,7 @@ static int64_t store_slot(mc_batch_t *b, mc_slot_t s, const char *why, bool unju
    const bool shortened = s.mc && s.mc->shortened;
    const char *text = shortened ? s.mc->text : cand->text;
    /* The exact-text backstop: nothing the user forgot is stored again. */
-   if (memory_forgotten_names(b->in->forgotten, text)) {
+   if (names_forgotten(b, s, text)) {
       record_forgotten(b, s, MC_REASON_BACKSTOP_FORGOTTEN);
       return 0;
    }
@@ -1054,6 +1060,9 @@ static int64_t store_slot(mc_batch_t *b, mc_slot_t s, const char *why, bool unju
    const memory_store_opts_t opts = { .text = shortened ? s.mc->text : NULL,
                                       .prov = prov,
                                       .keep_exact = true,
+                                      /* A forgotten value cut from the text could
+                                       * come back as a relation. */
+                                      .no_relations = shortened && s.mc->near_forgotten,
                                       .paraphrase = unjudged,
                                       .vec = s.mc ? s.mc->vec : NULL,
                                       .dims = s.mc ? s.mc->dims : 0 };
@@ -1334,7 +1343,7 @@ void mc_link_unjudged(mc_batch_t *b) {
    if (!g_config.memory.entity_merge_enabled) {
       return;
    }
-   /* A pair the ladder refuses is left alone, as the extraction gate does. */
+   /* A pair the ladder refuses is left alone. */
    for (int i = 0; i < b->n_best; i++) {
       link_pair(b, b->best_pair[i][0], b->best_pair[i][1], MC_REASON_NO_ROUND);
    }
@@ -1463,8 +1472,8 @@ static void apply_triage(mc_batch_t *b) {
       mc_cand_t *mc = &b->c[i];
       const mc_slot_t s = slot_of_cand(b, i);
       if (mc->triage == MC_TRI_REINFORCE) {
-         /* Through the store, so its subject, expiry and relations are kept
-          * as the prompt path keeps them; retired meanwhile, it is stored. */
+         /* Through the store, so its subject, expiry and relations are kept;
+          * retired meanwhile, it is stored. */
          store_slot(b, s, MC_REASON_TRIAGE_SAME, false);
       } else if (mc->triage == MC_TRI_FORGOTTEN) {
          mc->stored = true;

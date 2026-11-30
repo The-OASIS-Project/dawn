@@ -188,13 +188,8 @@ static int64_t s_candidate_id;
 static pthread_mutex_t s_candidates_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* One candidate line: @p text from conversation @p conv's extraction
- * @p sample, its @p kind ("fact" or "correction"), and the source and
- * confidence the model gave a fact. */
-static void write_candidate(int64_t conv,
-                            int sample,
-                            const char *text,
-                            struct json_object *fact,
-                            const char *kind) {
+ * @p sample, with the source and confidence the model gave it. */
+static void write_candidate(int64_t conv, int sample, const char *text, struct json_object *fact) {
    if (!text || !text[0]) {
       return;
    }
@@ -202,12 +197,12 @@ static void write_candidate(int64_t conv,
    json_object_object_add(line, "id", json_object_new_int64(++s_candidate_id));
    json_object_object_add(line, "text", json_object_new_string(text));
    json_object_object_add(line, "conversation", json_object_new_int64(conv));
-   json_object_object_add(line, "kind", json_object_new_string(kind));
+   json_object_object_add(line, "kind", json_object_new_string("fact"));
    json_object_object_add(line, "sample", json_object_new_int(sample));
-   if (fact && json_object_object_get_ex(fact, "source", &v)) {
+   if (json_object_object_get_ex(fact, "source", &v)) {
       json_object_object_add(line, "source", json_object_get(v));
    }
-   if (fact && json_object_object_get_ex(fact, "confidence", &v)) {
+   if (json_object_object_get_ex(fact, "confidence", &v)) {
       json_object_object_add(line, "confidence", json_object_get(v));
    }
    fprintf(s_candidates, "%s\n", json_object_to_json_string_ext(line, JSON_C_TO_STRING_PLAIN));
@@ -229,16 +224,7 @@ static void dump_reply(int64_t conversation_id, const char *reply, int sample) {
       for (size_t i = 0; i < json_object_array_length(arr); i++) {
          struct json_object *fact = json_object_array_get_idx(arr, i);
          if (json_object_object_get_ex(fact, "text", &text)) {
-            write_candidate(conversation_id, sample, json_object_get_string(text), fact, "fact");
-         }
-      }
-   }
-   if (json_object_object_get_ex(root, "corrections", &arr)) {
-      for (size_t i = 0; i < json_object_array_length(arr); i++) {
-         struct json_object *corr = json_object_array_get_idx(arr, i);
-         if (json_object_object_get_ex(corr, "new_fact", &text)) {
-            write_candidate(conversation_id, sample, json_object_get_string(text), NULL,
-                            "correction");
+            write_candidate(conversation_id, sample, json_object_get_string(text), fact);
          }
       }
    }
@@ -1429,25 +1415,22 @@ const char *bench_mp_extraction_prompt_sha256(void) {
    unsigned char digest[SHA256_DIGEST_LENGTH];
    /* What else changes what a batch stores from the same prompt keys the
     * snapshots too: the bench's real entity linking (snapshots from before it
-    * merged no entities), entity merging turned off (either path: the store's
-    * merge gate, and the consolidator's lists and link op, depend on it), the
-    * consolidator, its sample count, and the fixed text of the prompts it
-    * sends.  Left out: how each list item is written (code), and the persona
-    * half and kind words (the install's own text). */
-   const bool agent = strcmp(g_config.memory.consolidator, "agent") == 0;
+    * merged no entities), entity merging turned off (the consolidator's lists
+    * and link op depend on it), the consolidator's sample count, and the
+    * fixed text of the prompts it sends.  Left out: how each list item is
+    * written (code), and the persona half and kind words (the install's own
+    * text). */
    const bool merging = g_config.memory.entity_merge_enabled;
    const char *const pieces[] = {
       tmpl,
       "\nstore=linked",
       merging ? "" : "\nentity_merge=off",
-      agent ? "\nconsolidator=agent" : "",
-      agent && s_two_samples ? "\nsamples=2" : "",
-      agent ? MEMORY_CONSOLIDATE_LEAD : "",
-      agent ? MEMORY_CONSOLIDATE_LINK_RULE MEMORY_CONSOLIDATE_LINK_OP : "",
-      agent ? MEMORY_CONSOLIDATE_HEAD_C MEMORY_CONSOLIDATE_HEAD_S MEMORY_CONSOLIDATE_HEAD_R
-                  MEMORY_CONSOLIDATE_HEAD_E MEMORY_CONSOLIDATE_HEAD_F MEMORY_CONSOLIDATE_HEAD_D
-            : "",
-      agent ? MEMORY_CONSOLIDATE_REPAIR_TEMPLATE : "",
+      s_two_samples ? "\nsamples=2" : "",
+      MEMORY_CONSOLIDATE_LEAD,
+      MEMORY_CONSOLIDATE_LINK_RULE MEMORY_CONSOLIDATE_LINK_OP,
+      MEMORY_CONSOLIDATE_HEAD_C MEMORY_CONSOLIDATE_HEAD_S MEMORY_CONSOLIDATE_HEAD_R
+          MEMORY_CONSOLIDATE_HEAD_E MEMORY_CONSOLIDATE_HEAD_F MEMORY_CONSOLIDATE_HEAD_D,
+      MEMORY_CONSOLIDATE_REPAIR_TEMPLATE,
    };
    size_t len = 0;
    for (size_t i = 0; i < sizeof(pieces) / sizeof(pieces[0]); i++) {

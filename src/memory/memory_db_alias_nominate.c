@@ -18,8 +18,8 @@
  *
  * The consolidator's entity merges: the pairs a new entity may be the same as
  * (memory_db_entity_link_candidates) and a decision on a pair someone
- * nominated (memory_db_entity_consider_nominated_merge), on the extraction
- * gate's cascade and ladder.
+ * nominated (memory_db_entity_consider_nominated_merge), on the resolver's
+ * cascade and ladder.
  */
 
 #include <string.h>
@@ -121,8 +121,8 @@ int memory_db_entity_consider_nominated_merge(int user_id,
       return MEMORY_DB_SUCCESS;
    }
 
-   /* The same ladder as the extraction gate's, on the nominated pair: the
-    * same canonical name is the same entity; otherwise the composite score
+   /* The ladder, on the nominated pair: the same canonical name is the same
+    * entity; otherwise the composite score
     * decides, and differing types or names veto. */
    memory_alias_evidence_t ev;
    memset(&ev, 0, sizeof(ev));

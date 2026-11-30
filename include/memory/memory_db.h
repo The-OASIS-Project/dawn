@@ -376,19 +376,6 @@ int memory_db_fact_merge(int64_t old_fact_id, int64_t keeper_id, int user_id);
 int memory_db_fact_replace(int64_t old_fact_id, int64_t newer_id, int user_id);
 
 /**
- * @brief Mark a fact as an older value a correction replaced, leaving its
- *        relations alone
- *
- * As memory_db_fact_replace, but nothing the old fact stated is closed: a
- * correction ("I'm CTO there, not an engineer") rarely retracts all of it, and
- * a value that did change is closed by its relation's own replace.
- * Forgetting the correction brings the old fact back.
- *
- * @return As memory_db_fact_replace
- */
-int memory_db_fact_correct(int64_t old_fact_id, int64_t newer_id, int user_id);
-
-/**
  * @brief Delete a fact
  *
  * Only for a fact nothing is superseded under (a fact just created, a note's

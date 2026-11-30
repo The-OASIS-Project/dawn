@@ -22,10 +22,9 @@
  *   - pure helpers: name_jaccard, name_substring, composite formula,
  *     canonical_priority lexicographic comparison
  *   - cascade stages 1-3 (Stage 4/5 are exercised indirectly via score_pair
- *     and consider_auto_merge — the embedding engine is stubbed false in
- *     this test fixture so Stage 4 contributes 0 to the composite)
- *   - threshold band routing in consider_auto_merge: AUTO_MERGED, PROPOSED,
- *     REJECTED, NO_CANDIDATES
+ *     and link_candidates — the embedding engine is stubbed false in this
+ *     test fixture so Stage 4 contributes 0 to the composite)
+ *   - link candidates, and the nominated merge's routing and direction swap
  *   - alias_link / alias_unlink: write paths, hard-merge refusal, dependent
  *     refusal, embedding-cache invalidation
  *   - relation_list_by_subject_class: canonical row + aliases
@@ -211,24 +210,6 @@ static int count_active_aliases_for_target(int64_t target_id) {
                       "WHERE target_entity_id = ? AND unlinked_at IS NULL",
                       -1, &stmt, NULL);
    sqlite3_bind_int64(stmt, 1, target_id);
-   int n = 0;
-   if (sqlite3_step(stmt) == SQLITE_ROW) {
-      n = sqlite3_column_int(stmt, 0);
-   }
-   sqlite3_finalize(stmt);
-   return n;
-}
-
-/* Count pending merge-proposal rows with the given source entity.  Used by
- * the propose-all-in-band tests to verify the cascade fires multiple
- * proposals when several candidates clear the review threshold. */
-static int count_pending_proposals_from_source(int64_t source_id) {
-   sqlite3_stmt *stmt = NULL;
-   sqlite3_prepare_v2(s_db.db,
-                      "SELECT COUNT(*) FROM memory_entity_merge_proposals "
-                      "WHERE source_entity_id = ? AND resolved_at IS NULL",
-                      -1, &stmt, NULL);
-   sqlite3_bind_int64(stmt, 1, source_id);
    int n = 0;
    if (sqlite3_step(stmt) == SQLITE_ROW) {
       n = sqlite3_column_int(stmt, 0);
@@ -667,19 +648,19 @@ static void test_score_pair_user_self_bonus_via_contact_overlap(void) {
 }
 
 /* ============================================================================
- * consider_auto_merge — threshold band routing
+ * Link candidates and the nominated merge
  * ============================================================================ */
 
-static void test_consider_auto_merge_no_candidates(void) {
+static void test_link_candidates_none(void) {
    int64_t lone = insert_entity_typed(g_test_user_id, "Solitary", "thing");
-   memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, lone, &eval);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
-   TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_NO_CANDIDATES, eval.outcome);
-   TEST_ASSERT_EQUAL_INT64(0, eval.target_entity_id);
+   int64_t ids[4];
+   int n = -1;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_entity_link_candidates(g_test_user_id, lone, ids, 4, &n));
+   TEST_ASSERT_EQUAL_INT(0, n);
 }
 
-static void test_consider_auto_merge_auto_merged(void) {
+static void test_nominated_merge_auto_merged(void) {
    /* Build a high-composite cluster: user-self + alias with substring + shared
     * works_at relation + shared contact email.  Stage 4 (cosine) is stubbed
     * out so its 0.30 weight is forfeited, but the remaining signals + bonuses
@@ -706,7 +687,7 @@ static void test_consider_auto_merge_auto_merged(void) {
    insert_contact(g_test_user_id, inbound, "email", "smithfab@example.com");
 
    memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
+   int rc = memory_db_entity_consider_nominated_merge(g_test_user_id, inbound, self, false, &eval);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_AUTO_MERGED, eval.outcome);
    TEST_ASSERT_EQUAL_INT64(self, eval.target_entity_id);
@@ -721,57 +702,6 @@ static void test_consider_auto_merge_auto_merged(void) {
    TEST_ASSERT_GREATER_THAN(0, g_alias_test_entity_cache_invalidations);
 }
 
-static void test_consider_auto_merge_proposed(void) {
-   /* Mid-confidence: shared substring + shared open works_at, no user_self,
-    * no contact overlap.  composite = 0.30*0 + 0.30*0 + 0.25*1 + 0 + 0 + 0.10
-    *                                = 0.35 — below review (0.70).
-    * Need to add type_match and a strong jaccard.  type_match = 0.05 if
-    * both person.  jaccard ~ 0.5 → 0.15.  Add cosine? stubbed.  Total =
-    * 0.25 + 0.15 + 0.05 + 0.10 = 0.55, still below review.
-    * The proposed-band test is harder to hit precisely without cosine
-    * — we'd need the user_self bonus but not the auto-merge threshold.
-    * Construct: substring + user_self + type_match (one side is non-self
-    * person) but no exclusive relation:
-    *   composite = 0.30*0.5 + 0 + 0 + 0 + 0.05 + 0.10 + 0.20 = 0.50.
-    * Still below.  Add a non-exclusive relation overlap:
-    *   composite = 0.30*0.5 + 0 + 0.25*0.5 + 0 + 0.05 + 0.10 + 0.20 = 0.625.
-    * Still below.  Make exclusive overlap fire:
-    *   composite = 0.30*0.5 + 0 + 0.25*1 + 0 + 0.05 + 0.10 + 0.20 = 0.75
-    *   → review band!  */
-   int64_t self = insert_entity_typed(g_test_user_id, "Jonathan", "person");
-   mark_entity_user_self(self);
-   int64_t company = insert_entity_typed(g_test_user_id, "Acme", "org");
-   insert_open_relation(g_test_user_id, self, "works_at", company, NULL);
-
-   /* Inbound: shares the "jonathan" token (jaccard 0.5 with "jonathan
-    * smith"), shares works_at, gets user_self bonus via username substring. */
-   int64_t inbound = insert_entity_typed(g_test_user_id, "Jonathan Smith", "person");
-   insert_open_relation(g_test_user_id, inbound, "works_at", company, NULL);
-
-   memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
-   TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_PROPOSED, eval.outcome);
-   TEST_ASSERT_GREATER_THAN(0, eval.proposal_id);
-   /* No alias write yet. */
-   TEST_ASSERT_EQUAL_INT64(0, get_entity_canonical_id(inbound));
-}
-
-static void test_consider_auto_merge_rejected(void) {
-   /* Sufficient name overlap to clear Stage 2 floor (jaccard >= 0.30) but
-    * not enough total signal to clear review threshold (0.70).
-    * "jonathan smith" vs "jonathan" → jaccard = 1/2 = 0.50.
-    * composite = 0.30 * 0.50 = 0.15. */
-   insert_entity_typed(g_test_user_id, "Jonathan", "thing");
-   int64_t inbound = insert_entity_typed(g_test_user_id, "Jonathan Smith", "thing");
-
-   memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
-   TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_REJECTED, eval.outcome);
-   TEST_ASSERT_EQUAL_INT64(0, get_entity_canonical_id(inbound));
-}
-
 /* Phase 2 substring rescue — forward direction: inbound is the short form
  * ("jon"), existing canonical is the long form ("jonathan smith").
  * Stage 2's per-token LIKE search finds "jonathan smith" as a hit for
@@ -781,20 +711,22 @@ static void test_consider_auto_merge_rejected(void) {
  * pair reaches Stage 6 scoring.  Without enough other signals it lands as
  * REJECTED, but `eval.target_entity_id` is set, confirming the cascade
  * found and scored it (vs NO_CANDIDATES if rescue didn't fire). */
-static void test_consider_auto_merge_substring_rescue_forward(void) {
+static void test_link_candidates_substring_rescue_forward(void) {
    int64_t long_form = insert_entity_typed(g_test_user_id, "Jonathan Smith", "person");
    int64_t inbound = insert_entity_typed(g_test_user_id, "Jon", "person");
 
-   memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
+   /* Stubbed cosine + no relations/contacts: type=person both, jaccard=0,
+    * substring=+0.10, type_match=+0.05 ≈ 0.15, so the floor drops for the
+    * candidate to be listed. */
+   g_config.memory.entity_merge_review_threshold = 0.10f;
+   int64_t ids[4];
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_entity_link_candidates(g_test_user_id, inbound, ids, 4, &n));
    /* Candidate was generated and scored — proves Stage 2 forward rescue
-    * fired.  Without it, outcome would be NO_CANDIDATES with target=0. */
-   TEST_ASSERT_EQUAL_INT64(long_form, eval.target_entity_id);
-   TEST_ASSERT_TRUE(eval.evidence.name_substring_bonus_applied);
-   /* Stubbed cosine + no relations/contacts → composite below review.
-    * Type=person both, jaccard=0, substring=+0.10, type_match=+0.05 ≈ 0.15. */
-   TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_REJECTED, eval.outcome);
+    * fired.  Without it, none would be listed. */
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_EQUAL_INT64(long_form, ids[0]);
 }
 
 /* Phase 2 substring rescue — reverse direction: existing canonical is the
@@ -805,18 +737,19 @@ static void test_consider_auto_merge_substring_rescue_forward(void) {
  * because its canonical_name is a char-substring of "jonathan smith".
  * Without Stage 2b, this case is NO_CANDIDATES (the gap that lets short-
  * form duplicates survive when the long form arrives later). */
-static void test_consider_auto_merge_substring_rescue_reverse(void) {
+static void test_link_candidates_substring_rescue_reverse(void) {
    int64_t short_form = insert_entity_typed(g_test_user_id, "Jon", "person");
    int64_t inbound = insert_entity_typed(g_test_user_id, "Jonathan Smith", "person");
 
-   memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
-   /* Without Stage 2b this would be NO_CANDIDATES; reverse rescue admits
-    * "jon" so the cascade scores the pair and surfaces the target. */
-   TEST_ASSERT_EQUAL_INT64(short_form, eval.target_entity_id);
-   TEST_ASSERT_TRUE(eval.evidence.name_substring_bonus_applied);
-   TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_REJECTED, eval.outcome);
+   g_config.memory.entity_merge_review_threshold = 0.10f;
+   int64_t ids[4];
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_entity_link_candidates(g_test_user_id, inbound, ids, 4, &n));
+   /* Without Stage 2b none would be listed; reverse rescue admits "jon" so
+    * the cascade scores the pair and surfaces it. */
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_EQUAL_INT64(short_form, ids[0]);
 }
 
 /* Phase 2 substring rescue + supporting signals: short ↔ long variant with
@@ -835,7 +768,7 @@ static void test_consider_auto_merge_substring_rescue_reverse(void) {
  *                              ────────
  *                              = 0.60 — still below review (0.70).
  * Add contact overlap to push over: 0.60 + 0.10 = 0.70 → PROPOSED. */
-static void test_consider_auto_merge_substring_rescue_into_review(void) {
+static void test_link_candidates_substring_rescue_into_review(void) {
    int64_t self = insert_entity_typed(g_test_user_id, "Jon", "person");
    mark_entity_user_self(self);
    int64_t company = insert_entity_typed(g_test_user_id, "Netsurion", "org");
@@ -846,16 +779,18 @@ static void test_consider_auto_merge_substring_rescue_into_review(void) {
    insert_open_relation(g_test_user_id, inbound, "works_at", company, NULL);
    insert_contact(g_test_user_id, inbound, "email", "jon.smith@gmail.com");
 
+   int64_t ids[4];
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_entity_link_candidates(g_test_user_id, inbound, ids, 4, &n));
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_EQUAL_INT64(self, ids[0]);
+   /* Linked below the auto threshold: a proposal, no alias write. */
    memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_entity_consider_nominated_merge(
+                                                g_test_user_id, inbound, self, false, &eval));
    TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_PROPOSED, eval.outcome);
-   TEST_ASSERT_EQUAL_INT64(self, eval.target_entity_id);
    TEST_ASSERT_GREATER_THAN(0, eval.proposal_id);
-   /* Assert against the runtime threshold (the actual routing gate). */
-   TEST_ASSERT_GREATER_OR_EQUAL_FLOAT((float)g_config.memory.entity_merge_review_threshold,
-                                      eval.evidence.composite_score);
-   /* No alias write — operator review required. */
    TEST_ASSERT_EQUAL_INT64(0, get_entity_canonical_id(inbound));
 }
 
@@ -868,7 +803,7 @@ static void test_consider_auto_merge_substring_rescue_into_review(void) {
  * candidate.  False positives are an operator-click away from rejection
  * in the WebUI Suggested-Merges panel — the cost asymmetry favors recall
  * over precision here. */
-static void test_consider_auto_merge_proposes_multiple_in_band(void) {
+static void test_link_candidates_lists_every_one_in_band(void) {
    /* Two distinct candidates that should BOTH cross review_threshold
     * (0.50 in config defaults).  Build them with non-overlapping signals
     * so the cascade has to score each independently.
@@ -911,48 +846,15 @@ static void test_consider_auto_merge_proposes_multiple_in_band(void) {
    float saved_review = g_config.memory.entity_merge_review_threshold;
    g_config.memory.entity_merge_review_threshold = 0.30f;
 
-   memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
-   TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_PROPOSED, eval.outcome);
+   int64_t ids[4];
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_entity_link_candidates(g_test_user_id, inbound, ids, 4, &n));
 
-   /* The key assertion: BOTH targets received proposals.  Without the
-    * propose-all-in-band refactor only the winner would be queued. */
-   TEST_ASSERT_EQUAL_INT(2, count_pending_proposals_from_source(inbound));
+   /* The key assertion: BOTH targets are listed, not just the winner. */
+   TEST_ASSERT_EQUAL_INT(2, n);
 
    g_config.memory.entity_merge_review_threshold = saved_review;
-}
-
-/* Phase 2 auto-merge wins outright — when the winner crosses
- * auto_threshold the source becomes a soft alias of it.  No secondary
- * proposals should fire (the source can't be in multiple equivalence
- * classes).  Verifies the propose-all-in-band code path correctly
- * short-circuits when AUTO fires. */
-static void test_consider_auto_merge_auto_short_circuits_proposals(void) {
-   int64_t self = insert_entity_typed(g_test_user_id, "Jonathan Smith", "person");
-   mark_entity_user_self(self);
-   int64_t company = insert_entity_typed(g_test_user_id, "Acme Corp", "org");
-   insert_open_relation(g_test_user_id, self, "works_at", company, NULL);
-   insert_contact(g_test_user_id, self, "email", "smithfab@example.com");
-
-   /* Strong inbound mirroring the auto_merged test, plus a SECOND
-    * weakly-related candidate that would have been proposed under the
-    * old winner-or-nothing branch — verify it stays unqueued because
-    * the AUTO path doesn't iterate the runner-up list. */
-   int64_t weak_candidate = insert_entity_typed(g_test_user_id, "Jonathan Doe", "person");
-   insert_open_relation(g_test_user_id, weak_candidate, "works_at", company, NULL);
-
-   int64_t inbound = insert_entity_typed(g_test_user_id, "Jonathan Smith.", "person");
-   insert_open_relation(g_test_user_id, inbound, "works_at", company, NULL);
-   insert_contact(g_test_user_id, inbound, "email", "smithfab@example.com");
-
-   memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
-   TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_AUTO_MERGED, eval.outcome);
-   /* AUTO writes an alias_link, not a proposal — both counts reflect this. */
-   TEST_ASSERT_EQUAL_INT(0, count_pending_proposals_from_source(inbound));
-   TEST_ASSERT_EQUAL_INT64(self, get_entity_canonical_id(inbound));
 }
 
 /* Longer-canonical-name swap: when AUTO fires and the inbound is the fuller
@@ -960,7 +862,7 @@ static void test_consider_auto_merge_auto_short_circuits_proposals(void) {
  * stays canonical and the existing short form becomes the alias.  Without
  * this preference, direction is determined incidentally by extraction order
  * — whoever arrived first wins canonical regardless of name "fullness". */
-static void test_consider_auto_merge_longer_canonical_swap_fires(void) {
+static void test_nominated_merge_longer_canonical_swap_fires(void) {
    /* Composite without user_self / exclusive relations / cosine:
     *   0.30*0  (jaccard "jon" vs "jonathan smith" — empty intersection)
     *   0.30*0  (cosine stubbed)
@@ -981,7 +883,8 @@ static void test_consider_auto_merge_longer_canonical_swap_fires(void) {
    insert_contact(g_test_user_id, inbound, "email", "smithfab@example.com");
 
    memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
+   int rc = memory_db_entity_consider_nominated_merge(g_test_user_id, inbound, short_form, false,
+                                                      &eval);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_AUTO_MERGED, eval.outcome);
 
@@ -1001,7 +904,7 @@ static void test_consider_auto_merge_longer_canonical_swap_fires(void) {
  * "merge Jonathan Smith → Jon" — operator either approves a backwards
  * merge or has to mentally invert before clicking.  Mirror the AUTO swap
  * so the stored direction is operator-actionable as-is. */
-static void test_consider_auto_merge_longer_canonical_propose_time_swap_fires(void) {
+static void test_nominated_merge_longer_canonical_propose_time_swap_fires(void) {
    /* Compose composite ~0.25 (substring + contact + type — no exclusive
     * relations so the no-dependents guard passes) and lower review to
     * 0.20 with auto well above so we land in REVIEW band. */
@@ -1015,7 +918,8 @@ static void test_consider_auto_merge_longer_canonical_propose_time_swap_fires(vo
    insert_contact(g_test_user_id, inbound, "email", "smithfab@example.com");
 
    memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
+   int rc = memory_db_entity_consider_nominated_merge(g_test_user_id, inbound, short_form, false,
+                                                      &eval);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_PROPOSED, eval.outcome);
 
@@ -1037,7 +941,7 @@ static void test_consider_auto_merge_longer_canonical_propose_time_swap_fires(vo
  * prefix of "jonathan" with matching second token, and the swap fires.
  * Without the tiebreaker, the longer form would silently land as alias
  * of the shorter form. */
-static void test_consider_auto_merge_same_token_count_swap_via_token_prefix(void) {
+static void test_nominated_merge_same_token_count_swap_via_token_prefix(void) {
    g_config.memory.entity_merge_auto_threshold = 0.20;
 
    int64_t short_form = insert_entity_typed(g_test_user_id, "Jon Smith", "person");
@@ -1047,7 +951,8 @@ static void test_consider_auto_merge_same_token_count_swap_via_token_prefix(void
    insert_contact(g_test_user_id, inbound, "email", "smithfab@example.com");
 
    memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
+   int rc = memory_db_entity_consider_nominated_merge(g_test_user_id, inbound, short_form, false,
+                                                      &eval);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_AUTO_MERGED, eval.outcome);
 
@@ -1066,7 +971,7 @@ static void test_consider_auto_merge_same_token_count_swap_via_token_prefix(void
  * either direction would be an operator-correction event.  Cascade
  * direction (Bob Smith stays canonical because it was inserted first)
  * is preserved. */
-static void test_consider_auto_merge_same_token_count_no_swap_on_variants(void) {
+static void test_nominated_merge_same_token_count_no_swap_on_variants(void) {
    g_config.memory.entity_merge_auto_threshold = 0.20;
 
    int64_t existing = insert_entity_typed(g_test_user_id, "Bob Smith", "person");
@@ -1076,7 +981,8 @@ static void test_consider_auto_merge_same_token_count_no_swap_on_variants(void) 
    insert_contact(g_test_user_id, inbound, "email", "bob@example.com");
 
    memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
+   int rc = memory_db_entity_consider_nominated_merge(g_test_user_id, inbound, existing, false,
+                                                      &eval);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_AUTO_MERGED, eval.outcome);
 
@@ -1093,7 +999,7 @@ static void test_consider_auto_merge_same_token_count_no_swap_on_variants(void) 
  * cascade picked (inbound → short_form).  Avoids orphaning a relation
  * subtree by making the head-of-equivalence-class into an alias.  Phase 3
  * hard-merge / consolidate is the right tool when that's wanted. */
-static void test_consider_auto_merge_longer_canonical_swap_skipped_dependents(void) {
+static void test_nominated_merge_longer_canonical_swap_skipped_dependents(void) {
    g_config.memory.entity_merge_auto_threshold = 0.20;
 
    int64_t short_form = insert_entity_typed(g_test_user_id, "Jon", "person");
@@ -1107,7 +1013,8 @@ static void test_consider_auto_merge_longer_canonical_swap_skipped_dependents(vo
    insert_contact(g_test_user_id, inbound, "email", "smithfab@example.com");
 
    memory_alias_evaluate_t eval;
-   int rc = memory_db_entity_consider_auto_merge(g_test_user_id, inbound, &eval);
+   int rc = memory_db_entity_consider_nominated_merge(g_test_user_id, inbound, short_form, false,
+                                                      &eval);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(MEMORY_ALIAS_OUTCOME_AUTO_MERGED, eval.outcome);
 
@@ -1351,7 +1258,7 @@ static void test_alias_existing_user_to_self_rejects_invalid_user(void) {
 /* ============================================================================
  * Path B — link-user-self propose-time longer-canonical direction swap
  *
- * Mirrors the swap shipped 2026-05-12 in consider_auto_merge's propose loop.
+ * Mirrors the nominated merge's direction swap.
  * The link-user-self workflow's REVIEW-band proposal store now applies the
  * same should_swap_for_longer_canonical guard so the operator sees the
  * right direction in the Suggested-Merges panel.  AUTO branch deliberately
@@ -1381,7 +1288,7 @@ static void test_link_user_self_propose_swaps_for_longer_canonical(void) {
 
    /* Lower review threshold so the substring/type/user-self-bonus signal
     * lands in REVIEW band.  Matches the override pattern in
-    * test_consider_auto_merge_substring_rescue_into_review. */
+    * test_link_candidates_substring_rescue_into_review. */
    float saved_review = g_config.memory.entity_merge_review_threshold;
    g_config.memory.entity_merge_review_threshold = 0.30f;
 
@@ -4051,21 +3958,18 @@ int main(void) {
    RUN_TEST(test_score_pair_user_self_bonus_via_username);
    RUN_TEST(test_score_pair_user_self_bonus_via_contact_overlap);
 
-   /* consider_auto_merge / threshold bands */
-   RUN_TEST(test_consider_auto_merge_no_candidates);
-   RUN_TEST(test_consider_auto_merge_auto_merged);
-   RUN_TEST(test_consider_auto_merge_proposed);
-   RUN_TEST(test_consider_auto_merge_rejected);
-   RUN_TEST(test_consider_auto_merge_substring_rescue_forward);
-   RUN_TEST(test_consider_auto_merge_substring_rescue_reverse);
-   RUN_TEST(test_consider_auto_merge_substring_rescue_into_review);
-   RUN_TEST(test_consider_auto_merge_proposes_multiple_in_band);
-   RUN_TEST(test_consider_auto_merge_auto_short_circuits_proposals);
-   RUN_TEST(test_consider_auto_merge_longer_canonical_swap_fires);
-   RUN_TEST(test_consider_auto_merge_longer_canonical_propose_time_swap_fires);
-   RUN_TEST(test_consider_auto_merge_same_token_count_swap_via_token_prefix);
-   RUN_TEST(test_consider_auto_merge_same_token_count_no_swap_on_variants);
-   RUN_TEST(test_consider_auto_merge_longer_canonical_swap_skipped_dependents);
+   /* Link candidates and the nominated merge */
+   RUN_TEST(test_link_candidates_none);
+   RUN_TEST(test_nominated_merge_auto_merged);
+   RUN_TEST(test_link_candidates_substring_rescue_forward);
+   RUN_TEST(test_link_candidates_substring_rescue_reverse);
+   RUN_TEST(test_link_candidates_substring_rescue_into_review);
+   RUN_TEST(test_link_candidates_lists_every_one_in_band);
+   RUN_TEST(test_nominated_merge_longer_canonical_swap_fires);
+   RUN_TEST(test_nominated_merge_longer_canonical_propose_time_swap_fires);
+   RUN_TEST(test_nominated_merge_same_token_count_swap_via_token_prefix);
+   RUN_TEST(test_nominated_merge_same_token_count_no_swap_on_variants);
+   RUN_TEST(test_nominated_merge_longer_canonical_swap_skipped_dependents);
    RUN_TEST(test_auto_promote_user_self_at_extraction_time);
    RUN_TEST(test_auto_promote_user_self_by_real_name_sweep);
    RUN_TEST(test_auto_promote_no_op_when_user_self_exists);

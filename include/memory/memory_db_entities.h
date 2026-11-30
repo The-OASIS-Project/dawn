@@ -181,14 +181,10 @@ int memory_db_relation_create_ex(int user_id,
                                  int64_t *id_out,
                                  bool *created_out);
 
-/** memory_db_relation_supersede_ex(): the user said the new value replaces an
- *  old one, but not which. */
-#define MEMORY_RELATION_REPLACES_UNKNOWN ""
-
 /**
  * @brief Whether a person has one value of @p relation at a time (married_to,
- *        born_in, born_on, favorite_color, favorite_food, primary_language): a
- *        new value closes the open one.  NULL → false.
+ *        born_in, born_on, favorite_color, favorite_food, primary_language),
+ *        so a restore reopens an old value only when none is open.  NULL → false.
  */
 bool memory_db_relation_is_one_at_a_time(const char *relation);
 
@@ -205,73 +201,6 @@ bool memory_db_relation_is_merge_evidence(const char *relation);
  *        dislikes, enjoys and hates, can and cannot, is and is_not), or NULL.
  */
 const char *memory_db_relation_contradictory_opposite(const char *relation);
-
-/**
- * @brief memory_db_relation_supersede_ex() with no replaced value (the path for
- * a relation nobody said replaces anything).
- *
- * Use this from extraction instead of memory_db_relation_create directly.
- *
- * @param user_id User ID
- * @param subject_entity_id Subject entity ID
- * @param relation Relation type
- * @param object_entity_id Object entity ID (0 for literal)
- * @param object_value Literal value if no object entity
- * @param fact_id Associated fact ID (0 for none)
- * @param confidence Confidence (0.0-1.0)
- * @param valid_from Start of validity period (0 = open-ended/NULL)
- * @param valid_to End of validity period (0 = open-ended/NULL = currently true)
- * @param prov Provenance; NULL or conv_id==0 = no provenance
- * @param out_old_fact_id If non-NULL and an existing open relation was closed
- *        (one-at-a-time supersede or contradictory-pair close), receives that
- *        old relation's fact_id when it backs no open relation (0 otherwise)
- * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
- */
-int memory_db_relation_supersede(int user_id,
-                                 int64_t subject_entity_id,
-                                 const char *relation,
-                                 int64_t object_entity_id,
-                                 const char *object_value,
-                                 int64_t fact_id,
-                                 float confidence,
-                                 int64_t valid_from,
-                                 int64_t valid_to,
-                                 const memory_provenance_t *prov,
-                                 int64_t *out_old_fact_id);
-
-/**
- * @brief Transactional close-and-create.  Open rows of the same (subject,
- * relation) with a different object are closed before the new row is
- * inserted: every one for a one-at-a-time relation; for one a person has
- * several of, only when @p replaces says the user called the new value a
- * replacement: the open row whose object is that value (a literal or an
- * entity's name, case aside), or with MEMORY_RELATION_REPLACES_UNKNOWN the one
- * other open value when there is exactly one.  NULL: nothing is closed.  A
- * contradictory relation (likes/dislikes) on the same object is closed too.
- * The fact of each closed row that no open relation rests on any more, and
- * that isn't already superseded, is superseded by @p fact_id (when > 0), in
- * the same transaction; the caller drops the user's fact-embedding cache when
- * @p out_old_fact_id is set.
- *
- * See SPECIAL_RELATIONS[] and CONTRADICTORY_PAIRS[] in memory_db_relations.c.
- * Use this from extraction instead of memory_db_relation_create directly.
- *
- * @param out_old_fact_id If non-NULL, receives the first fact superseded (0 if none)
- *        Other parameters as memory_db_relation_supersede().
- * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
- */
-int memory_db_relation_supersede_ex(int user_id,
-                                    int64_t subject_entity_id,
-                                    const char *relation,
-                                    int64_t object_entity_id,
-                                    const char *object_value,
-                                    int64_t fact_id,
-                                    float confidence,
-                                    int64_t valid_from,
-                                    int64_t valid_to,
-                                    const char *replaces,
-                                    const memory_provenance_t *prov,
-                                    int64_t *out_old_fact_id);
 
 /**
  * @brief Close one open relation: it held until @p valid_to

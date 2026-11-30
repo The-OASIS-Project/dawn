@@ -131,7 +131,24 @@ void tearDown(void) {
    auth_db_shutdown();
 }
 
+/* A forget of @p text, made when row @p msg_id was the newest. */
+static void forgot_at(const char *text, int64_t msg_id) {
+   sqlite3_stmt *st = NULL;
+   sqlite3_prepare_v2(s_db.db,
+                      "INSERT INTO memory_forgotten (user_id, fact_text, forget_msg_id, "
+                      "created_at) VALUES (?1, ?2, ?3, CAST(strftime('%s', 'now') AS INTEGER))",
+                      -1, &st, NULL);
+   sqlite3_bind_int(st, 1, s_user);
+   sqlite3_bind_text(st, 2, text, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(st, 3, msg_id);
+   TEST_ASSERT_EQUAL_INT(SQLITE_DONE, sqlite3_step(st));
+   sqlite3_finalize(st);
+}
+
+/* A forget made after the batch began: in the batch's list, and stored as
+ * every forget is. */
 static void forgot(const char *text) {
+   forgot_at(text, 1);
    s_forgotten.items = realloc(s_forgotten.items,
                                (size_t)(s_forgotten.count + 1) * sizeof(*s_forgotten.items));
    memory_forgotten_t *f = &s_forgotten.items[s_forgotten.count++];
@@ -1031,8 +1048,8 @@ void test_the_record_prune_removes_old_batches(void) {
 
 /* ---- targeted review cases ---- */
 
-/* A batch with no round (its request over the ceiling): the extraction gate's
- * entity pairs are decided and recorded; from outside text only proposed. */
+/* A batch with no round (its request over the ceiling): each new entity's
+ * best pair is decided and recorded; from outside text only proposed. */
 static memory_consolidate_result_t no_round_with_a_pair(int outside) {
    g_config.memory.entity_merge_auto_threshold = 0.0f;
    g_config.memory.entity_merge_review_threshold = 0.0f;
@@ -1394,6 +1411,109 @@ void test_cancelled_at_shutdown_stores_additions(void) {
    one_disposition_each(res.batch_id, 1);
 }
 
+/* ---- a set-aside candidate and what was forgotten since its batch ---- */
+
+/* set_aside(), from a batch whose first row was @p msg_id_start. */
+static void set_aside_from(int64_t msg_id_start, const char *text) {
+   char json[256];
+   snprintf(json, sizeof(json), "{\"text\": \"%s\", \"subject\": \"Jonathan Smith\"}", text);
+   const int64_t prior = set_aside(s_conv, 0, text, json);
+   sqlite3_stmt *st = NULL;
+   sqlite3_prepare_v2(s_db.db,
+                      "UPDATE memory_consolidation_batches SET msg_id_start = ?2 WHERE id = ?1", -1,
+                      &st, NULL);
+   sqlite3_bind_int64(st, 1, prior);
+   sqlite3_bind_int64(st, 2, msg_id_start);
+   TEST_ASSERT_EQUAL_INT(SQLITE_DONE, sqlite3_step(st));
+   sqlite3_finalize(st);
+}
+
+static bool s_saw_f;
+static void see_f(int call) {
+   if (call == 0) {
+      s_saw_f = strstr(s_last_user, "F1 Jonathan Smith collects stamps") != NULL;
+   }
+}
+
+/* Near a forget made after its batch began (not one this batch's list holds):
+ * the forgotten fact is shown, and a plan that doesn't finish sets it aside
+ * again rather than add it. */
+void test_a_set_aside_candidate_near_a_forget_since_its_batch_is_not_added(void) {
+   set_aside_from(10, "Jonathan Smith collects coins");
+   forgot_at("Jonathan Smith collects stamps", 12);
+   s_saw_f = false;
+   s_before_call = see_f;
+   script("{\"ops\": [{\"op\": \"add\", \"c\": \"D1\"}, {\"op\": \"drop\", \"c\": \"C9\"}]}",
+          "nope");
+   const memory_consolidate_result_t res = run(ONE_FACT("Jonathan Smith plays the oboe"), 0, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATE_REPAIR_FAILED, res.stop);
+   TEST_ASSERT_TRUE(s_saw_f);
+   TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith collects coins"));
+}
+
+/* The forgotten words of a forget made after its batch began are never stored
+ * from a set-aside candidate; a forget made before its batch began (the user
+ * said it again) doesn't count against another. */
+void test_a_set_aside_candidate_with_words_forgotten_since_its_batch_is_not_stored(void) {
+   set_aside_from(10, "Jonathan Smith collects stamps");
+   set_aside_from(20, "Jonathan Smith plays the cello");
+   forgot_at("Jonathan Smith collects stamps", 12);
+   forgot_at("Jonathan Smith plays the cello", 5);
+   script("{\"ops\": [{\"op\": \"add\", \"c\": \"D1\"}, {\"op\": \"add\", \"c\": \"D2\"}], "
+          "\"finish\": true}",
+          NULL);
+   const memory_consolidate_result_t res = run(ONE_FACT("Jonathan Smith plays the oboe"), 0, 0);
+   TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith collects stamps"));
+   TEST_ASSERT_TRUE(current("Jonathan Smith plays the cello") > 0);
+   TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_consolidation_ops WHERE batch_id = ?1 "
+                              "AND (text LIKE '%stamps%' OR pre_image LIKE '%stamps%')",
+                              res.batch_id, NULL));
+}
+
+/* One forget between two set-aside candidates' batches counts against the one
+ * whose batch began before it, not the one whose batch began after. */
+void test_one_forget_counts_only_against_a_set_aside_candidate_from_before_it(void) {
+   set_aside_from(10, "Jonathan Smith collects stamps");
+   set_aside_from(20, "Jonathan Smith collects stamps.");
+   forgot_at("Jonathan Smith collects stamps", 15);
+   script("{\"ops\": [{\"op\": \"add\", \"c\": \"D1\"}, {\"op\": \"add\", \"c\": \"D2\"}], "
+          "\"finish\": true}",
+          NULL);
+   run(ONE_FACT("Jonathan Smith plays the oboe"), 0, 0);
+   TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith collects stamps"));
+   TEST_ASSERT_TRUE(current("Jonathan Smith collects stamps.") > 0);
+}
+
+/* A forget that counts against this batch's candidates (made after an older
+ * range's first row) says nothing of a set-aside candidate whose own batch
+ * began after it: the user said that one again. */
+void test_a_forget_before_a_set_aside_candidates_batch_does_not_count_against_it(void) {
+   set_aside_from(20, "Jonathan Smith collects stamps");
+   forgot("Jonathan Smith collects stamps");
+   script("{\"ops\": [{\"op\": \"add\", \"c\": \"D1\"}], \"finish\": true}", NULL);
+   run(ONE_FACT("Jonathan Smith plays the oboe"), 0, 0);
+   TEST_ASSERT_TRUE(current("Jonathan Smith collects stamps") > 0);
+}
+
+/* Near a forgotten fact and shortened by the plan: stored without its
+ * relations, which may hold the value cut from the text. */
+void test_a_shortened_candidate_near_a_forgotten_fact_keeps_no_relations(void) {
+   forgot("Jonathan Smith collects stamps");
+   script("{\"ops\": [{\"op\": \"add\", \"c\": \"C1\", \"text\": \"Jonathan Smith collects "
+          "coins\"}], \"finish\": true}",
+          NULL);
+   const memory_consolidate_result_t res = run(
+       "{\"facts\": [{\"text\": \"Jonathan Smith collects coins and stamps\", \"subject\": "
+       "\"Jonathan Smith\", \"relations\": [{\"subject\": \"Jonathan Smith\", \"predicate\": "
+       "\"collects\", \"object\": \"stamps\"}]}]}",
+       0, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATE_FINISHED, res.stop);
+   const int64_t f = current("Jonathan Smith collects coins");
+   TEST_ASSERT_TRUE(f > 0);
+   TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_relations WHERE user_id = ?1", s_user,
+                              NULL));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_nothing_similar_is_added_without_a_consolidation_round);
@@ -1457,6 +1577,12 @@ int main(void) {
    RUN_TEST(test_its_source_forgotten_removes_a_row_quoting_a_set_aside_candidate);
    RUN_TEST(test_deleting_an_entity_removes_its_rows_from_the_record);
    RUN_TEST(test_deleting_a_linked_entity_removes_the_link_row);
+   RUN_TEST(test_a_set_aside_candidate_near_a_forget_since_its_batch_is_not_added);
+   RUN_TEST(test_a_set_aside_candidate_with_words_forgotten_since_its_batch_is_not_stored);
+   RUN_TEST(test_one_forget_counts_only_against_a_set_aside_candidate_from_before_it);
+   RUN_TEST(test_a_forget_before_a_set_aside_candidates_batch_does_not_count_against_it);
+   RUN_TEST(test_a_shortened_candidate_near_a_forgotten_fact_keeps_no_relations);
+   /* Last: it leaves the shutdown flag set. */
    RUN_TEST(test_cancelled_at_shutdown_stores_additions);
    return UNITY_END();
 }

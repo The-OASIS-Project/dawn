@@ -1546,10 +1546,6 @@ json_object *config_to_json(const dawn_config_t *config) {
                           json_object_new_int(config->memory.extraction_timeout_ms));
    json_object_object_add(memory, "extraction_effort",
                           json_object_new_string(config->memory.extraction_effort));
-   json_object_object_add(memory, "consolidator",
-                          json_object_new_string(config->memory.consolidator));
-   json_object_object_add(memory, "paraphrase_dedup_enabled",
-                          json_object_new_boolean(config->memory.paraphrase_dedup_enabled));
    json_object_object_add(memory, "paraphrase_dedup_threshold",
                           json_object_new_double(config->memory.paraphrase_dedup_threshold));
    json_object_object_add(memory, "note_extraction_guard",
@@ -1699,7 +1695,7 @@ json_object *config_to_json(const dawn_config_t *config) {
       json_object_object_add(memory, "focus_injection", focus);
    }
 
-   /* [memory.entity_merge] — Phase 2 auto-merge gate */
+   /* [memory.entity_merge]: the consolidator's entity links */
    {
       json_object *emerge = json_object_new_object();
       json_object_object_add(emerge, "enabled",
@@ -2513,9 +2509,6 @@ int config_write_toml(const dawn_config_t *config, const char *path) {
    write_toml_string(fp, "extraction_model", config->memory.extraction_model);
    fprintf(fp, "extraction_timeout_ms = %d\n", config->memory.extraction_timeout_ms);
    write_toml_string(fp, "extraction_effort", config->memory.extraction_effort);
-   write_toml_string(fp, "consolidator", config->memory.consolidator);
-   fprintf(fp, "paraphrase_dedup_enabled = %s\n",
-           config->memory.paraphrase_dedup_enabled ? "true" : "false");
    fprintf(fp, "paraphrase_dedup_threshold = %.2f\n", config->memory.paraphrase_dedup_threshold);
    fprintf(fp, "note_extraction_guard = %s\n",
            config->memory.note_extraction_guard ? "true" : "false");

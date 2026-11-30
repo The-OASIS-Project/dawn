@@ -25,9 +25,10 @@
  *   - memory_db_entity_score_pair()             — pure pair scoring across
  *                                                 the five composite signals
  *                                                 + bonuses + veto
- *   - memory_db_entity_consider_auto_merge()    — composite scorer + threshold
- *                                                 band routing for a freshly-
- *                                                 created entity
+ *   - memory_db_entity_link_candidates()        — the entities a freshly-
+ *                                                 created one may be
+ *   - memory_db_entity_consider_nominated_merge() — link or propose one
+ *                                                 nominated pair
  *   - memory_db_entity_alias_link()             — soft-link write path
  *                                                 (canonical_id + audit row +
  *                                                 entity-cache invalidation)
@@ -66,7 +67,7 @@ extern "C" {
  *
  * AUTO/REVIEW thresholds are RUNTIME-CONFIGURABLE via dawn.toml's
  * [memory.entity_merge] section (`auto_threshold`, `review_threshold`).
- * Production routing in `memory_db_entity_consider_auto_merge` reads
+ * Production routing in `memory_db_entity_consider_nominated_merge` reads
  * `g_config.memory.entity_merge_*_threshold`, NOT these constants.
  *
  * MEMORY_ALIAS_AUTO_THRESHOLD below matches the runtime default in
@@ -145,7 +146,7 @@ typedef struct {
 } memory_alias_resolve_t;
 
 /* =============================================================================
- * Auto-merge gate outcome
+ * Link outcome (memory_db_entity_consider_nominated_merge)
  * ============================================================================= */
 #define MEMORY_ALIAS_OUTCOME_NO_CANDIDATES 0
 #define MEMORY_ALIAS_OUTCOME_REJECTED 1    /* composite < review threshold */
@@ -154,12 +155,11 @@ typedef struct {
 
 typedef struct {
    int outcome; /* MEMORY_ALIAS_OUTCOME_* */
-   /* Alias side of the resulting link.  Equals the entity_id passed to
-    * consider_auto_merge() in the common case; differs ONLY when the AUTO
-    * branch's longer-canonical preference fires and swaps direction (the
-    * inbound becomes canonical, the previous-winner becomes the alias).
-    * Caller can detect a swap by comparing this to the entity_id it passed
-    * in. */
+   /* Alias side of the resulting link.  Equals the source passed in the
+    * common case; differs ONLY when the longer-canonical preference fires
+    * and swaps direction (the inbound becomes canonical, the other the
+    * alias).  Caller can detect a swap by comparing this to the id it
+    * passed in. */
    int64_t source_entity_id;
    /* Canonical side of the resulting link, or 0 if no candidate.  Subject
     * to the same swap semantics as source_entity_id. */
@@ -268,42 +268,8 @@ int memory_db_entity_score_pair(int user_id,
                                 memory_alias_evidence_t *out_evidence);
 
 /**
- * @brief Run the auto-merge gate against an existing entity.
- *
- * Loads @p entity_id, runs the resolver cascade (excluding entity_id from
- * its own candidate pool), and routes by composite score against the
- * RUNTIME-CONFIGURABLE thresholds in `[memory.entity_merge]`:
- *   - composite ≥ `auto_threshold`   (default 0.90) → soft link via
- *                                                     memory_db_entity_alias_link()
- *   - composite ≥ `review_threshold` (default 0.50) → proposal row inserted
- *                                                     for operator approval via
- *                                                     the WebUI Suggested-
- *                                                     Merges panel
- *   - else                                         → no DB write
- *
- * Propose-all-in-band: when AUTO doesn't fire, EVERY candidate scoring
- * ≥ review_threshold gets its own proposal row (not just the winner) so
- * operators can triage the full set in the UI.
- *
- * Phase 1 invokes this from the explicit operator paths (link-user-self,
- * the manual merge tool action).  Phase 2 wires it into
- * `process_extraction_response` after fresh entity creation +
- * post-relations storage.
- *
- * @param user_id User ID (ownership is verified)
- * @param entity_id The freshly-created or operator-supplied candidate
- * @param out_eval Output: populated on SUCCESS regardless of outcome.
- *                 `target_entity_id` is the winning candidate; `proposal_id`
- *                 is the first inserted proposal when outcome=PROPOSED.
- * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND, or MEMORY_DB_FAILURE
- */
-int memory_db_entity_consider_auto_merge(int user_id,
-                                         int64_t entity_id,
-                                         memory_alias_evaluate_t *out_eval);
-
-/**
- * @brief Entities @p entity_id may be the same as: the extraction gate's
- *        cascade, with no write: the same canonical name, then candidates at
+ * @brief Entities @p entity_id may be the same as: the resolver's cascade,
+ *        with no write: the same canonical name, then candidates at
  *        or above `review_threshold` with no type or name veto, best first
  * @param out_ids   Caller array of @p max
  * @return MEMORY_DB_SUCCESS (none for an alias), MEMORY_DB_NOT_FOUND, MEMORY_DB_FAILURE
@@ -318,7 +284,7 @@ int memory_db_entity_link_candidates(int user_id,
  * @brief Decide one pair of entities someone nominated as the same (the
  *        consolidator's link)
  *
- * The extraction gate's ladder on this pair only: the same canonical name, or
+ * The ladder on this pair only: the same canonical name, or
  * a composite at or above `auto_threshold`, links them (the longer name stays
  * canonical); differing types or names refuse it; anything else is proposed
  * for the user.  @p propose_only (outside text nominated it) never links.

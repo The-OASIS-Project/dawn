@@ -14,7 +14,7 @@
 #   reextract  run DAWN's extraction on chosen stored conversations into a scratch
 #              database, so a prompt variant can be measured on the same input
 #              (--dump-candidates: also what extraction proposed, before storing;
-#              --consolidator prompt|agent, --samples 1|2: how each batch is stored;
+#              --samples 1|2: the consolidator's extraction samples per batch;
 #              --forgotten <file>: seed forgotten facts first; tokens per
 #              conversation by call kind go to reextract_<label>_usage.jsonl)
 #   candidates counts and conversation ids where memory may have gone wrong,
@@ -472,8 +472,6 @@ def main(argv=None):
     s.add_argument("--label", default="", help="output name (default: prompt hash, model, effort)")
     s.add_argument("--config", default="",
                    help="dawn.toml for the bench (default: the run dir's); a variant's settings")
-    s.add_argument("--consolidator", choices=["prompt", "agent"], default="",
-                   help="how the bench stores each batch (default: the config's)")
     s.add_argument("--samples", type=int, choices=[1, 2], default=0,
                    help="the consolidator's extraction samples per batch (default 1)")
     s.add_argument("--forgotten", default="",

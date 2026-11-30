@@ -147,8 +147,9 @@ void memory_alias_internal_score_pair_full(int user_id,
                                            memory_alias_evidence_t *out);
 
 /* =============================================================================
- * Cascade entry — used by writes (consider_auto_merge passes scored array
- * so it can propose every above-threshold candidate, not just the winner).
+ * Cascade entry — used by memory_db_entity_link_candidates (it passes the
+ * scored array so it can list every above-threshold candidate, not just the
+ * winner).
  *
  * The resolver entry points (memory_db_entity_resolve_alias and
  * memory_db_entity_resolve_alias_for_self) live in the cascade TU and
@@ -176,8 +177,8 @@ int memory_alias_internal_cascade(int user_id,
                                   int *out_scored_count);
 
 /* =============================================================================
- * Writes helper — used by cascade-cousin (consider_auto_merge) and
- * link-user-self orchestrator.
+ * Writes helper — used by the nominated merge and the link-user-self
+ * orchestrator.
  * ============================================================================= */
 
 /* Insert a memory_entity_merge_proposals row.  No entity-row mutation. */
@@ -190,7 +191,7 @@ int memory_alias_internal_insert_merge_proposal(int user_id,
 
 /* Whether linking @p inbound and @p winner_id should keep @p inbound's longer
  * name as the canonical (person, pet, place; the winner a leaf).  The
- * auto-merge gate's direction swap, shared with the nominated merge. */
+ * nominated merge's direction swap. */
 bool memory_alias_internal_should_swap(int user_id,
                                        const memory_entity_t *inbound,
                                        int64_t winner_id);

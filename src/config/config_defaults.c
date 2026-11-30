@@ -327,7 +327,6 @@ void config_set_defaults(dawn_config_t *config) {
    safe_strscpy(config->memory.extraction_model, "qwen2.5:7b");
    config->memory.extraction_timeout_ms = 120000; /* 2 minutes for fact extraction */
    safe_strscpy(config->memory.extraction_effort, "off");
-   safe_strscpy(config->memory.consolidator, "prompt");
    config->memory.pruning_enabled = true;
    config->memory.prune_superseded_days = 30; /* Delete old superseded facts after 30 days */
    config->memory.prune_stale_days = 180; /* Delete unused low-confidence facts after 6 months */
@@ -387,11 +386,10 @@ void config_set_defaults(dawn_config_t *config) {
     * intelligent clarifying questions.  See dawn_config.h
     * §search_score_floor. */
    config->memory.search_score_floor = 0.30f;
-   /* Paraphrase-dedup gate: 0.92 is conservative — calibrated for bge-small-
+   /* Paraphrase threshold: 0.92 is conservative — calibrated for bge-small-
     * en-v1.5-int8 to favor precision over recall (false merges cost more
     * than false misses).  Tune via benchmarks/bench_paraphrase_calibration.py
     * if the embedder is swapped. */
-   config->memory.paraphrase_dedup_enabled = true;
    config->memory.paraphrase_dedup_threshold = MEMORY_PARAPHRASE_DEDUP_DEFAULT;
 
    /* Note-extraction guard: keep filed reference text out of semantic facts. */
@@ -507,8 +505,8 @@ void config_set_defaults(dawn_config_t *config) {
    config->memory.recall.min_score = 0.25f;
    config->memory.recall.per_source_max = 16;
 
-   /* Phase 2 entity-merge auto-merge gate.  auto_threshold=0.90 stays
-    * conservative because auto-merges land with no human approval.
+   /* Entity merging: a pair the consolidator links at auto_threshold is
+    * linked with no human approval, so 0.90 stays conservative.
     * review_threshold=0.50 is permissive — proposals go through the
     * Suggested-Merges WebUI panel where the operator gates the actual
     * write.  Lower bound on legitimate matches: substring (+0.10) +

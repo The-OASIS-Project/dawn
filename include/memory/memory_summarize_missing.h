@@ -19,7 +19,7 @@
  * Summarize-missing backfill — operator-triggered worker that finds
  * conversations without a memory_summaries row and writes one using the
  * canonical extraction prompt.  Summary-only by design: facts, entities,
- * relations, preferences, and corrections from the LLM response are
+ * relations and preferences from the LLM response are
  * intentionally dropped.  Use `dawn-admin memory reextract` when you need
  * a full re-extraction.
  *

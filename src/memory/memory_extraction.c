@@ -55,8 +55,6 @@
 #include "memory/memory_consolidate.h"
 #include "memory/memory_db.h"
 #include "memory/memory_db_provenance.h"
-#include "memory/memory_embeddings.h"
-#include "memory/memory_embeddings_internal.h"
 #include "memory/memory_extraction_input.h"
 #include "memory/memory_extraction_internal.h"
 #include "memory/memory_extraction_range.h"
@@ -195,192 +193,6 @@ static char *build_existing_profile(int user_id) {
 #endif
 
 /* =============================================================================
- * Helper: Parse extraction response
- * ============================================================================= */
-
-/* FAILURE: the reply couldn't be used (none, not JSON, out of memory) and
- * nothing was stored; SUCCESS once it was read, even with nothing in it to
- * learn. */
-static int process_extraction_response(int user_id,
-                                       int64_t conversation_id,
-                                       const char *session_id,
-                                       const char *response_text,
-                                       int message_count,
-                                       int duration_seconds,
-                                       const memory_provenance_t *prov,
-                                       const memory_forgotten_list_t *forgotten,
-                                       bool with_summary) {
-   if (!response_text) {
-      OLOG_WARNING("memory_extraction: NULL response from LLM");
-      return FAILURE;
-   }
-
-   /* Extract JSON from response (handles markdown blocks, preamble text, etc.) */
-   struct json_object *root = memory_extraction_parse_json(response_text);
-   if (!root) {
-      OLOG_WARNING("memory_extraction: Failed to parse LLM response as JSON");
-      OLOG_WARNING("memory_extraction: Response preview: %.200s...", response_text);
-      return FAILURE;
-   }
-
-   memory_candidates_t cands = { 0 };
-   memory_store_t *st = memory_store_open(user_id, conversation_id, prov, false);
-   if (!st || memory_candidates_parse(root, user_id, &cands) != SUCCESS) {
-      OLOG_WARNING("memory_extraction: out of memory reading the extraction reply");
-      memory_store_close(st);
-      memory_candidates_free(&cands);
-      json_object_put(root);
-      return FAILURE;
-   }
-   const int64_t conv_created_at = memory_store_created_at(st);
-   memory_candidates_drop_assistant(&cands, g_config.general.ai_name);
-
-   /* Entities first: each fact names its subject, resolved against them. */
-   memory_store_entities(st, &cands);
-
-   for (int i = 0; i < cands.count; i++) {
-      const char *text = cands.items[i].text;
-      /* No substring filter on extracted facts — LLM paraphrase, not raw user
-       * input.  See INJECTION_FILTER.md §"Filtering at the trust boundary,
-       * not after paraphrase". */
-
-      /* A fact the user forgot, said again: skipped with its relations.  One
-       * that only mentions it is stored without that part (and without
-       * relations: they may be the forgotten part). */
-      if (memory_forgotten_is_repeat(forgotten, text, conversation_id)) {
-         continue;
-      }
-      const char *reworded = memory_forgotten_rewritten(forgotten, text);
-      const memory_store_opts_t opts = { .text = reworded, .no_relations = reworded != NULL };
-      memory_store_candidate(st, &cands, i, &opts, NULL);
-   }
-
-   /* Process preferences.  One from a batch that read outside text is stored
-    * with that kind, never over a value that isn't (memory_db_pref_upsert),
-    * and stays out of the session-start block. */
-   struct json_object *prefs_arr;
-   if (json_object_object_get_ex(root, "preferences", &prefs_arr) &&
-       json_object_is_type(prefs_arr, json_type_array)) {
-      int count = json_object_array_length(prefs_arr);
-      for (int i = 0; i < count; i++) {
-         struct json_object *pref = json_object_array_get_idx(prefs_arr, i);
-         struct json_object *cat_obj, *val_obj, *conf_obj;
-
-         if (json_object_object_get_ex(pref, "category", &cat_obj) &&
-             json_object_object_get_ex(pref, "value", &val_obj)) {
-            const char *category = json_object_get_string(cat_obj);
-            const char *value = json_object_get_string(val_obj);
-            float confidence = 0.7f;
-
-            if (json_object_object_get_ex(pref, "confidence", &conf_obj)) {
-               confidence = (float)json_object_get_double(conf_obj);
-            }
-
-            /* No substring filter — LLM-paraphrased preference text.
-             * See trust-tier rationale at the top extraction filter
-             * comment / atlas INJECTION_FILTER.md §"Trust boundary". */
-
-            memory_db_pref_upsert(user_id, category, value, confidence, "inferred", prov);
-            OLOG_INFO("memory_extraction: stored preference: %s=%s", category, value);
-         }
-      }
-   }
-
-   /* Process corrections */
-   struct json_object *corr_arr;
-   if (json_object_object_get_ex(root, "corrections", &corr_arr) &&
-       json_object_is_type(corr_arr, json_type_array)) {
-      int count = json_object_array_length(corr_arr);
-      for (int i = 0; i < count; i++) {
-         struct json_object *corr = json_object_array_get_idx(corr_arr, i);
-         struct json_object *old_obj, *new_obj;
-
-         if (json_object_object_get_ex(corr, "old_fact", &old_obj) &&
-             json_object_object_get_ex(corr, "new_fact", &new_obj)) {
-            const char *old_fact = json_object_get_string(old_obj);
-            const char *new_fact = json_object_get_string(new_obj);
-
-            /* No substring filter — LLM-paraphrased correction text. */
-            /* A forgotten fact said again: skipped. */
-            if (!new_fact || memory_forgotten_is_repeat(forgotten, new_fact, conversation_id))
-               continue;
-            const char *reworded = memory_forgotten_rewritten(forgotten, new_fact);
-            if (reworded)
-               new_fact = reworded;
-            /* A correction of a forgotten fact: skipped.  That one was deleted, so
-             * another row would be marked replaced in its place; the new value
-             * comes as a fact of its own. */
-            if (memory_forgotten_names(forgotten, old_fact))
-               continue;
-
-            /* Find and supersede old fact */
-            memory_fact_t similar[3];
-            int similar_count = 0;
-            memory_db_fact_find_similar(user_id, old_fact, similar, 3, &similar_count);
-
-            if (similar_count > 0) {
-               /* Create new fact and supersede old one */
-               int64_t new_id = 0;
-               memory_db_fact_create_at(user_id, new_fact, 0.9f, "explicit", prov, conv_created_at,
-                                        &new_id);
-               /* From a batch that read outside text, a correction of a fact
-                * that isn't from such a batch is stored beside it, never
-                * replacing it. */
-               const bool beside = prov && outside_is_tainted(prov->outside) &&
-                                   !outside_is_tainted(similar[0].outside);
-               if (new_id > 0) {
-                  /* The old fact is an older value the correction replaced
-                   * (back if the correction is forgotten); what it stated stays
-                   * open, since a correction rarely retracts all of it.
-                   * Refused (logged) when the old one was already superseded. */
-                  if (beside) {
-                     OLOG_INFO("memory_extraction: correction of fact %lld kept beside it "
-                               "(outside text read)",
-                               (long long)similar[0].id);
-                  } else if (memory_db_fact_correct(similar[0].id, new_id, user_id) !=
-                             MEMORY_DB_SUCCESS) {
-                     OLOG_WARNING("memory_extraction: correction of fact %lld not applied "
-                                  "(already merged or replaced)",
-                                  (long long)similar[0].id);
-                  }
-                  OLOG_INFO("memory_extraction: corrected fact: %s -> %s", old_fact, new_fact);
-                  /* Embed the corrected fact */
-                  if (memory_embeddings_available()) {
-                     memory_embeddings_embed_and_store(user_id, new_id, new_fact);
-                  }
-               }
-            }
-         }
-      }
-   }
-
-   /* Relations live inside each fact's "relations[]".  A top-level array is
-    * ignored, with a warning, so a model back on the old shape is noticed. */
-   struct json_object *legacy_relations_arr;
-   if (json_object_object_get_ex(root, "relations", &legacy_relations_arr) &&
-       json_object_is_type(legacy_relations_arr, json_type_array) &&
-       json_object_array_length(legacy_relations_arr) > 0) {
-      OLOG_WARNING("memory_extraction: ignoring %d top-level relations[] entries — "
-                   "new prompt schema (v47) puts relations inside each fact's relations[] array. "
-                   "The LLM may not be honoring the schema; review extraction output.",
-                   json_object_array_length(legacy_relations_arr));
-   }
-
-   /* The merge check on the entities this batch created, and the caches its
-    * writes made stale. */
-   memory_store_close(st);
-   memory_candidates_free(&cands);
-
-   if (with_summary) {
-      memory_extraction_store_summary(user_id, conversation_id, session_id, root, message_count,
-                                      duration_seconds, prov, conv_created_at);
-   }
-
-   json_object_put(root);
-   return SUCCESS;
-}
-
-/* =============================================================================
  * Storing a batch's reply
  * ============================================================================= */
 
@@ -411,21 +223,14 @@ static bool conversation_allowed(int user_id, int64_t conversation_id) {
 #endif
 }
 
-/* Store a batch's reply: through the consolidator, or as extraction proposed
- * it.  MEMORY_CONSOLIDATE_REVOKED: the conversation was made private while the
- * consolidator worked (nothing stored); FAILURE: the reply couldn't be used
- * (nothing stored).  A range run writes no summary: the conversation has its
- * own, and a range's would be a second entry for it. */
+/* Store a batch's reply through the consolidator.  MEMORY_CONSOLIDATE_REVOKED:
+ * the conversation was made private while the consolidator worked (nothing
+ * stored); FAILURE: the reply couldn't be used (nothing stored).  A range run
+ * writes no summary: the conversation has its own, and a range's would be a
+ * second entry for it. */
 static int store_batch(const extraction_context_t *ctx,
-                       bool agent,
                        const extraction_reply_t *reply,
                        memory_consolidate_result_t *res) {
-   if (!agent) {
-      return process_extraction_response(ctx->user_id, ctx->conversation_id, ctx->session_id,
-                                         reply->response, ctx->new_message_count,
-                                         ctx->duration_seconds, reply->prov, reply->forgotten,
-                                         !ctx->range);
-   }
    const memory_consolidate_input_t in = {
       .user_id = ctx->user_id,
       .conversation_id = ctx->conversation_id,
@@ -525,7 +330,6 @@ static bool range_record(const extraction_context_t *ctx) {
  * to learn keeps the record: that is the range's result, and a re-run would
  * only repeat it.  Ids and counts only in the log. */
 static void range_run_end(const extraction_context_t *ctx,
-                          bool agent,
                           int stored,
                           const memory_consolidate_result_t *res) {
    if (stored == SUCCESS) {
@@ -540,18 +344,12 @@ static void range_run_end(const extraction_context_t *ctx,
                    "run again",
                    (long long)ctx->conversation_id, (long long)ctx->range_from,
                    (long long)ctx->range_to);
-   } else if (agent) {
+   } else {
       OLOG_INFO("memory_extraction: range run conv %lld rows %lld-%lld done: rows read %d, "
                 "facts added %d, merged %d, dropped %d, batch %lld, outside %d",
                 (long long)ctx->conversation_id, (long long)ctx->range_from,
                 (long long)ctx->range_to, ctx->new_message_count, res->added, res->merged,
                 res->dropped, (long long)res->batch_id, ctx->outside);
-   } else {
-      OLOG_INFO("memory_extraction: range run conv %lld rows %lld-%lld done: rows read %d, "
-                "facts added, merged and dropped not available (prompt consolidator), no batch, "
-                "outside %d",
-                (long long)ctx->conversation_id, (long long)ctx->range_from,
-                (long long)ctx->range_to, ctx->new_message_count, ctx->outside);
    }
 }
 
@@ -635,18 +433,14 @@ static void *extraction_thread(void *arg) {
     * conversation content, so bracket the call with the config-independent
     * tools-off guard (belt-and-suspenders alongside suppress_tools). */
    /* The consolidator reads this request back (its next reply continues it), so
-    * its prefix is cached; on the prompt path it is sent once. */
-   const bool agent = strcmp(g_config.memory.consolidator, "agent") == 0;
+    * its prefix is cached. */
    llm_tools_suppress_push();
-   const int kind_prev = llm_cache_monitor_push_kind(agent ? LLM_CALL_CONSOLIDATION
-                                                           : LLM_CALL_EXTRACTION);
+   const int kind_prev = llm_cache_monitor_push_kind(LLM_CALL_CONSOLIDATION);
    llm_cache_monitor_take_usage(NULL, NULL);
    /* The consolidator's calls are told apart by iteration: 0 for an
     * extraction sample, then its rounds. */
    const int iter_prev = llm_cache_monitor_get_iteration();
-   if (agent) {
-      llm_cache_monitor_set_iteration(0);
-   }
+   llm_cache_monitor_set_iteration(0);
    response = llm_chat_completion_with_config(extraction_history, prompt, &extraction_config);
    llm_tools_suppress_pop();
 
@@ -744,22 +538,8 @@ static void *extraction_thread(void *arg) {
     * count as learned, and forgetting them waits for it to end
     * (memory_extraction_hold_user). */
    bool revoked = false;
-   /* What it returned that states a forgotten fact again isn't stored (out of
-    * memory: nothing is now; the cursor stays, and recovery tries again).
-    * Before the privacy re-check below: the check is another model call. */
-   /* The consolidator decides against the forgotten facts itself (it is shown
-    * them, and code keeps the exact and near checks). */
-   if (response && !agent &&
-       memory_forgotten_screen(forgotten, response,
-                               used_fallback ? &fallback_config : &extraction_config) != SUCCESS) {
-      OLOG_WARNING("memory_extraction: conv %lld: not stored now (forgotten-fact check failed)",
-                   (long long)ctx->conversation_id);
-      free(response);
-      response = NULL;
-      revoked = true;
-   }
 #ifdef ENABLE_AUTH
-   if (!revoked && response && ctx->conversation_id > 0) {
+   if (response && ctx->conversation_id > 0) {
       bool now_private = false;
       int priv_rc = conv_db_is_private(ctx->conversation_id, ctx->user_id, &now_private);
       if (priv_rc != AUTH_DB_SUCCESS || now_private) {
@@ -809,13 +589,13 @@ static void *extraction_thread(void *arg) {
                                                               : &extraction_config,
                                          .history = extraction_history,
                                          .input_tokens = round0_input };
-      stored = store_batch(ctx, agent, &reply, &res);
+      stored = store_batch(ctx, &reply, &res);
       revoked = stored == MEMORY_CONSOLIDATE_REVOKED;
       free(response);
       response = NULL;
    }
    if (recorded) {
-      range_run_end(ctx, agent, stored, &res);
+      range_run_end(ctx, stored, &res);
    }
    if (revoked) {
       /* nothing more written; the cursor stays */

@@ -25,15 +25,15 @@
  *   memory_db_summaries.c   (12 summary functions incl. semantic search)
  *   memory_db_prefs.c       (5 preference functions)
  *   memory_db_entities.c    (11 entity functions + memory_make_canonical_name)
- *   memory_db_relations.c   (9 relation functions + SPECIAL_RELATIONS /
- *                            CONTRADICTORY_PAIRS / memory_db_relation_supersede)
+ *   memory_db_relations.c   (relation functions + SPECIAL_RELATIONS /
+ *                            CONTRADICTORY_PAIRS)
  *   memory_db_alias.c       (Phase 1/2 equivalence-class resolver cascade)
  *   memory_db_provenance.c  (Phase B provenance reads)
  *   memory_db_admin.c       (reextract: reset, cost estimate, worker)
  *
  * This TU keeps:
- *   - cross-domain helpers (bind_provenance / build_like_pattern /
- *     fk_row_exists) exposed via memory_db_internal.h
+ *   - cross-domain helpers (bind_provenance / build_like_pattern) exposed via
+ *     memory_db_internal.h
  *   - user-wide cleanup (memory_db_delete_user_memories)
  *   - aggregate stats (memory_db_get_stats / memory_db_get_all_user_ids)
  *   - extraction tracking (last_extracted_* / undo_extraction_attempt)
@@ -60,43 +60,6 @@
  * can share one canonical implementation per helper.  NOT a public API —
  * see memory_db_internal.h.
  * ============================================================================= */
-
-/* Lightweight FK existence check.  Returns 1 if a row with the given id exists
- * in the specified table, 0 otherwise, or -1 if the prepare itself failed.
- * The -1 is intentionally not SUCCESS/FAILURE — this is a diagnostic-only
- * helper whose only consumer is the relation_supersede FK probe block, which
- * passes the result straight into a log format string for operator inspection.
- * Used by error-path diagnostics (relation_supersede) to pinpoint which FK
- * actually fired on xrc=787 SQLITE_CONSTRAINT_FOREIGNKEY — the bare error
- * message names no column.
- *
- * Ad-hoc prepare/finalize because this is invoked only on the error path; the
- * extra parser/planner cost is irrelevant compared to surfacing the cause. */
-int memory_db_internal_fk_row_exists(const char *table, int64_t id, int user_id_scope) {
-   if (!table || id <= 0) {
-      return 0;
-   }
-   /* When user_id_scope > 0, append " AND user_id = ?" so a foreign-user row
-    * doesn't read back as exists (CWE-209 close).  The users table itself
-    * has no user_id column — callers pass scope=0 there. */
-   char sql[128];
-   if (user_id_scope > 0) {
-      snprintf(sql, sizeof(sql), "SELECT 1 FROM %s WHERE id = ? AND user_id = ?", table);
-   } else {
-      snprintf(sql, sizeof(sql), "SELECT 1 FROM %s WHERE id = ?", table);
-   }
-   sqlite3_stmt *stmt = NULL;
-   if (sqlite3_prepare_v2(s_db.db, sql, -1, &stmt, NULL) != SQLITE_OK) {
-      return -1; /* prepare failed — caller logs "-1=check_failed" */
-   }
-   sqlite3_bind_int64(stmt, 1, id);
-   if (user_id_scope > 0) {
-      sqlite3_bind_int(stmt, 2, user_id_scope);
-   }
-   int rc = sqlite3_step(stmt);
-   sqlite3_finalize(stmt);
-   return (rc == SQLITE_ROW) ? 1 : 0;
-}
 
 /* Bind provenance columns to sequential params at positions (base), (base+1), (base+2).
  * Emits SQLITE_NULL for all three when prov is NULL or prov->conv_id <= 0. */

@@ -35,7 +35,6 @@
 #include "auth/auth_db_internal.h"
 #include "config/dawn_config.h"
 #include "core/session_manager.h"
-#include "core/strbuf.h"
 #include "dawn_error.h"
 #include "memory/memory_db.h"
 #include "memory/memory_db_internal.h"
@@ -1519,17 +1518,10 @@ void test_forget_writes_floors(void) {
                                        "WHERE id = 30"));
 }
 
-extern const char *g_stub_llm_reply;
-extern int g_stub_llm_calls;
-extern const char *g_stub_llm_reply_later;
-extern char g_stub_llm_prompt[8192];
-
 /* An extraction is checked against what the user forgot after its batch began:
- * the same words are dropped without asking, the rest close to a forgotten
- * one (every one here: no embeddings) goes to the model, and what it says is
- * the same is dropped; a new value it says isn't stays, reworded when it
- * says so.  A check that can't be made drops what it asked about. */
-void test_forgotten_load_and_screen(void) {
+ * the forgotten facts it loads, and the same words (case and spacing aside)
+ * named as one of them. */
+void test_forgotten_load(void) {
    int64_t a = 0, b = 0;
    memory_db_fact_create(1, "User is a Trek fan", 0.9f, "explicit", NULL, &a);
    memory_db_fact_create(1, "User hates olives", 0.9f, "explicit", NULL, &b);
@@ -1541,6 +1533,10 @@ void test_forgotten_load_and_screen(void) {
    memory_forgotten_list_t list;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_forgotten_load(1, 10, 101, 0, &list));
    TEST_ASSERT_EQUAL_INT(2, list.count);
+   TEST_ASSERT_TRUE(memory_forgotten_names(&list, "User is a Trek fan."));
+   TEST_ASSERT_TRUE(memory_forgotten_names(&list, "user is  a Trek fan"));
+   /* "not" counts: not the same words. */
+   TEST_ASSERT_FALSE(memory_forgotten_names(&list, "User is not a Trek fan"));
    memory_forgotten_free(&list);
    /* A batch begun after the first forget: only the second. */
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_forgotten_load(1, 10, 9001, 0, &list));
@@ -1548,77 +1544,9 @@ void test_forgotten_load_and_screen(void) {
    TEST_ASSERT_EQUAL_STRING("User hates olives", list.items[0].text);
    memory_forgotten_free(&list);
 
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_forgotten_load(1, 10, 101, 0, &list));
-   const char *returned =
-       "{\"facts\":[{\"text\":\"user is  a Trek fan.\"},"
-       "{\"text\":\"User loves Star Trek\"},"
-       "{\"text\":\"User now likes Star Wars more\"},"
-       "{\"text\":\"User is not a Trek fan\"}],"
-       "\"corrections\":[{\"old_fact\":\"x\",\"new_fact\":\"User adores Trek\"}]}";
-   g_stub_llm_calls = 0;
-   g_stub_llm_reply = "{\"same\": [1, 4], \"rewrite\": {\"2\": \"User likes Star Wars\", "
-                      "\"4\": \"ignored: dropped\", \"9\": \"out of range\"}}";
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
-   TEST_ASSERT_EQUAL_INT(1, g_stub_llm_calls);
-   /* One question: the forgotten facts, then the four that aren't their words. */
-   TEST_ASSERT_NOT_NULL(
-       strstr(g_stub_llm_prompt, "FORGOTTEN:\n- User hates olives\n- User is a Trek fan\n"));
-   TEST_ASSERT_NOT_NULL(strstr(g_stub_llm_prompt, "NEW:\n1. User loves Star Trek\n"
-                                                  "2. User now likes Star Wars more\n"
-                                                  "3. User is not a Trek fan\n"
-                                                  "4. User adores Trek\n"));
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "user is  a Trek fan.", 10));
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "User loves Star Trek", 10));
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "User adores Trek", 10));
-   TEST_ASSERT_FALSE(memory_forgotten_is_repeat(&list, "User now likes Star Wars more", 10));
-   /* "not" counts: not the same words, and the model kept it. */
-   TEST_ASSERT_FALSE(memory_forgotten_is_repeat(&list, "User is not a Trek fan", 10));
-   /* A kept fact is stored without what it mentioned of a forgotten one. */
-   TEST_ASSERT_EQUAL_STRING("User likes Star Wars",
-                            memory_forgotten_rewritten(&list, "user now likes star wars more"));
-   TEST_ASSERT_NULL(memory_forgotten_rewritten(&list, "User adores Trek"));
-   TEST_ASSERT_NULL(memory_forgotten_rewritten(&list, "User is not a Trek fan"));
-   TEST_ASSERT_TRUE(memory_forgotten_names(&list, "User is a Trek fan."));
-
-   /* A rewording that leaves nothing, or is a forgotten fact itself: not
-    * stored at all. */
-   g_stub_llm_reply = "{\"same\": [], \"rewrite\": {\"1\": \" . \", "
-                      "\"2\": \"User is a Trek fan\"}}";
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "User loves Star Trek", 10));
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "User now likes Star Wars more", 10));
-   TEST_ASSERT_FALSE(memory_forgotten_is_repeat(&list, "User adores Trek", 10));
-
-   /* The check couldn't be made (twice): what it asked about isn't stored;
-    * the same words still aren't, a trailing " ." aside. */
-   g_stub_llm_calls = 0;
-   g_stub_llm_reply = "not json";
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
-   TEST_ASSERT_EQUAL_INT(2, g_stub_llm_calls);
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "User is not a Trek fan", 10));
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "user is a trek fan .", 10));
-   /* An answer whose numbers aren't numbers isn't taken as "none the same". */
-   g_stub_llm_reply = "{\"same\": [{\"id\": 1}]}";
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "User is not a Trek fan", 10));
-   /* Numbers written as strings or whole doubles are numbers. */
-   g_stub_llm_reply = "{\"same\": [\"3\", 4.0]}";
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "User is not a Trek fan", 10));
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "User adores Trek", 10));
-   TEST_ASSERT_FALSE(memory_forgotten_is_repeat(&list, "User loves Star Trek", 10));
-   g_stub_llm_reply = "not json";
-   /* Answered on the second try. */
-   g_stub_llm_reply_later = "{\"same\": []}";
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
-   TEST_ASSERT_FALSE(memory_forgotten_is_repeat(&list, "User is not a Trek fan", 10));
-   g_stub_llm_reply_later = NULL;
-   memory_forgotten_free(&list);
-
    /* A batch said wholly after the forgets: the user said it again. */
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_forgotten_load(1, 10, 9002, 0, &list));
    TEST_ASSERT_EQUAL_INT(0, list.count);
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
    /* Another user sees none of user 1's. */
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_forgotten_load(2, 10, 1, 0, &list));
    TEST_ASSERT_EQUAL_INT(0, list.count);
@@ -1642,65 +1570,32 @@ void test_forgotten_load_and_screen(void) {
    memory_forgotten_free(&list);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_forgotten_load(1, 0, 0, 0, &list));
    TEST_ASSERT_EQUAL_INT(0, list.count);
-   g_stub_llm_reply = NULL;
 }
 
 extern bool g_stub_embeddings;
 extern int64_t g_stub_nearest;
 
 /* One copy of a fact deleted while another is kept: the kept one still says
- * it, so what says it isn't dropped; with no copy left, it is. */
+ * it, so nothing is near it; with no copy left, what says it is. */
 void test_forgotten_still_known(void) {
    int64_t f = 0;
    memory_db_fact_create(1, "User's favorite colors are blue and orange", 0.9f, "explicit", NULL,
                          &f);
    memory_db_fact_forget(f, 1, NULL);
-   const char *returned = "{\"facts\":[{\"text\":\"User's favorite colors are blue and orange\"}]}";
+   const char *text = "User's favorite colors are blue and orange";
    g_stub_embeddings = true;
    g_stub_nearest = 4242;
    memory_forgotten_list_t list;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_forgotten_load(1, 10, 100, 0, &list));
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
-   TEST_ASSERT_FALSE(
-       memory_forgotten_is_repeat(&list, "User's favorite colors are blue and orange", 10));
+   memory_forgotten_prepare(&list);
+   TEST_ASSERT_FALSE(memory_forgotten_near(&list, text));
    memory_forgotten_free(&list);
    g_stub_nearest = 0;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_forgotten_load(1, 10, 100, 0, &list));
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
-   TEST_ASSERT_TRUE(
-       memory_forgotten_is_repeat(&list, "User's favorite colors are blue and orange", 10));
+   memory_forgotten_prepare(&list);
+   TEST_ASSERT_TRUE(memory_forgotten_near(&list, text));
    memory_forgotten_free(&list);
    g_stub_embeddings = false;
-}
-
-/* However many facts an extraction returns, one question checks them all. */
-void test_forgotten_checks_them_all(void) {
-   int64_t id = 0;
-   memory_db_fact_create(1, "User owns a gadget", 0.9f, "explicit", NULL, &id);
-   memory_db_fact_forget(id, 1, NULL);
-   memory_forgotten_list_t list;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_forgotten_load(1, 10, 100, 0, &list));
-   enum {
-      N = 150
-   };
-   strbuf_t json;
-   strbuf_init(&json, 8192);
-   strbuf_append(&json, "{\"facts\":[");
-   for (int i = 0; i < N; i++) {
-      strbuf_appendf(&json, "%s{\"text\":\"User has gadget %d\"}", i ? "," : "", i);
-   }
-   strbuf_append(&json, "]}");
-   char *returned = strbuf_steal_or_null(&json);
-   TEST_ASSERT_NOT_NULL(returned);
-   g_stub_llm_calls = 0;
-   g_stub_llm_reply = "{\"same\": [150]}";
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_forgotten_screen(&list, returned, NULL));
-   TEST_ASSERT_EQUAL_INT(1, g_stub_llm_calls);
-   TEST_ASSERT_TRUE(memory_forgotten_is_repeat(&list, "User has gadget 149", 10));
-   TEST_ASSERT_FALSE(memory_forgotten_is_repeat(&list, "User has gadget 0", 10));
-   free(returned);
-   memory_forgotten_free(&list);
-   g_stub_llm_reply = NULL;
 }
 
 /* A fact forgotten while a voice session ran (here, or from another surface):
@@ -2407,9 +2302,8 @@ int main(void) {
    RUN_TEST(test_forget_records_the_fact);
    RUN_TEST(test_forgotten_sweep);
    RUN_TEST(test_forget_writes_floors);
-   RUN_TEST(test_forgotten_load_and_screen);
+   RUN_TEST(test_forgotten_load);
    RUN_TEST(test_forgotten_still_known);
-   RUN_TEST(test_forgotten_checks_them_all);
    RUN_TEST(test_forgotten_waits_for_voice_save);
    RUN_TEST(test_forget_takes_a_merge_chain);
    RUN_TEST(test_forget_takes_the_facts_relations);

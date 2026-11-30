@@ -12,6 +12,24 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-11-30 — Memory is always stored by the consolidator
+
+**What changed.** After a conversation ends, what DAWN extracted from it is now always stored
+by the consolidator: the extraction model, in a follow-on reply, looks at what memory already
+holds near each new fact and decides to add, merge, replace, close a relation or set it aside,
+and each batch is recorded with what it changed. The older fixed rules (paraphrase merge,
+automatic replace of one-at-a-time relations, corrections) are gone, and with them two settings:
+`[memory] consolidator` and `[memory] paraphrase_dedup_enabled`. If you were on the default
+(`"prompt"`), each conversation's extraction now costs one more model reply, about twice the
+extraction tokens. `paraphrase_dedup_threshold` stays (the `remember` tool uses it).
+
+**What you need to do.** Delete the two lines from `dawn.toml` if it sets them (the next WebUI
+settings save drops them too); until then DAWN starts as usual and logs once that they are
+retired and ignored. If memory extraction runs on a paid model, expect its cost per conversation
+to about double.
+
+---
+
 ## 2026-11-29 — `[home_assistant] realtime` is gone: live updates are always on
 
 **What changed.** The `realtime` setting in `[home_assistant]` has been removed. DAWN now always

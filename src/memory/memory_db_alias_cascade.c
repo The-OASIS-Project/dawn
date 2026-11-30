@@ -57,8 +57,9 @@ _Static_assert(MEMORY_ALIAS_STAGE5_MAX_CANDIDATES <= 16,
  *                            5 contributes 0 (nothing to compare on the
  *                            inbound side).  Returns the canonical the surface
  *                            form should bind to (or 0 = no resolution).
- *   - consider_auto_merge() : a freshly-created entity is the inbound; full
- *                             cascade including Stage 5 against existing rows.
+ *   - memory_db_entity_link_candidates() : a freshly-created entity is the
+ *                             inbound; full cascade including Stage 5
+ *                             against existing rows.
  * ============================================================================= */
 
 /* Stage 1: exact canonical_name match.  Returns the resolved canonical id
@@ -431,7 +432,7 @@ static void rank_and_truncate(alias_candidate_t *cands, int *count, int top_n) {
 
 /* Internal cascade.
  * @p inbound_id: 0 if the inbound has no row yet (resolver pre-upsert),
- *                else the id of the inbound entity (consider_auto_merge).
+ *                else the id of the inbound entity (link candidates).
  *                When non-zero, Stage 5 fires (full overlap signals).
  * @p inbound_is_user_self: only relevant when inbound_id != 0; ignored otherwise.
  *
@@ -734,7 +735,7 @@ int memory_db_entity_resolve_alias(int user_id,
    /* Stage 6: only commit to a resolution when the composite cleared the
     * auto-merge threshold.  Mid-confidence (review band) and below are
     * "no resolution" from the resolver's perspective — the caller should
-    * still fall through to upsert; consider_auto_merge() handles the
+    * still fall through to upsert; the consolidator's link handles the
     * proposal-queue case.  Runtime config overrides the compile-time
     * fallback default. */
    if (matched_stage == 6 &&
@@ -777,8 +778,7 @@ int memory_db_entity_resolve_alias_for_self(int user_id,
     * resolution at the auto-merge threshold), the synthetic-self resolver
     * surfaces the cascade's best Stage 6 candidate at any composite band
     * — Phase 2 callers need to see review-band and below-threshold hits
-    * to make their own band-routing decisions (similar to
-    * consider_auto_merge's evaluate_t shape). */
+    * to make their own band-routing decisions. */
    if (matched_stage == 1) {
       out_resolution->resolved_id = winner_id;
       out_resolution->matched_stage = 1;

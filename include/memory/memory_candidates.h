@@ -18,8 +18,7 @@
  *
  * What an extraction reply proposes (its facts, their relations, its entities),
  * read once from the reply's JSON, and the one way a proposed fact is stored:
- * both the prompt path (process_extraction_response) and the consolidator
- * store through memory_store_candidate.
+ * the consolidator stores through memory_store_candidate.
  */
 
 #ifndef MEMORY_CANDIDATES_H
@@ -56,10 +55,7 @@ typedef struct {
    const char *object;
    int64_t valid_from; /* 0: open */
    int64_t valid_to;   /* 0: open; an inverted range is read as open on both ends */
-   /* "replaces": the old value the user said this replaced, MEMORY_RELATION_REPLACES_UNKNOWN
-    * when they couldn't say which, or NULL */
-   const char *replaces;
-   bool dropped; /* not stored (its subject is the assistant) */
+   bool dropped;       /* not stored (its subject is the assistant) */
 } memory_candidate_rel_t;
 
 /** One proposed fact.  Strings are borrowed from the reply. */
@@ -127,15 +123,14 @@ typedef struct memory_store memory_store_t;
 /**
  * @brief Begin storing a batch
  *
+ * Nothing is merged or closed on its own: the consolidator decides both.
+ *
  * @param prov  The batch's provenance (kept: must outlive the store)
- * @param agent The consolidator's store: no paraphrase merge and no relation
- *              closed automatically (the consolidator decides both)
  * @return The store, or NULL when out of memory
  */
 memory_store_t *memory_store_open(int user_id,
                                   int64_t conversation_id,
-                                  const memory_provenance_t *prov,
-                                  bool agent);
+                                  const memory_provenance_t *prov);
 
 /** Upsert @p c's proposed entities (each new one embedded), as the batch's own. */
 void memory_store_entities(memory_store_t *st, const memory_candidates_t *c);
@@ -165,8 +160,8 @@ typedef struct {
     * its subject, expiry or relations (what an undo puts back). */
    bool has_prior;
    memory_consolidation_fact_state_t prior;
-   /* The relations the agent's store created for it (not an open one said
-    * again); more than the array holds sets relations_overflow. */
+   /* The relations the store created for it (not an open one said again);
+    * more than the array holds sets relations_overflow. */
    int64_t new_relation_ids[MEMORY_STORE_NEW_RELATIONS_MAX];
    int64_t new_relation_valid_to[MEMORY_STORE_NEW_RELATIONS_MAX]; /* each as created (0: open) */
    int n_new_relations;
@@ -206,8 +201,8 @@ int memory_store_fresh_entities(const memory_store_t *st, const int64_t **ids);
 int64_t memory_store_created_at(const memory_store_t *st);
 
 /**
- * @brief Finish the batch's store: the prompt path's merge check on the
- *        entities it created, the caches its writes made stale, then free @p st
+ * @brief Finish the batch's store: the entities it created that nothing names
+ *        removed, the caches its writes made stale, then free @p st
  */
 void memory_store_close(memory_store_t *st);
 

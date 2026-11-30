@@ -18,7 +18,7 @@
  *
  * What an extraction reply proposes, read once (memory_candidates_parse), and
  * storing a proposed fact with its subject and relations
- * (memory_store_candidate), for both ways a batch is stored.
+ * (memory_store_candidate), as the consolidator decides.
  */
 
 #include "memory/memory_candidates.h"
@@ -26,7 +26,6 @@
 #include <json-c/json.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "auth/auth_db.h"
 #include "config/dawn_config.h"
@@ -148,27 +147,6 @@ static int grow(void **arr, int *cap, int n, int more, size_t size) {
    return SUCCESS;
 }
 
-/* "replaces": the old value the user said a new one replaced, or that it
- * replaced one without saying which. */
-static const char *read_replaces(struct json_object *rel) {
-   struct json_object *repl_obj = NULL;
-   if (!json_object_object_get_ex(rel, "replaces", &repl_obj)) {
-      return NULL;
-   }
-   const char *v = json_object_is_type(repl_obj, json_type_string)
-                       ? json_object_get_string(repl_obj)
-                       : NULL;
-   /* "unknown" too: a model may spell "can't say which" that way. */
-   const bool unsure = v && (strcasecmp(v, "true") == 0 || strcasecmp(v, "unknown") == 0);
-   if (v && !unsure && strcasecmp(v, "false") != 0) {
-      return v[0] ? v : NULL;
-   }
-   if (v ? unsure : json_object_get_boolean(repl_obj)) {
-      return MEMORY_RELATION_REPLACES_UNKNOWN;
-   }
-   return NULL;
-}
-
 static int parse_relations(struct json_object *fact, int user_id, memory_candidates_t *out) {
    struct json_object *rels_arr = NULL;
    if (!json_object_object_get_ex(fact, "relations", &rels_arr) ||
@@ -211,7 +189,6 @@ static int parse_relations(struct json_object *fact, int user_id, memory_candida
          cr->valid_from = 0;
          cr->valid_to = 0;
       }
-      cr->replaces = read_replaces(rel);
       out->n_rels++;
    }
    return SUCCESS;
@@ -372,7 +349,6 @@ struct memory_store {
    int user_id;
    int64_t conversation_id;
    const memory_provenance_t *prov;
-   bool agent;
    int64_t created_at; /* the conversation's creation: what every row is stored with */
    /* Once a user-self entity exists, a new "user" entity is aliased to it
     * rather than promoted (see memory_store_entities). */
@@ -382,7 +358,7 @@ struct memory_store {
       int64_t id;
    } entity_map[STORE_ENTITY_MAX];
    int entity_count;
-   int64_t fresh[STORE_ENTITY_MAX]; /* entities the batch created: the merge check's */
+   int64_t fresh[STORE_ENTITY_MAX]; /* entities the batch created (link candidates, orphans) */
    int fresh_count;
    int facts_total;
    int facts_null_subject;
@@ -390,8 +366,7 @@ struct memory_store {
 
 memory_store_t *memory_store_open(int user_id,
                                   int64_t conversation_id,
-                                  const memory_provenance_t *prov,
-                                  bool agent) {
+                                  const memory_provenance_t *prov) {
    memory_store_t *st = calloc(1, sizeof(*st));
    if (!st) {
       return NULL;
@@ -399,13 +374,6 @@ memory_store_t *memory_store_open(int user_id,
    st->user_id = user_id;
    st->conversation_id = conversation_id;
    st->prov = prov;
-   st->agent = agent;
-
-   /* The paraphrase check's first call hits a warm cache: the cold load is
-    * paid here, on the extraction thread, not mid-loop. */
-   if (!agent && g_config.memory.paraphrase_dedup_enabled && memory_embeddings_available()) {
-      memory_embeddings_warm_cache(user_id);
-   }
 
    /* Rows take the conversation's creation time, so a reextract keeps the
     * natural spread recency ranking relies on.  0 (no conversation, or none
@@ -456,8 +424,7 @@ static void fresh_add(memory_store_t *st, int64_t id, const char *name) {
    if (st->fresh_count < STORE_ENTITY_MAX) {
       st->fresh[st->fresh_count++] = id;
    } else {
-      OLOG_WARNING("memory_extraction: fresh-entity gate array full (max %d), merge check "
-                   "skipped for '%s'",
+      OLOG_WARNING("memory_extraction: fresh-entity array full (max %d), '%s' not tracked",
                    STORE_ENTITY_MAX, name);
    }
 }
@@ -603,39 +570,24 @@ static void store_relation(memory_store_t *st,
    memory_fact_t fact_check;
    if (memory_db_fact_get(fact_id, st->user_id, &fact_check) != MEMORY_DB_SUCCESS) {
       OLOG_WARNING("memory_extraction: fact_id=%lld vanished before relation "
-                   "supersede (subj=%s pred=%s obj=%s) — relation not stored "
+                   "store (subj=%s pred=%s obj=%s) — relation not stored "
                    "[diag origin=%s conv=%lld fact_text='%.80s']",
                    (long long)fact_id, r->subject, canon_pred, r->object, fact_id_origin,
                    prov ? (long long)prov->conv_id : -1L, text);
       return;
    }
 
-   if (st->agent) {
-      /* The consolidator closes what a new value ends (close_relation). */
-      int64_t rel_id = 0;
-      bool created = false;
-      memory_db_relation_create_ex(st->user_id, r_subj_id, canon_pred, r_obj_id,
-                                   (r_obj_id == 0) ? r->object : NULL, fact_id, 0.8f, r->valid_from,
-                                   r->valid_to, prov, &rel_id, &created);
-      if (created && out->n_new_relations < MEMORY_STORE_NEW_RELATIONS_MAX) {
-         out->new_relation_valid_to[out->n_new_relations] = r->valid_to > 0 ? r->valid_to : 0;
-         out->new_relation_ids[out->n_new_relations++] = rel_id;
-      } else if (created) {
-         out->relations_overflow = true;
-      }
-   } else {
-      int64_t old_fact_id = 0;
-      int rel_rc = memory_db_relation_supersede_ex(st->user_id, r_subj_id, canon_pred, r_obj_id,
-                                                   (r_obj_id == 0) ? r->object : NULL, fact_id,
-                                                   0.8f, r->valid_from, r->valid_to, r->replaces,
-                                                   prov, &old_fact_id);
-      if (rel_rc == MEMORY_DB_SUCCESS && old_fact_id > 0) {
-         /* Superseded in the same transaction; the cache keeps current facts. */
-         memory_embeddings_invalidate_cache_for_user(st->user_id);
-         OLOG_INFO("memory_extraction: contradiction — fact %ld superseded by %ld "
-                   "(relation: %s)",
-                   (long)old_fact_id, (long)fact_id, canon_pred);
-      }
+   /* The consolidator closes what a new value ends (close_relation). */
+   int64_t rel_id = 0;
+   bool created = false;
+   memory_db_relation_create_ex(st->user_id, r_subj_id, canon_pred, r_obj_id,
+                                (r_obj_id == 0) ? r->object : NULL, fact_id, 0.8f, r->valid_from,
+                                r->valid_to, prov, &rel_id, &created);
+   if (created && out->n_new_relations < MEMORY_STORE_NEW_RELATIONS_MAX) {
+      out->new_relation_valid_to[out->n_new_relations] = r->valid_to > 0 ? r->valid_to : 0;
+      out->new_relation_ids[out->n_new_relations++] = rel_id;
+   } else if (created) {
+      out->relations_overflow = true;
    }
    if (r->valid_from || r->valid_to) {
       OLOG_INFO("memory_extraction: relation: (%s, %s, %s) valid [%ld..%ld]", r->subject,
@@ -646,8 +598,8 @@ static void store_relation(memory_store_t *st,
 }
 
 /* Store @p text as a new fact, or find the stored fact it says again (exact
- * text, or with the prompt path's paraphrase check), into @p out; the origin
- * tag is for the vanished-fact diagnostic. */
+ * text, or with opts->paraphrase a paraphrase), into @p out; the origin tag is
+ * for the vanished-fact diagnostic. */
 static const char *store_fact_row(memory_store_t *st,
                                   const char *text,
                                   const memory_candidate_t *c,
@@ -675,8 +627,7 @@ static const char *store_fact_row(memory_store_t *st,
    float own[MAX_EMBEDDING_DIMS];
    const float *vec = opts && opts->vec && opts->dims > 0 && !opts->text ? opts->vec : NULL;
    int dims = vec ? opts->dims : 0;
-   const bool check = (!st->agent && g_config.memory.paraphrase_dedup_enabled) ||
-                      (opts && opts->paraphrase);
+   const bool check = opts && opts->paraphrase;
    if (!vec && check && memory_embeddings_available() &&
        memory_embeddings_embed(text, own, &dims) == SUCCESS && dims > 0) {
       vec = own;
@@ -802,48 +753,6 @@ int memory_store_candidate(memory_store_t *st,
    return SUCCESS;
 }
 
-/* The merge check on each entity the batch created, after its relations are
- * stored (so shared one-at-a-time values count): auto-merged, proposed for the
- * panel, or left alone; one notice for all proposals. */
-static void merge_gate(int user_id, const int64_t *fresh_ids, int fresh_count) {
-   if (!g_config.memory.entity_merge_enabled || fresh_count <= 0) {
-      return;
-   }
-   bool any_proposed = false;
-   for (int i = 0; i < fresh_count; i++) {
-      const int64_t fid = fresh_ids[i];
-      memory_alias_evaluate_t eval = { 0 };
-      const int merge_rc = memory_db_entity_consider_auto_merge(user_id, fid, &eval);
-      if (merge_rc == MEMORY_DB_SUCCESS) {
-         /* source → target as linked or proposed (a longer name may have
-          * swapped the direction). */
-         if (eval.outcome == MEMORY_ALIAS_OUTCOME_AUTO_MERGED) {
-            OLOG_INFO("memory_extraction: alias auto-merged %ld → %ld (composite=%.2f)",
-                      (long)eval.source_entity_id, (long)eval.target_entity_id,
-                      (double)eval.evidence.composite_score);
-         } else if (eval.outcome == MEMORY_ALIAS_OUTCOME_PROPOSED) {
-            OLOG_INFO("memory_extraction: alias proposed %ld → %ld (composite=%.2f)",
-                      (long)eval.source_entity_id, (long)eval.target_entity_id,
-                      (double)eval.evidence.composite_score);
-            any_proposed = true;
-         } else if (eval.outcome == MEMORY_ALIAS_OUTCOME_REJECTED && eval.target_entity_id > 0) {
-            OLOG_INFO("memory_extraction: alias considered %ld → %ld but below "
-                      "threshold (composite=%.2f)",
-                      (long)fid, (long)eval.target_entity_id,
-                      (double)eval.evidence.composite_score);
-         }
-      } else if (merge_rc != MEMORY_DB_NOT_FOUND) {
-         /* NOT_FOUND: deleted since; anything else is a resolver problem. */
-         OLOG_WARNING("memory_extraction: consider_auto_merge failed for entity %ld", (long)fid);
-      }
-   }
-   if (any_proposed) {
-#ifdef ENABLE_WEBUI
-      webui_broadcast_memory_proposals_changed(user_id);
-#endif
-   }
-}
-
 void memory_store_close(memory_store_t *st) {
    if (!st) {
       return;
@@ -853,9 +762,6 @@ void memory_store_close(memory_store_t *st) {
                 "subject_entity_id (%.1f%%)",
                 st->facts_total, st->facts_null_subject,
                 100.0 * (double)st->facts_null_subject / (double)st->facts_total);
-   }
-   if (!st->agent) {
-      merge_gate(st->user_id, st->fresh, st->fresh_count);
    }
    /* The entities the batch created that none of its facts, relations or
     * links ended up naming: noise nothing would ever remove. */

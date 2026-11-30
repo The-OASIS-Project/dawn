@@ -610,15 +610,6 @@
                                   # 2.4x the output tokens; extraction runs in the background.
                                   # Reasoning tokens count against [llm] max_tokens: keep it at
                                   # the default (16384) or higher when this is on.
-# consolidator = "prompt"         # How a conversation's extracted facts are stored: "prompt"
-                                  # (fixed rules: paraphrase merge at paraphrase_dedup_threshold,
-                                  # automatic replace of one-at-a-time relations) or "agent" (the
-                                  # extraction model, continued in the same request history, sees
-                                  # the stored facts near each one and decides: add, merge,
-                                  # replace, close a relation, defer or drop; code checks every
-                                  # decision and records each batch).  "agent" adds one reply
-                                  # to each conversation's extraction: two model calls, about
-                                  # 2x the extraction tokens.
 # note_extraction_guard = true    # Keep reference text filed via the document_manage
                                   # save_note/save_text tool out of semantic memory
                                   # facts. At extraction time the filed bodies (and
@@ -868,30 +859,27 @@ citation_reinforcement_boost = 0.05
 #                                     # candidate.  Range: 0.0 - 1.0.
 
 # =============================================================================
-# Entity-merge auto-merge gate (Phase 2)
+# Entity merging (the consolidator's link)
 # =============================================================================
-# After each extraction, freshly-created entities are scored against existing
-# canonicals via the resolver cascade (name jaccard + embedding cosine +
+# A batch's new entities are shown to the consolidator with the existing ones
+# that may be the same (resolver cascade: name jaccard + embedding cosine +
 # exclusive relation overlap + contact overlap + type match + substring
-# bonus + user-self bonus).  Outcome routing:
+# bonus + user-self bonus), those scoring at least review_threshold.  A pair
+# it links is checked again in code:
 #
 #   composite >= auto_threshold    → soft-link written silently (no
 #                                    operator approval, so keep this high)
-#   composite >= review_threshold  → proposal queued for operator approval
+#   below it, or from outside text → proposal queued for operator approval
 #                                    via the WebUI Memory → Graph tab's
 #                                    "Suggested merges" panel
-#   else                           → entity stays as its own canonical
 #
-# Lower review_threshold = catches more duplicates but more clicks to
-# triage.  Operator approval is the gate, so false positives are cheap.
-# Calibrate against your corpus by watching the WebUI proposal queue's
-# precision (approve rate).
+# Lower review_threshold = more pairs shown, so more proposals to triage.
 #
-# `enabled` is a kill-switch for the auto-fire-on-extraction path only.
-# Operator-driven merges (link-user-self, WebUI merge button) work
-# regardless.
+# `enabled = false` turns it off (nothing linked or proposed after a
+# conversation).  Operator-driven merges (link-user-self, WebUI merge button)
+# work regardless.
 [memory.entity_merge]
-# enabled = true                      # Auto-evaluate freshly-extracted entities
+# enabled = true                      # The consolidator may link entities
 # auto_threshold = 0.90               # Range: 0.30 - 1.00 (keep conservative)
 # review_threshold = 0.50             # Range: 0.10 - 1.00 (lower = more proposals)
 

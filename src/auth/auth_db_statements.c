@@ -993,9 +993,6 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "RETURNING id, mention_count",
      &s_db.stmt_memory_relation_create },
 
-   /* Close the relations a new value supersedes (MEMORY_RELATION_CLOSE_OPEN_SQL). */
-   { "memory_relation_close_open", MEMORY_RELATION_CLOSE_OPEN_SQL,
-     &s_db.stmt_memory_relation_close_open },
    { "memory_relation_list_by_subject",
      "SELECT r.id, r.subject_entity_id, r.relation, r.object_entity_id, "
      "COALESCE(e.name, r.object_value) AS object_name, r.confidence, "

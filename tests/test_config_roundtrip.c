@@ -400,23 +400,33 @@ static void test_memory_extraction_effort_clamps(void) {
    TEST_ASSERT_EQUAL_STRING("off", g_written.memory.extraction_effort);
 }
 
-/* --- [memory] consolidator ------------------------------------------------ */
+/* --- [memory] consolidator, paraphrase_dedup_enabled (retired) ------------ */
 
-static void test_memory_consolidator_roundtrip(void) {
-   /* Default is "prompt"; a dropped key would silently switch the store back
-    * to the prompt path on the next WebUI settings save. */
-   snprintf(g_written.memory.consolidator, sizeof(g_written.memory.consolidator), "agent");
+/* Never written, and a file that still sets them parses with one note per
+ * key, not a typo warning. */
+static void test_memory_consolidator_keys_retired(void) {
+   static const char *const retired[] = { "consolidator", "paraphrase_dedup_enabled" };
+   const int n_retired = (int)(sizeof(retired) / sizeof(retired[0]));
+   TEST_ASSERT_EQUAL_INT(0, config_write_toml(&g_written, RT_PATH));
+   FILE *fp = fopen(RT_PATH, "r");
+   TEST_ASSERT_NOT_NULL(fp);
+   char line[512];
+   while (fgets(line, sizeof(line), fp)) {
+      for (int i = 0; i < n_retired; i++)
+         TEST_ASSERT_NULL_MESSAGE(strstr(line, retired[i]), "a retired key was written");
+   }
+   fclose(fp);
 
-   round_trip();
-
-   TEST_ASSERT_EQUAL_STRING("agent", g_read.memory.consolidator);
-}
-
-/* An unknown value falls back to "prompt" (the file and the WebUI share the clamp). */
-static void test_memory_consolidator_clamps(void) {
-   snprintf(g_written.memory.consolidator, sizeof(g_written.memory.consolidator), "llm");
-   config_clamp_memory(&g_written.memory);
-   TEST_ASSERT_EQUAL_STRING("prompt", g_written.memory.consolidator);
+   fp = fopen(RT_PATH, "w");
+   TEST_ASSERT_NOT_NULL(fp);
+   fputs("[memory]\nconsolidator = \"prompt\"\nparaphrase_dedup_enabled = false\n"
+         "paraphrase_dedup_threshold = 0.95\n",
+         fp);
+   fclose(fp);
+   test_stub_reset_warnings();
+   TEST_ASSERT_EQUAL_INT(0, config_parse_file(RT_PATH, &g_read));
+   TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.95f, g_read.memory.paraphrase_dedup_threshold);
+   TEST_ASSERT_EQUAL_INT(n_retired, test_stub_warning_count());
 }
 
 static void test_focus_document_min_relevance_roundtrip(void) {
@@ -809,8 +819,7 @@ int main(void) {
    RUN_TEST(test_mcp_server_roundtrip);
    RUN_TEST(test_memory_extraction_effort_roundtrip);
    RUN_TEST(test_memory_extraction_effort_clamps);
-   RUN_TEST(test_memory_consolidator_roundtrip);
-   RUN_TEST(test_memory_consolidator_clamps);
+   RUN_TEST(test_memory_consolidator_keys_retired);
    RUN_TEST(test_asr_roundtrip);
    RUN_TEST(test_vad_roundtrip);
    RUN_TEST(test_research_roundtrip);

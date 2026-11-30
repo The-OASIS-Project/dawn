@@ -18,11 +18,11 @@
  *
  * What a user forgot, as an extraction of a batch said before the forget sees
  * it (memory_forgotten, written by memory_db_fact_forget).  Extraction runs as
- * usual; then what it returned is checked against the forgotten facts
- * (memory_forgotten_screen) and a fact that states one again is not stored
- * (memory_forgotten_is_repeat).  Checked after, not listed in the prompt: a
- * list there made the model drop what else the conversation said about the
- * same people and topics.
+ * usual; then the consolidator checks what it returned against the forgotten
+ * facts: the same words are never stored (memory_forgotten_names), and those
+ * close to one (memory_forgotten_near) are shown to the model with it.  Not
+ * listed in the extraction prompt: a list there made the model drop what else
+ * the conversation said about the same people and topics.
  */
 
 #ifndef MEMORY_FORGOTTEN_H
@@ -31,7 +31,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "llm/llm_interface.h"
 #include "memory/memory_types.h"
 
 #ifdef __cplusplus
@@ -39,9 +38,9 @@ extern "C" {
 #endif
 
 /**
- * Cosine at or above which a returned fact is asked about against a forgotten
- * one (bge-small: a fact re-extracted from its own conversation scores 0.76 at
- * its 5th percentile).  Without embeddings every returned fact is asked about.
+ * Cosine at or above which a returned fact is close to a forgotten one
+ * (bge-small: a fact re-extracted from its own conversation scores 0.76 at its
+ * 5th percentile).  Without embeddings every returned fact is close.
  */
 #define MEMORY_FORGOTTEN_CANDIDATE 0.70f
 
@@ -55,30 +54,20 @@ extern "C" {
 
 typedef struct {
    int64_t id;
+   int64_t forget_msg_id; /* the newest row id when it was forgotten */
    char text[MEMORY_FACT_TEXT_MAX];
    bool embedded;    /* tried (embedding NULL: couldn't be) */
-   bool asked;       /* listed in this check's question */
+   bool asked;       /* close to a fact this batch returned (memory_forgotten_near) */
    bool known;       /* a live fact still says it (another copy kept) */
    float *embedding; /* made on the first check that needs it */
    int dims;
    float norm;
 } memory_forgotten_t;
 
-/** Returned facts (folded) memory_forgotten_screen decided on, with what to
- *  store instead (to[i], NULL in the drop set).  Heap. */
-typedef struct {
-   char **from;
-   char **to;
-   int count;
-   int cap;
-} memory_forgotten_texts_t;
-
 typedef struct {
    memory_forgotten_t *items; /* every one the batch is checked against (heap) */
    int user_id;               /* whose (memory_forgotten_load) */
    int count;
-   memory_forgotten_texts_t drop;    /* not to store */
-   memory_forgotten_texts_t rewrite; /* to store reworded */
 } memory_forgotten_list_t;
 
 /**
@@ -90,7 +79,8 @@ typedef struct {
  * @p conversation_id's rows not extracted yet, or with no conversation (a
  * history never saved), those forgotten since @p since (epoch s; 0: none).
  *
- * @param out Filled (count 0 when none); release with memory_forgotten_free
+ * @param out Filled, the latest forget first (by forget_msg_id; count 0 when
+ *            none); release with memory_forgotten_free
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE (out empty)
  */
 int memory_forgotten_load(int user_id,
@@ -99,48 +89,8 @@ int memory_forgotten_load(int user_id,
                           int64_t since,
                           memory_forgotten_list_t *out);
 
-/** Release what memory_forgotten_load and memory_forgotten_screen allocated. */
+/** Release what memory_forgotten_load and memory_forgotten_prepare allocated. */
 void memory_forgotten_free(memory_forgotten_list_t *list);
-
-/**
- * @brief Decide which facts and corrections in the extraction model's
- *        @p response state a forgotten fact again (into @p list's drop set)
- *
- * A forgotten fact a live fact still says (another copy of it, kept: at the
- * MEMORY_FORGOTTEN_STILL_KNOWN) isn't checked.  Otherwise the same text (ignoring case
- * and spacing) is dropped outright; the facts
- * close to a forgotten one (MEMORY_FORGOTTEN_CANDIDATE) are asked about, all
- * in one call on @p cfg (prompt MEMORY_FORGOTTEN_CHECK_PROMPT, tried twice): the
- * same information reworded is dropped, a new value or another fact about the
- * same thing kept, reworded without a forgotten fact it still mentions
- * ("green, replacing blue" stored as "green": memory_forgotten_rewritten).  A
- * check that can't be made (the model fails, or answers something else, twice)
- * drops what it would have asked about; the rest is stored.  A restatement in
- * the same batch after the forget is dropped too (the remember tool brings it
- * back).  The sets are replaced on each call that checks anything.  No-op when
- * @p list is empty or @p response isn't JSON.
- *
- * @return SUCCESS (an allocation failure while asking counts as a check that
- *         can't be made); FAILURE when the returned facts can't be listed
- *         (memory: don't store it now)
- */
-int memory_forgotten_screen(memory_forgotten_list_t *list,
-                            const char *response,
-                            const llm_resolved_config_t *cfg);
-
-/**
- * @brief Whether @p text, returned by the extraction model, is in the drop set
- *        memory_forgotten_screen made.  Logs it (never the text).
- */
-bool memory_forgotten_is_repeat(const memory_forgotten_list_t *list,
-                                const char *text,
-                                int64_t conversation_id);
-
-/**
- * @brief @p text as memory_forgotten_screen reworded it (without a forgotten
- *        fact it mentioned), or NULL to store it as it is.  Owned by @p list.
- */
-const char *memory_forgotten_rewritten(const memory_forgotten_list_t *list, const char *text);
 
 /** Whether @p text is, word for word (case and spacing aside), one of @p list's
  *  forgotten facts. */

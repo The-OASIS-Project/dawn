@@ -674,8 +674,6 @@ typedef struct {
    int extraction_timeout_ms;    /* LLM timeout for fact extraction (default 120s) */
    char extraction_effort[8];    /* Reasoning for fact extraction: "off" (the model's cheapest
                                     setting), "low", "medium" or "high" */
-   char consolidator[8];         /* How a batch's extracted facts are stored: "prompt" (code's
-                                    rules) or "agent" (a follow-on model reply decides each one) */
 
    /* Pruning settings */
    bool pruning_enabled;             /* Enable automatic fact pruning */
@@ -791,17 +789,12 @@ typedef struct {
     * — the helper itself (memory_search_apply_score_floor) stays pure (no
     * config dep) precisely to preserve that seam. */
    float search_score_floor;
-   /* Paraphrase-dedup gate at extraction time.  Replaces the old LIKE-based
-    * fact-similar prefilter with an embedding-cosine check: if a newly
-    * extracted fact's embedding scores >= paraphrase_dedup_threshold
-    * against any existing fact in the user's cache, the new fact is merged
-    * into the existing one (confidence bumped, provenance extended) instead
-    * of being stored.  Set paraphrase_dedup_enabled = false to bypass the
-    * gate entirely (kill switch when calibration is in flight or false
-    * positives are observed).  Threshold band is conservative — false-
-    * merge cost (lost distinct fact) > false-miss cost (a duplicate row),
-    * so calibrate for precision. */
-   bool paraphrase_dedup_enabled;
+   /* Embedding cosine at or above which a new fact says what a stored one
+    * says: the stored one is reinforced instead (confidence bumped,
+    * provenance extended).  Used for a fact the consolidator's plan never
+    * reached, and by the remember tool's near-duplicate band.  Conservative:
+    * a false merge (lost distinct fact) costs more than a false miss (a
+    * duplicate row), so calibrate for precision. */
    float paraphrase_dedup_threshold;
 
    /* Note-extraction guard (Phase 9 of the notes/reference-text store).  When a
@@ -838,14 +831,14 @@ typedef struct {
     * the per-turn focus injection above.  See recall_config_t. */
    recall_config_t recall;
 
-   /* Phase 2 entity-merge auto-merge gate.  Fires after each extraction
-    * completes, evaluates was_created entities against existing canonicals
-    * via the resolver cascade, and routes by composite score:
+   /* Entity merging.  The entities a batch created are matched against
+    * existing canonicals via the resolver cascade; those scoring at or above
+    * review_threshold are shown to the consolidator, and a pair it links is
+    * routed by composite score (memory_db_entity_consider_nominated_merge):
     *   - composite >= auto_threshold      → soft-link written (silent)
-    *   - composite >= review_threshold    → proposal queued for operator
+    *   - below it                         → proposal queued for operator
     *                                        approval via WebUI Suggested-
     *                                        Merges panel
-    *   - else                             → stays its own canonical
     * Operator approval gates the review band so lower review_threshold
     * trades precision for recall — false positives are cheap (one click
     * to reject) and false misses are expensive (duplicate persists).  The

@@ -279,7 +279,7 @@ void webui_send_transcript_ex(struct session *session,
 
 #define REPLY                                                                        \
    "{\"facts\": [{\"text\": \"The user keeps a placeholder notebook.\"}], "          \
-   "\"preferences\": [], \"corrections\": [], "                                      \
+   "\"preferences\": [], "                                                           \
    "\"summary\": \"The user and the assistant talked about a placeholder topic.\", " \
    "\"topics\": [\"placeholder\"]}"
 
@@ -457,15 +457,15 @@ void test_complete_history_sends_only_new_rows(void) {
                                  conv));
 }
 
-/* A reply whose preferences, corrections or topics aren't lists (a null, a
+/* A reply whose preferences or topics aren't lists (a null, a
  * string, an object) is read as having none of them: the rest is stored. */
 void test_lists_that_are_not_lists_are_read_as_none(void) {
    static const char *const replies[] = {
       "{\"facts\": [{\"text\": \"The user keeps a placeholder notebook.\"}], "
-      "\"preferences\": null, \"corrections\": \"none\", "
+      "\"preferences\": null, "
       "\"summary\": \"A placeholder talk.\", \"topics\": {\"a\": 1}}",
       "{\"facts\": [{\"text\": \"The user keeps a placeholder diary.\"}], "
-      "\"preferences\": \"none\", \"corrections\": null, "
+      "\"preferences\": \"none\", "
       "\"summary\": \"Another placeholder talk.\", \"topics\": null}",
    };
    for (size_t i = 0; i < sizeof(replies) / sizeof(replies[0]); i++) {
@@ -1046,10 +1046,8 @@ void test_range_refusals(void) {
    TEST_ASSERT_EQUAL_INT64_ARRAY(before, after, RANGE_TABLES_COUNT);
 }
 
-/* With the agent consolidator, the run's batch is recorded with the range as
- * its rows, and no summary. */
-void test_range_with_the_agent_consolidator_records_a_batch(void) {
-   safe_strscpy(g_config.memory.consolidator, "agent");
+/* The run's batch is recorded with the range as its rows, and no summary. */
+void test_range_records_a_batch(void) {
    int64_t ids[6], from = 0, to = 0;
    const int64_t conv = skipped_range_conv(false, ids, &from, &to);
    memory_extract_range_report_t r;
@@ -1122,15 +1120,9 @@ void test_range_carries_outside_text_read_before_it(void) {
    prompt_lacks("MARK-BEFORE-");
    TEST_ASSERT_EQUAL_INT64(OUTSIDE_WEB,
                            q1("SELECT outside FROM memory_facts WHERE user_id = ?1", s_user));
-
-   /* The agent consolidator's batch carries it too. */
-   safe_strscpy(g_config.memory.consolidator, "agent");
-   const int64_t conv2 = range_after_exchange_conv(true, &from, &to, &before_to);
-   TEST_ASSERT_EQUAL_INT(SUCCESS, memory_extract_range(s_user, conv2, from, to, true, &r));
-   TEST_ASSERT_TRUE(memory_extraction_wait_idle(s_user, WAIT_SEC));
    TEST_ASSERT_EQUAL_INT64(OUTSIDE_WEB, q1("SELECT outside FROM memory_consolidation_batches "
                                            "WHERE conversation_id = ?1",
-                                           conv2));
+                                           conv));
 }
 
 /* No outside text anywhere through the range's end: the run stays clean. */
@@ -1172,11 +1164,11 @@ static int64_t ranges_after_run(int64_t conv, int64_t from, int64_t to, const ch
    return q1("SELECT COUNT(*) FROM memory_extract_ranges WHERE conversation_id = ?1", conv);
 }
 
-#define EMPTY_REPLY "{\"facts\": [], \"preferences\": [], \"corrections\": []}"
+#define EMPTY_REPLY "{\"facts\": [], \"preferences\": []}"
 #define WRONG_SHAPE_REPLY "{\"facts\": {\"text\": \"Placeholder keeps a notebook.\"}}"
 
 /* A reply that can't be used, or none, stores nothing and leaves no record,
- * so the range may run again; with either consolidator. */
+ * so the range may run again. */
 void test_range_reply_unusable_leaves_no_record(void) {
    int64_t ids[6], from = 0, to = 0;
    const int64_t conv = skipped_range_conv(false, ids, &from, &to);
@@ -1185,11 +1177,8 @@ void test_range_reply_unusable_leaves_no_record(void) {
    /* JSON, but its facts aren't a list: read as holding nothing, it would
     * settle the range. */
    TEST_ASSERT_EQUAL_INT64(0, ranges_after_run(conv, from, to, WRONG_SHAPE_REPLY));
-   safe_strscpy(g_config.memory.consolidator, "agent");
-   TEST_ASSERT_EQUAL_INT64(0, ranges_after_run(conv, from, to, "not a reply at all"));
-   TEST_ASSERT_EQUAL_INT64(0, ranges_after_run(conv, from, to, WRONG_SHAPE_REPLY));
    TEST_ASSERT_EQUAL_INT64(0, q1("SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1", s_user));
-   TEST_ASSERT_EQUAL_INT(5, s_calls);
+   TEST_ASSERT_EQUAL_INT(3, s_calls);
 
    /* Allowed again, and this time it learns. */
    TEST_ASSERT_EQUAL_INT64(1, ranges_after_run(conv, from, to, REPLY));
@@ -1213,7 +1202,7 @@ void test_range_run_keeps_the_title(void) {
    const int64_t conv = skipped_range_conv(false, ids, &from, &to);
    TEST_ASSERT_EQUAL_INT64(1, ranges_after_run(conv, from, to,
                                                "{\"facts\": [], \"preferences\": [], "
-                                               "\"corrections\": [], \"title\": \"Renamed\", "
+                                               "\"title\": \"Renamed\", "
                                                "\"summary\": \"A placeholder talk.\"}"));
    TEST_ASSERT_EQUAL_INT64(1,
                            q1("SELECT title = 'Skipped' FROM conversations WHERE id = ?1", conv));
@@ -1233,7 +1222,7 @@ int main(void) {
    RUN_TEST(test_range_dry_run_then_run);
    RUN_TEST(test_range_with_a_web_result_is_tainted);
    RUN_TEST(test_range_refusals);
-   RUN_TEST(test_range_with_the_agent_consolidator_records_a_batch);
+   RUN_TEST(test_range_records_a_batch);
    RUN_TEST(test_range_carries_outside_text_read_before_it);
    RUN_TEST(test_range_with_no_outside_text_stays_clean);
    RUN_TEST(test_normal_extraction_kind_ignores_rows_behind_the_cursor);

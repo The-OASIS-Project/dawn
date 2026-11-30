@@ -12,7 +12,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  *
- * The consolidator ([memory] consolidator = "agent"): a batch's extraction
+ * The consolidator: a batch's extraction
  * reply, continued in the same request history.  Code shows the model what
  * it extracted (C), the stored facts, relations and entities near each one
  * (S, R, E), what the user forgot (F) and what an earlier batch set aside
