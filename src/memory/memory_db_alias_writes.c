@@ -19,15 +19,12 @@
  * Memory Database — entity-merge alias write paths.
  *
  * Phase 6b split from memory_db_alias.c — alias_link / alias_unlink writers,
- * consider_auto_merge (band routing + longer-canonical direction-swap +
- * propose-all-in-band), merge proposal storage + resolve, equivalence-class-
+ * the longer-canonical direction swap (memory_alias_internal_should_swap,
+ * used by memory_db_alias_nominate.c), merge proposal storage + resolve, equivalence-class-
  * aware relation listings, admin/WebUI listing helpers, alias summary,
  * auto-promote-user-self orchestrators, and the link-user-self orchestrator.
  *
- * The longer-canonical swap logic is intentionally adjacent to
- * consider_auto_merge per the design — both the AUTO branch and the
- * propose-band loop share the same direction-preference helpers.  The
- * auto-promote-user-self helpers stay here because they are write-path
+ * The auto-promote-user-self helpers stay here because they are write-path
  * orchestrators (UPDATE is_user_self=1).
  */
 
@@ -49,8 +46,8 @@
 #include "memory/memory_types.h"
 #include "utils/string_utils.h"
 
-/* Insert a memory_entity_merge_proposals row.  Used by consider_auto_merge
- * for review-band candidates AND by the link-user-self orchestrator's
+/* Insert a memory_entity_merge_proposals row.  Used by the nominated merge
+ * (memory_db_alias_nominate.c) AND by the link-user-self orchestrator's
  * commit path.  No entity-row mutation. */
 int memory_alias_internal_insert_merge_proposal(int user_id,
                                                 int64_t source_id,
@@ -277,186 +274,6 @@ bool memory_alias_internal_should_swap(int user_id,
       return false;
 
    return true;
-}
-
-int memory_db_entity_consider_auto_merge(int user_id,
-                                         int64_t entity_id,
-                                         memory_alias_evaluate_t *out_eval) {
-   if (!out_eval || entity_id <= 0)
-      return MEMORY_DB_FAILURE;
-   memset(out_eval, 0, sizeof(*out_eval));
-   out_eval->source_entity_id = entity_id;
-
-   /* Load the inbound entity. */
-   memory_entity_t inbound;
-   bool inbound_is_self = false;
-   int64_t inbound_canon = 0;
-   int rc = memory_alias_internal_load_entity_full(user_id, entity_id, &inbound, &inbound_canon,
-                                                   &inbound_is_self);
-   if (rc != MEMORY_DB_SUCCESS)
-      return rc;
-
-   /* If inbound is already a soft alias, no auto-merge work to do. */
-   if (inbound_canon != 0) {
-      out_eval->outcome = MEMORY_ALIAS_OUTCOME_NO_CANDIDATES;
-      return MEMORY_DB_SUCCESS;
-   }
-
-   int64_t winner_id = 0;
-   int matched_stage = 0;
-   memory_alias_evidence_t ev;
-   memset(&ev, 0, sizeof(ev));
-
-   /* Capture every scored candidate so we can propose ALL above review
-    * (not just the winner) when auto-merge doesn't fire.  Sized to match
-    * MEMORY_ALIAS_STAGE5_MAX_CANDIDATES so the cascade never has to drop
-    * scored survivors before we see them. */
-   scored_candidate_t scored[MEMORY_ALIAS_STAGE5_MAX_CANDIDATES];
-   int scored_count = 0;
-
-   rc = memory_alias_internal_cascade(user_id, inbound.canonical_name, inbound.entity_type,
-                                      entity_id, inbound_is_self, /* use_synth_self */ false,
-                                      &winner_id, &matched_stage, &ev, scored,
-                                      MEMORY_ALIAS_STAGE5_MAX_CANDIDATES, &scored_count);
-   if (rc != MEMORY_DB_SUCCESS)
-      return rc;
-
-   if (matched_stage == 0 || winner_id == 0) {
-      out_eval->outcome = MEMORY_ALIAS_OUTCOME_NO_CANDIDATES;
-      return MEMORY_DB_SUCCESS;
-   }
-
-   /* Stage 1 hit short-circuits to auto-merge — exact canonical_name match
-    * means the row is a duplicate of an existing canonical.  Synthesize a
-    * full-score evidence struct so the audit row has something to record. */
-   if (matched_stage == 1) {
-      memset(&ev, 0, sizeof(ev));
-      ev.name_jaccard = 1.0f;
-      ev.composite_score = 1.0f;
-   }
-
-   out_eval->target_entity_id = winner_id;
-   out_eval->evidence = ev;
-
-   /* Don't merge an entity into itself or into one of its own aliases. */
-   if (winner_id == entity_id) {
-      out_eval->outcome = MEMORY_ALIAS_OUTCOME_NO_CANDIDATES;
-      out_eval->target_entity_id = 0;
-      return MEMORY_DB_SUCCESS;
-   }
-
-   const float auto_thresh = (float)g_config.memory.entity_merge_auto_threshold;
-   const float review_thresh = (float)g_config.memory.entity_merge_review_threshold;
-
-   /* Auto-merge: winner crosses auto threshold.  Sole outcome — the
-    * source becomes an alias of the winner, so other "would-be" proposals
-    * are moot.  Soft-link writes happen here.
-    *
-    * Direction swap: for person/pet/place where the inbound is the fuller
-    * form and the existing canonical is a "leaf" (no aliases, no open
-    * identifying relations as subject), flip the alias-link so the long form
-    * stays canonical.  Updates out_eval->source/target to reflect the
-    * actual link direction taken — caller can detect a swap by comparing
-    * out_eval->target_entity_id against the entity_id passed in. */
-   if (ev.composite_score >= auto_thresh) {
-      int64_t link_src = entity_id;
-      int64_t link_tgt = winner_id;
-      if (memory_alias_internal_should_swap(user_id, &inbound, winner_id)) {
-         link_src = winner_id;
-         link_tgt = entity_id;
-         OLOG_INFO("memory_db_alias: auto-merge direction swapped "
-                   "(longer canonical preferred): src %lld→%lld, tgt %lld→%lld",
-                   (long long)entity_id, (long long)link_src, (long long)winner_id,
-                   (long long)link_tgt);
-      }
-
-      int64_t link_id = 0;
-      int link_rc = memory_db_entity_alias_link(user_id, link_src, link_tgt, "soft", "auto-merge",
-                                                ev.composite_score, NULL, &link_id);
-      if (link_rc != MEMORY_DB_SUCCESS) {
-         OLOG_WARNING("memory_db_alias: auto-merge soft-link failed for src=%lld tgt=%lld",
-                      (long long)link_src, (long long)link_tgt);
-         out_eval->outcome = MEMORY_ALIAS_OUTCOME_REJECTED;
-         return MEMORY_DB_SUCCESS;
-      }
-      out_eval->source_entity_id = link_src;
-      out_eval->target_entity_id = link_tgt;
-      out_eval->outcome = MEMORY_ALIAS_OUTCOME_AUTO_MERGED;
-      out_eval->link_id = link_id;
-      return MEMORY_DB_SUCCESS;
-   }
-
-   /* No auto-merge: propose EVERY candidate above review_threshold, not
-    * just the winner.  The previous "best-match-wins" semantics hid
-    * secondary legitimate matches — e.g. "Jonathan Smith" matches both
-    * "Jon" (same person) AND "Dawn Smith" (related entity); the
-    * winner-only path picked one and silently discarded the other.  False-
-    * positive cost is one click to reject in the Suggested-Merges UI, so
-    * we trade precision for recall here.  Stage-1 short-circuit ALREADY
-    * synthesized a fake evidence struct above (composite=1.0); it goes
-    * through the AUTO branch and never reaches this code path. */
-   int proposed_count = 0;
-   int64_t first_proposal_id = 0;
-   int64_t first_proposal_src = 0;
-   int64_t first_proposal_tgt = 0;
-   for (int i = 0; i < scored_count; i++) {
-      if (scored[i].evidence.composite_score < review_thresh)
-         break; /* sorted DESC, nothing more above threshold */
-      if (scored[i].entity_id == entity_id)
-         continue; /* self-link guard (cascade should already exclude) */
-      if (scored[i].evidence.type_veto_fired || scored[i].evidence.name_veto_fired)
-         continue; /* type mismatch or names that differ — don't propose */
-
-      /* Direction preference mirrors the AUTO branch — if the inbound is
-       * the fuller person/pet/place form and the candidate is a leaf
-       * (no aliases pointing at it, no open identifying relations as
-       * subject), store the proposal pre-swapped so the operator sees
-       * the right direction in the Suggested-Merges UI.  Without this
-       * the operator would have to mentally invert "merge Jonathan
-       * Smith → Jon" before clicking approve. */
-      int64_t prop_src = entity_id;
-      int64_t prop_tgt = scored[i].entity_id;
-      if (memory_alias_internal_should_swap(user_id, &inbound, scored[i].entity_id)) {
-         prop_src = scored[i].entity_id;
-         prop_tgt = entity_id;
-      }
-
-      int64_t prop_id = 0;
-      if (memory_alias_internal_insert_merge_proposal(user_id, prop_src, prop_tgt,
-                                                      scored[i].evidence.composite_score, NULL,
-                                                      &prop_id) == MEMORY_DB_SUCCESS) {
-         proposed_count++;
-         if (first_proposal_id == 0) {
-            first_proposal_id = prop_id;
-            first_proposal_src = prop_src;
-            first_proposal_tgt = prop_tgt;
-         }
-         if (scored[i].entity_id != winner_id) {
-            /* Log secondary proposals so operators can see the multi-
-             * proposal behavior in extraction logs.  The winner gets
-             * logged by the caller (memory_extraction.c) via out_eval.
-             * Use the post-swap direction for honest log output. */
-            OLOG_INFO("memory_db_alias: also proposed %lld → %lld (composite=%.2f)",
-                      (long long)prop_src, (long long)prop_tgt,
-                      (double)scored[i].evidence.composite_score);
-         }
-      }
-   }
-
-   if (proposed_count > 0) {
-      out_eval->outcome = MEMORY_ALIAS_OUTCOME_PROPOSED;
-      out_eval->proposal_id = first_proposal_id;
-      /* Reflect the first (= winner-band) proposal's stored direction so
-       * the caller's log line shows what the operator will see in the
-       * Suggested-Merges panel.  Matches the AUTO branch's contract:
-       * source/target track the resulting row, not the cascade input. */
-      out_eval->source_entity_id = first_proposal_src;
-      out_eval->target_entity_id = first_proposal_tgt;
-      return MEMORY_DB_SUCCESS;
-   }
-
-   out_eval->outcome = MEMORY_ALIAS_OUTCOME_REJECTED;
-   return MEMORY_DB_SUCCESS;
 }
 
 int memory_db_entity_alias_link(int user_id,
@@ -1213,11 +1030,11 @@ int memory_db_entity_alias_summary(int user_id,
 }
 
 /* =============================================================================
- * Merge-proposal listing + resolve (Phase 1 fold-in to Ckpt 4).
+ * Merge-proposal listing + resolve.
  *
- * link-user-self queues 0.70-0.90 candidates as proposals; the WebUI surfaces
- * them via these two helpers.  Phase 2's auto-merge gate at extraction time
- * will be the dominant producer once it ships.
+ * link-user-self queues 0.70-0.90 candidates as proposals, and the
+ * consolidator a link short of auto_threshold or from outside text; the WebUI
+ * surfaces them via these two helpers.
  * ============================================================================= */
 
 int memory_db_proposal_count_pending(int user_id, int *count_out) {
@@ -2090,8 +1907,8 @@ int memory_alias_link_user_self_run(int user_id,
     *       both sides and the bonus couldn't fire).  Use score_pair_full
     *       directly with src_is_user_self=true.
     *   (c) commit (any flavor) or pre-existing canonical: fall through
-    *       to memory_db_entity_score_pair / consider_auto_merge which
-    *       reads is_user_self from the DB directly. */
+    *       to memory_db_entity_score_pair, which reads is_user_self from
+    *       the DB directly. */
    memory_entity_t self_ent_for_dryrun;
    bool use_synth_self = (dry_run && self_id == 0);
    bool use_promote_dryrun = (dry_run && self_id > 0 && result->self_was_promoted);
@@ -2175,8 +1992,8 @@ int memory_alias_link_user_self_run(int user_id,
          }
       } else {
          /* Commit path: score the candidate against the user-self
-          * specifically, NOT via consider_auto_merge (which would find
-          * the candidate's best generic match — for "llama 3.1" that's
+          * specifically, NOT via the cascade (which would find the
+          * candidate's best generic match — for "llama 3.1" that's
           * its sibling "llama", not the user-self).  link-user-self
           * semantics: cluster scoring is always against the chosen
           * canonical, with band routing to alias_link / proposal. */
@@ -2216,8 +2033,8 @@ int memory_alias_link_user_self_run(int user_id,
          } else if (ev.composite_score >= (float)g_config.memory.entity_merge_review_threshold) {
             /* Queue for operator review via the WebUI Suggested-Merges panel.
              *
-             * Direction preference: same rule the standard cascade's propose
-             * path uses (consider_auto_merge, search for `prop_src`).  If the
+             * Direction preference: same rule the nominated merge uses
+             * (memory_alias_internal_should_swap).  If the
              * candidate is the fuller person/pet/place form and the user_self
              * anchor is currently a leaf, store the proposal pre-swapped so
              * the operator sees the right direction.  Approving will then

@@ -128,21 +128,6 @@ int memory_embeddings_embed_and_store(int user_id, int64_t fact_id, const char *
 int memory_embeddings_store_precomputed(int user_id, int64_t fact_id, const float *vec, int dims);
 
 /**
- * @brief Pre-warm the per-user fact embedding cache.
- *
- * Loads (or refreshes if dirty) the cache for @p user_id.  The dedup loop
- * in memory_extraction.c calls this once at the top of
- * process_extraction_response(), so the first nearest_fact() lookup hits
- * a warm cache rather than paying one-time DB-load latency on the
- * extraction worker thread.  Idempotent — already-valid same-user cache
- * is a no-op.
- *
- * @param user_id User ID whose fact cache to load
- * @return 0 on success (cache is now warm), non-zero on failure
- */
-int memory_embeddings_warm_cache(int user_id);
-
-/**
  * @brief Find the highest-scoring fact-cache match against a precomputed
  * embedding, returning early on the first match >= @p threshold.
  *

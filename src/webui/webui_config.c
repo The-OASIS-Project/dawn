@@ -1027,7 +1027,7 @@ static void apply_config_from_json(dawn_config_t *config, struct json_object *pa
          CONFIG_CLAMP(fi->dominant_token_heuristic.base_penalty, 0.01f, 1.0f);
       }
 
-      /* [memory.entity_merge] — Phase 2 auto-merge gate. */
+      /* [memory.entity_merge]: the consolidator's entity links. */
       json_object *emerge_obj = NULL;
       if (json_object_object_get_ex(section, "entity_merge", &emerge_obj)) {
          JSON_TO_CONFIG_BOOL(emerge_obj, "enabled", config->memory.entity_merge_enabled);

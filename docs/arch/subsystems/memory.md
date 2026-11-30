@@ -237,7 +237,7 @@ memory_entity_aliases (id, user_id, source_entity_id, target_entity_id,
                        link_kind, reason, composite_score, evidence_json,
                        linked_at, consolidated_at, unlinked_at, unlink_reason)
 
--- Entity merge proposals: review-band staging for Phase 2 auto-merge gate (v43)
+-- Entity merge proposals: links awaiting the operator's approval (v43)
 memory_entity_merge_proposals (id, user_id, source_entity_id, target_entity_id,
                                composite_score, evidence_json,
                                proposed_at, resolved_at, resolution)

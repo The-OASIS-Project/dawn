@@ -888,7 +888,7 @@ int memory_consolidate_batch(const memory_consolidate_input_t *in,
       batch_free(b);
       return MEMORY_CONSOLIDATE_REVOKED;
    }
-   b->st = memory_store_open(in->user_id, in->conversation_id, in->prov, true);
+   b->st = memory_store_open(in->user_id, in->conversation_id, in->prov);
    if (!b->st) {
       OLOG_WARNING("memory_consolidate: conv %lld: out of memory", (long long)in->conversation_id);
       batch_free(b);
@@ -1075,7 +1075,7 @@ int memory_consolidate_keep(int user_id, int64_t batch_id, int64_t op_id, int64_
       rc = MEMORY_CONSOLIDATE_KEEP_FORGOTTEN;
    } else if ((rc = keep_known(b, fact_id_out)) != KEEP_STORE) {
       /* full, said already, or the database: decided without storing */
-   } else if (!(b->st = memory_store_open(user_id, prov.conv_id, &prov, true))) {
+   } else if (!(b->st = memory_store_open(user_id, prov.conv_id, &prov))) {
       rc = FAILURE;
    } else {
       *fact_id_out = mc_keep_store(b);

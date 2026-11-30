@@ -507,8 +507,8 @@ void config_set_defaults(dawn_config_t *config) {
    config->memory.recall.min_score = 0.25f;
    config->memory.recall.per_source_max = 16;
 
-   /* Phase 2 entity-merge auto-merge gate.  auto_threshold=0.90 stays
-    * conservative because auto-merges land with no human approval.
+   /* Entity merging: a pair the consolidator links at auto_threshold is
+    * linked with no human approval, so 0.90 stays conservative.
     * review_threshold=0.50 is permissive — proposals go through the
     * Suggested-Merges WebUI panel where the operator gates the actual
     * write.  Lower bound on legitimate matches: substring (+0.10) +

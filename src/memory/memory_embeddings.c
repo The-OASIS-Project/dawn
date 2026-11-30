@@ -535,13 +535,6 @@ int memory_embeddings_fact_relevance(int user_id,
    return SUCCESS;
 }
 
-int memory_embeddings_warm_cache(int user_id) {
-   pthread_mutex_lock(&s_cache.mutex);
-   int rc = cache_load(user_id);
-   pthread_mutex_unlock(&s_cache.mutex);
-   return rc;
-}
-
 int memory_embeddings_nearest_fact(int user_id,
                                    const float *query_vec,
                                    int query_dims,

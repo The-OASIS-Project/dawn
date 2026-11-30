@@ -1616,7 +1616,7 @@ static void parse_memory(toml_table_t *table, memory_config_t *config) {
       PARSE_INT(recall, "per_source_max", rc->per_source_max);
    }
 
-   /* Parse [memory.entity_merge] sub-table — Phase 2 auto-merge gate. */
+   /* Parse [memory.entity_merge] sub-table: the consolidator's entity links. */
    toml_table_t *emerge = toml_table_in(table, "entity_merge");
    if (emerge) {
       static const char *const emerge_keys[] = { "enabled", "auto_threshold", "review_threshold",

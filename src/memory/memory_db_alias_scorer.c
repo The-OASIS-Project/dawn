@@ -19,10 +19,10 @@
  * Memory Database — entity-merge alias scorer.
  *
  * Phase 6b split from memory_db_alias.c — pair scoring used by the cascade
- * (Stage 6 best-candidate scoring), consider_auto_merge (band routing),
- * and the WebUI two-click preview surface.  Shared helpers (tokenizer /
- * type filter / composite formula / DB-accessing signal computations) live
- * in memory_db_alias.c via memory_db_alias_internal.h.
+ * (Stage 6 best-candidate scoring), the nominated merge
+ * (memory_db_alias_nominate.c), and the WebUI two-click preview surface.  Shared helpers (tokenizer
+ * / type filter / composite formula / DB-accessing signal computations) live in memory_db_alias.c
+ * via memory_db_alias_internal.h.
  */
 
 #define AUTH_DB_INTERNAL_ALLOWED
@@ -40,7 +40,7 @@
 #include "memory/memory_types.h"
 
 /* =============================================================================
- * Pair scoring — used by score_pair, consider_auto_merge, and the WebUI
+ * Pair scoring — used by score_pair, the nominated merge, and the WebUI
  * preview surface (Ckpt 5).
  *
  * Synthetic-entity contract: callers may pass a memory_entity_t with

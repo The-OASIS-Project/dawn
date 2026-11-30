@@ -137,12 +137,11 @@ int memory_db_admin_reset_derived(int user_id,
     * (sessions, scheduler, calendar sync) blocks.  Acceptable for a
     * one-shot admin op invoked manually.
     *
-    * Phase 2 chunking note: at the dev's 2k-entity scale all seven
-    * DELETEs finish well under the 500ms target.  When chunking becomes
-    * necessary (~10k facts or ~5k entities), the first table to split is
-    * memory_entity_aliases — its row count grows quadratically with
-    * mergeable entity pairs and Phase 2's auto-merge gate at extraction
-    * time will be the dominant producer once it ships.  Chunk by
+    * Chunking note: at a 2k-entity scale all seven DELETEs finish well
+    * under the 500ms target.  When chunking becomes necessary (~10k facts
+    * or ~5k entities), the first table to split is memory_entity_aliases:
+    * its row count grows quadratically with mergeable entity pairs, the
+    * consolidator's links being its main producer.  Chunk by
     * `LIMIT N + relock between batches` per the existing reset_derived
     * pattern. */
    char *errmsg = NULL;

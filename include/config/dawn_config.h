@@ -838,14 +838,14 @@ typedef struct {
     * the per-turn focus injection above.  See recall_config_t. */
    recall_config_t recall;
 
-   /* Phase 2 entity-merge auto-merge gate.  Fires after each extraction
-    * completes, evaluates was_created entities against existing canonicals
-    * via the resolver cascade, and routes by composite score:
+   /* Entity merging.  The entities a batch created are matched against
+    * existing canonicals via the resolver cascade; those scoring at or above
+    * review_threshold are shown to the consolidator, and a pair it links is
+    * routed by composite score (memory_db_entity_consider_nominated_merge):
     *   - composite >= auto_threshold      → soft-link written (silent)
-    *   - composite >= review_threshold    → proposal queued for operator
+    *   - below it                         → proposal queued for operator
     *                                        approval via WebUI Suggested-
     *                                        Merges panel
-    *   - else                             → stays its own canonical
     * Operator approval gates the review band so lower review_threshold
     * trades precision for recall — false positives are cheap (one click
     * to reject) and false misses are expensive (duplicate persists).  The

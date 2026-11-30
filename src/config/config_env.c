@@ -1699,7 +1699,7 @@ json_object *config_to_json(const dawn_config_t *config) {
       json_object_object_add(memory, "focus_injection", focus);
    }
 
-   /* [memory.entity_merge] — Phase 2 auto-merge gate */
+   /* [memory.entity_merge]: the consolidator's entity links */
    {
       json_object *emerge = json_object_new_object();
       json_object_object_add(emerge, "enabled",

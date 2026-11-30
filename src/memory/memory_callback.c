@@ -803,7 +803,8 @@ char *memory_action_search(int user_id,
 
 /* Lower cosine bound for the write-time 'remember' dedup advisory.  Below this,
  * facts are unrelated; the band's upper bound is paraphrase_dedup_threshold (the
- * extraction auto-merge cutoff), so this flags only the uncertain middle. */
+ * cosine at which the consolidator takes an unplanned candidate as a stored
+ * fact said again). */
 #define MEMORY_REMEMBER_BAND_LOW 0.80f
 
 /* Max facts accepted in one batched 'remember' call (JSON-array form).  Bounds the
@@ -943,8 +944,7 @@ static char *memory_action_remember_single(int user_id,
     * stages above catch exact/near-exact paraphrases; this surfaces facts that
     * are SEMANTICALLY close but lexically distinct (cosine in [low, high)) so the
     * model can choose to 'forget' any the new fact supersedes.  The band's upper
-    * bound is the extraction paraphrase-dedup threshold: matches >= that get
-    * auto-merged by extraction anyway, so we only flag the uncertain middle band.
+    * bound is paraphrase_dedup_threshold (MEMORY_REMEMBER_BAND_LOW above).
     * Computed BEFORE the new fact is stored, so it never self-matches. */
    float query_vec[MAX_EMBEDDING_DIMS];
    int query_dims = 0;
