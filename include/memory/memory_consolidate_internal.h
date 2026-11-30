@@ -36,6 +36,7 @@
 #include "memory/memory_consolidate.h"
 #include "memory/memory_db_consolidation.h"
 #include "memory/memory_db_entities.h"
+#include "memory/memory_forgotten.h"
 #include "memory/memory_types.h"
 
 #ifdef __cplusplus
@@ -149,7 +150,11 @@ typedef struct {
    memory_candidates_t c;    /* one candidate */
    int outside;              /* its taint and the batch's */
    memory_provenance_t prov; /* its own batch's conversation and range, that taint */
-   bool near_forgotten;      /* within MEMORY_FORGOTTEN_CANDIDATE of an F */
+   /* What the user forgot after its own batch began (the batch's list holds
+    * only what was forgotten after this one began): the start of the batch's
+    * d_forgotten, not owned. */
+   memory_forgotten_list_t forgotten;
+   bool near_forgotten; /* within MEMORY_FORGOTTEN_CANDIDATE of an F */
    mc_disp_t disp;
    int disp_op;
    int64_t fact_id;
@@ -210,10 +215,11 @@ typedef struct {
    int n_r;
    memory_entity_names_t e[MC_MAX_ENTITIES];
    int n_e;
-   int f[MC_MAX_FORGOTTEN]; /* indexes into the forgotten list */
+   const memory_forgotten_t *f[MC_MAX_FORGOTTEN]; /* in the batch's list or d_forgotten */
    int n_f;
    mc_deferred_t d[MC_MAX_DEFERRED];
    int n_d;
+   memory_forgotten_list_t d_forgotten; /* forgotten since the oldest D's batch began */
 
    mc_op_t ops[MC_MAX_OPS];
    int n_ops;

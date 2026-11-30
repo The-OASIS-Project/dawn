@@ -54,6 +54,7 @@ extern "C" {
 
 typedef struct {
    int64_t id;
+   int64_t forget_msg_id; /* the newest row id when it was forgotten */
    char text[MEMORY_FACT_TEXT_MAX];
    bool embedded;    /* tried (embedding NULL: couldn't be) */
    bool asked;       /* close to a fact this batch returned (memory_forgotten_near) */
@@ -78,7 +79,8 @@ typedef struct {
  * @p conversation_id's rows not extracted yet, or with no conversation (a
  * history never saved), those forgotten since @p since (epoch s; 0: none).
  *
- * @param out Filled (count 0 when none); release with memory_forgotten_free
+ * @param out Filled, the latest forget first (by forget_msg_id; count 0 when
+ *            none); release with memory_forgotten_free
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE (out empty)
  */
 int memory_forgotten_load(int user_id,

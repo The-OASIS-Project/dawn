@@ -52,8 +52,9 @@ int memory_forgotten_load(int user_id,
    int cap = 0;
    bool ok = true;
    if (sqlite3_prepare_v2(s_db.db,
-                          "SELECT id, fact_text FROM memory_forgotten WHERE user_id = ?1 AND "
-                          "CASE WHEN ?3 > 0 THEN forget_msg_id >= ?3 WHEN ?2 > 0 THEN "
+                          "SELECT id, fact_text, forget_msg_id FROM memory_forgotten WHERE "
+                          "user_id = ?1 AND CASE WHEN ?3 > 0 THEN forget_msg_id >= ?3 "
+                          "WHEN ?2 > 0 THEN "
                           /* A history without row ids: its conversation's rows not
                            * extracted yet (none: nothing is loaded)... */
                           "forget_msg_id >= (SELECT MIN(m.id) FROM messages m JOIN conversations "
@@ -61,7 +62,7 @@ int memory_forgotten_load(int user_id,
                           "m.kind IS NULL AND m.id > c.last_extracted_msg_id) "
                           /* ...or, with no conversation (never saved), what was
                            * forgotten since it began. */
-                          "ELSE created_at >= ?4 END ORDER BY id DESC",
+                          "ELSE created_at >= ?4 END ORDER BY forget_msg_id DESC, id DESC",
                           -1, &st, NULL) == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);
       sqlite3_bind_int64(st, 2, conversation_id);
@@ -83,6 +84,7 @@ int memory_forgotten_load(int user_id,
          f->id = sqlite3_column_int64(st, 0);
          const char *text = (const char *)sqlite3_column_text(st, 1);
          safe_strscpy(f->text, text ? text : "");
+         f->forget_msg_id = sqlite3_column_int64(st, 2);
       }
    }
    sqlite3_finalize(st);

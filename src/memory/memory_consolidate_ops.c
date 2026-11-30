@@ -162,6 +162,13 @@ static bool held_near_forgotten(const mc_batch_t *b, mc_slot_t s) {
    return near && (b->unfinished || b->tainted || outside_is_tainted(slot_outside(b, s)));
 }
 
+/* Whether @p text is word for word what the user forgot, for @p s: after the
+ * batch began, or, for a D, after its own batch did. */
+static bool names_forgotten(const mc_batch_t *b, mc_slot_t s, const char *text) {
+   return memory_forgotten_names(b->in->forgotten, text) ||
+          (s.d && memory_forgotten_names(&s.d->forgotten, text));
+}
+
 /* Whether what @p r names came from outside text. */
 static bool ref_tainted(const mc_batch_t *b, mc_ref_t r) {
    switch (r.kind) {
@@ -366,7 +373,7 @@ static void check_add(mc_batch_t *b, mc_op_t *op, int at) {
       }
       text = op->text;
    }
-   if (memory_forgotten_names(b->in->forgotten, text)) {
+   if (names_forgotten(b, s, text)) {
       reject(op, "it says what the user asked you to forget");
       return;
    }
@@ -884,7 +891,7 @@ static void record_candidate(mc_batch_t *b, mc_slot_t s, const char *what, const
       return; /* a D stays open (not claimed) for the next batch */
    }
    const memory_candidate_t *cand = slot_cand(s);
-   const bool forgotten = memory_forgotten_names(b->in->forgotten, cand->text);
+   const bool forgotten = names_forgotten(b, s, cand->text);
    if (s.d && !forgotten && strcmp(what, "deferred") == 0) {
       return;
    }
@@ -1046,7 +1053,7 @@ static int64_t store_slot(mc_batch_t *b, mc_slot_t s, const char *why, bool unju
    const bool shortened = s.mc && s.mc->shortened;
    const char *text = shortened ? s.mc->text : cand->text;
    /* The exact-text backstop: nothing the user forgot is stored again. */
-   if (memory_forgotten_names(b->in->forgotten, text)) {
+   if (names_forgotten(b, s, text)) {
       record_forgotten(b, s, MC_REASON_BACKSTOP_FORGOTTEN);
       return 0;
    }
@@ -1054,6 +1061,9 @@ static int64_t store_slot(mc_batch_t *b, mc_slot_t s, const char *why, bool unju
    const memory_store_opts_t opts = { .text = shortened ? s.mc->text : NULL,
                                       .prov = prov,
                                       .keep_exact = true,
+                                      /* A forgotten value cut from the text could
+                                       * come back as a relation. */
+                                      .no_relations = shortened && s.mc->near_forgotten,
                                       .paraphrase = unjudged,
                                       .vec = s.mc ? s.mc->vec : NULL,
                                       .dims = s.mc ? s.mc->dims : 0 };
