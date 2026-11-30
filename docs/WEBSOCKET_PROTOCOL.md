@@ -553,9 +553,11 @@ allocation failed". The reply waits for Home Assistant's answer.
 
 #### `ha_list_entities` / `ha_refresh_entities`
 The Home Assistant entities DAWN knows, for the admin's entity board. No payload.
-`ha_list_entities` reads DAWN's cache, which is refetched first when it is older than 5 minutes (that
-reply then waits for Home Assistant too); `ha_refresh_entities` first fetches every entity from
-Home Assistant again (the reply waits for it).
+While DAWN's realtime connection to Home Assistant keeps its cache current, both read the cache
+and the reply doesn't wait for Home Assistant. Otherwise `ha_list_entities` reads the cache,
+which is refetched first when it is older than 5 minutes (that reply then waits for Home
+Assistant too), and `ha_refresh_entities` first fetches every entity from Home Assistant again
+(the reply waits for it).
 ```json
 { "type": "ha_list_entities" }
 ```
@@ -576,7 +578,8 @@ Both are answered with `ha_entities_response`:
    }
 }
 ```
-- At most 512 entities. `cached_at`: epoch seconds of the cache the list was read from.
+- At most 512 entities. `cached_at`: epoch seconds of the cache the list was read from (the
+  time of the reply while the realtime connection keeps the cache current).
 - `area`: present only when the entity has a Home Assistant area.
 - `attributes`: present only for the domains below; an entity without it is a plain on/off
   toggle or a display row.
@@ -594,7 +597,7 @@ Both are answered with `ha_entities_response`:
   error", "Rate limited", "Memory allocation failed" or "Out of memory".
 - The same frame also arrives unasked after a successful `ha_call_service`, to every browser
   connection of the admin who called it, while the realtime stream (`ha_state_changed`) isn't
-  connected. With the stream connected the change arrives as `ha_state_changed` instead.
+  live. While it is live the change arrives as `ha_state_changed` instead.
 
 #### `ha_call_service`
 Call a Home Assistant service on one entity: the entity board's controls.
@@ -626,7 +629,7 @@ Call a Home Assistant service on one entity: the entity board's controls.
 | `climate` | `set_hvac_mode`, `set_temperature` |
 | `media_player` | `media_play`, `media_pause` |
 
-Response, after Home Assistant has answered:
+DAWN sends the call once and doesn't retry it. Response, after Home Assistant has answered:
 ```json
 {
    "type": "ha_call_service_response",
@@ -638,7 +641,7 @@ Response, after Home Assistant has answered:
   "Invalid parameter" (a malformed `entity_id`, domain or service), "Network error", "API
   error", "Rate limited" or "Memory allocation failed".
 - A success is followed by the entity's new state: `ha_state_changed` while the realtime stream
-  is connected, else an unasked `ha_entities_response` (above).
+  is live, else an unasked `ha_entities_response` (above).
 
 #### `get_phone_audio_config`
 The call-audio settings of the cellular modem bridge.
@@ -5251,9 +5254,9 @@ The count of pending memory proposals changed (signal to refresh a proposals vie
 ```
 
 #### `ha_state_changed`
-Real-time Home Assistant state delta. When `[home_assistant] realtime` is on (default),
-DAWN subscribes to HA's own `/api/websocket` `state_changed` stream and pushes a
-**coalesced delta of changed entities** (~200 ms window, so one scene-flip = one frame).
+Real-time Home Assistant state delta. When it is built with the WebUI, DAWN subscribes to
+HA's own `/api/websocket` `state_changed` stream and pushes a **coalesced delta of changed
+entities** (~200 ms window, so one scene-flip = one frame).
 **Admin-only, browsers only.** Merge each element by `entity_id` into the entity model you
 already build from `ha_entities_response`; a `{ "entity_id", "removed": true }` element is a
 tombstone (drop it). Each non-removed element has the **same per-domain shape** as an

@@ -43,21 +43,17 @@
 #ifndef DAWN_ENABLE_HA_REALTIME
 
 /* ---- Build-disabled stub (no libwebsockets) --------------------------------
- * Realtime is unavailable; callers still link and the HA integration works in
- * its REST/poll mode. */
+ * Realtime is unavailable; callers still link and Home Assistant state is
+ * fetched over REST when a client or the assistant asks for it. */
 
 int homeassistant_ws_start(bool insecure_tls) {
    (void)insecure_tls;
-   OLOG_INFO(
-       "Home Assistant realtime: not compiled in (needs libwebsockets/WebUI); using REST poll");
+   OLOG_INFO("Home Assistant realtime: not compiled in (needs libwebsockets/WebUI); state is "
+             "fetched over REST on request");
    return SUCCESS;
 }
 
 void homeassistant_ws_stop(void) {
-}
-
-bool homeassistant_ws_is_connected(void) {
-   return false;
 }
 
 #else /* DAWN_ENABLE_HA_REALTIME */
@@ -75,6 +71,7 @@ bool homeassistant_ws_is_connected(void) {
 
 #include "core/ws_reconnect.h"
 #include "tools/homeassistant_service.h"
+#include "tools/homeassistant_ws_internal.h"
 
 /* =============================================================================
  * Layer-3 -> Layer-4 hooks (weak no-op defaults; strong overrides in the WebUI
@@ -124,6 +121,11 @@ ha_observe_state_changed(const char *entity_id, const char *old_state, const cha
  * complete within this window, a stalling/hostile HA is holding us pre-LIVE —
  * reconnect rather than buffer forever. */
 #define HA_WS_HANDSHAKE_TIMEOUT_MS 30000
+/* A registry change (an entity or device moved to another room, an area
+ * renamed, a device paired) is answered by reading the registries and the
+ * states again, once the changes have stopped for this long: a pairing emits
+ * several events in a row. */
+#define HA_WS_REGISTRY_DEBOUNCE_MS 1000
 
 /* lws callback returns -1 to close — the lws API contract, NOT DAWN's
  * SUCCESS/FAILURE convention (mirrors messaging_discord.c:132). */
@@ -140,18 +142,27 @@ enum ha_pending_op {
 };
 
 /* Connect handshake stages. The listener advances through these one result frame
- * at a time (single-pending-id correlation, not a concurrent map): fetch the
- * three registries (for area enrichment), then seed the entity cache, then LIVE.
- * (A later phase inserts a subscribe stage before the registries.) */
+ * at a time (single-pending-id correlation, not a concurrent map): subscribe to
+ * state_changed and the registry events, fetch the three registries (for area
+ * enrichment), then seed the entity cache, then LIVE.  A registry event re-runs
+ * the stages from AREA_REG (check_reseed). */
 enum ha_conn_stage {
    HA_STAGE_PREAUTH = 0,
-   HA_STAGE_SUBSCRIBE, /* subscribe FIRST so events buffer during the seed window */
+   HA_STAGE_SUBSCRIBE,     /* subscribe FIRST so events buffer during the seed window */
+   HA_STAGE_SUBSCRIBE_REG, /* then each of k_registry_events, one at a time */
    HA_STAGE_AREA_REG,
    HA_STAGE_ENTITY_REG,
    HA_STAGE_DEVICE_REG,
    HA_STAGE_GET_STATES,
    HA_STAGE_LIVE,
 };
+
+/* The registry events whose change can move an entity to another area (Home
+ * Assistant's area_registry_updated, entity_registry_updated and
+ * device_registry_updated). */
+static const char *const k_registry_events[] = { "area_registry_updated", "entity_registry_updated",
+                                                 "device_registry_updated" };
+#define HA_WS_REGISTRY_EVENT_COUNT (sizeof(k_registry_events) / sizeof(k_registry_events[0]))
 
 /* =============================================================================
  * State (owned by the listener thread unless marked atomic)
@@ -192,11 +203,18 @@ static int64_t s_handshake_deadline_ms = 0; /* reconnect if not LIVE by this tim
 static int64_t s_next_id = 1;               /* HA command id counter, reset per connection */
 static int64_t s_expected_result_id = -1;   /* id of the outstanding command result, -1 = none */
 static int s_conn_stage = HA_STAGE_PREAUTH;
-static const char *s_pending_command = NULL; /* command type to build in WRITEABLE */
+static const char *s_pending_command = NULL;    /* command type to build in WRITEABLE */
+static const char *s_pending_event_type = NULL; /* event_type of a subscribe_events */
+static size_t s_registry_sub_next = 0;          /* next k_registry_events entry to subscribe */
+static bool s_state_subscribed = false;         /* state_changed subscription accepted */
+static int64_t s_reseed_due_ms = 0; /* registry changed: re-read at this time (0 = none) */
 /* Registry results held (incref'd) across the sequential fetch until the join. */
 static struct json_object *s_area_reg = NULL;
 static struct json_object *s_entity_reg = NULL;
 static struct json_object *s_device_reg = NULL;
+/* Every handshake step has gone through (subscribed, all three registries
+ * joined, seed applied), so the cache can be trusted at LIVE. */
+static bool s_handshake_complete = false;
 static int64_t s_ping_interval_ms = 0;
 static int64_t s_ping_next_due_ms = 0;
 static int64_t s_last_pong_ms = 0;
@@ -212,6 +230,12 @@ static int64_t s_flush_deadline_ms = 0; /* hard max-latency deadline */
 /* =============================================================================
  * Helpers
  * ============================================================================= */
+
+/* The connection is gone or going: the cache stops following Home Assistant. */
+static void mark_not_live(void) {
+   atomic_store(&s_ws_connected, false);
+   homeassistant_cache_set_live(false);
+}
 
 static int64_t now_monotonic_ms(void) {
    struct timespec ts;
@@ -397,8 +421,8 @@ static void prepare_command_payload(void) {
    }
    json_object_object_add(obj, "id", json_object_new_int64(id));
    json_object_object_add(obj, "type", json_object_new_string(s_pending_command));
-   if (strcmp(s_pending_command, "subscribe_events") == 0) {
-      json_object_object_add(obj, "event_type", json_object_new_string("state_changed"));
+   if (s_pending_event_type) {
+      json_object_object_add(obj, "event_type", json_object_new_string(s_pending_event_type));
    }
    const char *s = json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PLAIN);
    size_t len = s ? strlen(s) : 0;
@@ -426,7 +450,13 @@ static void schedule_writable(enum ha_pending_op op) {
 static void send_command(int stage, const char *type) {
    s_conn_stage = stage;
    s_pending_command = type;
+   s_pending_event_type = NULL;
    schedule_writable(HA_PENDING_COMMAND);
+}
+
+static void send_subscribe(int stage, const char *event_type) {
+   send_command(stage, "subscribe_events");
+   s_pending_event_type = event_type;
 }
 
 static void release_registries(void) {
@@ -462,16 +492,17 @@ static void drop_dirty(void) {
 static void on_auth_ok(void) {
    s_authed = true;
    s_next_id = 1;
-   /* s_ws_connected + the ping timer + the backoff reset are set only when we
-    * reach LIVE (see the get_states result handler), NOT here: is_connected must
-    * mean "fully live" so the WebUI reconcile-suppression gate is correct, and
-    * resetting backoff at auth would let an unreceivable seed tight-loop. */
+   s_handshake_complete = true;
+   /* s_ws_connected, the cache's live flag, the ping timer and the backoff
+    * reset are set only when we reach LIVE (see the get_states result handler),
+    * NOT here: the cache isn't current until the seed, and resetting backoff at
+    * auth would let an unreceivable seed tight-loop. */
    s_handshake_deadline_ms = now_monotonic_ms() + HA_WS_HANDSHAKE_TIMEOUT_MS;
    OLOG_INFO("ha_ws: authenticated; subscribing + fetching registries + seed");
    /* Subscribe FIRST so state_changed events arriving during the registry/seed
     * round-trips are buffered (invariant): they accumulate in s_dirty and are
     * applied on top of the seed when we go LIVE. */
-   send_command(HA_STAGE_SUBSCRIBE, "subscribe_events");
+   send_subscribe(HA_STAGE_SUBSCRIBE, "state_changed");
 }
 
 /* Extract the "state" string from a new_state object (NULL if removed/absent). */
@@ -555,7 +586,7 @@ static void handle_ha_frame(const char *data, size_t len) {
       on_auth_ok();
    } else if (strcmp(type, "auth_invalid") == 0) {
       OLOG_WARNING("ha_ws: auth_invalid (token rejected — must be a valid ADMIN long-lived token)");
-      atomic_store(&s_ws_connected, false);
+      mark_not_live();
       atomic_store(&s_reconnect_requested, true); /* back off; not transient */
    } else if (strcmp(type, "pong") == 0) {
       s_awaiting_pong = false;
@@ -590,9 +621,26 @@ static void handle_ha_frame(const char *data, size_t len) {
              * admins) — log it, since it means no live deltas will ever arrive. */
             if (!ok) {
                OLOG_WARNING("ha_ws: subscribe_events rejected — token likely lacks "
-                            "admin; no live updates (board falls back to REST poll)");
+                            "admin; no live updates (state is fetched over REST on request)");
+               s_handshake_complete = false;
             }
-            send_command(HA_STAGE_AREA_REG, "config/area_registry/list");
+            s_state_subscribed = ok;
+            s_registry_sub_next = 0;
+            send_subscribe(HA_STAGE_SUBSCRIBE_REG, k_registry_events[s_registry_sub_next++]);
+            break;
+         case HA_STAGE_SUBSCRIBE_REG:
+            /* A refusal here leaves states live; only room changes wait for a
+             * reconnect. */
+            if (!ok) {
+               OLOG_WARNING("ha_ws: subscribe to %s rejected; room changes are seen only "
+                            "after a reconnect",
+                            k_registry_events[s_registry_sub_next - 1]);
+            }
+            if (s_registry_sub_next < HA_WS_REGISTRY_EVENT_COUNT) {
+               send_subscribe(HA_STAGE_SUBSCRIBE_REG, k_registry_events[s_registry_sub_next++]);
+            } else {
+               send_command(HA_STAGE_AREA_REG, "config/area_registry/list");
+            }
             break;
          case HA_STAGE_AREA_REG:
             if (has_arr) {
@@ -610,10 +658,12 @@ static void handle_ha_frame(const char *data, size_t len) {
             if (has_arr) {
                s_device_reg = json_object_get(result_obj);
             }
-            if (s_area_reg && s_entity_reg && s_device_reg) {
-               homeassistant_cache_replace_areas(s_area_reg, s_entity_reg, s_device_reg);
-            } else {
+            if (!s_area_reg || !s_entity_reg || !s_device_reg) {
                OLOG_WARNING("ha_ws: incomplete registries; areas may be blank until reconnect");
+               s_handshake_complete = false;
+            } else if (homeassistant_cache_replace_areas(s_area_reg, s_entity_reg, s_device_reg) !=
+                       HA_OK) {
+               s_handshake_complete = false;
             }
             release_registries();
             send_command(HA_STAGE_GET_STATES, "get_states");
@@ -621,17 +671,20 @@ static void handle_ha_frame(const char *data, size_t len) {
          case HA_STAGE_GET_STATES:
             if (has_arr) {
                OLOG_INFO("ha_ws: seed frame %zu bytes (rx cap %d)", len, HA_WS_RX_BUF_MAX);
-               homeassistant_cache_replace_from_states(result_obj);
+               if (homeassistant_cache_replace_from_states(result_obj) != HA_OK)
+                  s_handshake_complete = false;
                /* Fully connected + seeded: NOW reset the reconnect backoff to
                 * floor (see on_auth_ok for why this isn't done at auth time). */
                ws_reconnect_record_success(&s_reconnect, NULL, NULL);
             } else {
                OLOG_WARNING("ha_ws: get_states result unusable (success=%d)", (int)ok);
+               s_handshake_complete = false;
             }
             s_conn_stage = HA_STAGE_LIVE;
             s_handshake_deadline_ms = 0;
-            /* Fully live now: start liveness + mark connected (is_connected means
-             * "live", so the WebUI reconcile-suppression gate is correct). */
+            /* Fully live now: start liveness + mark connected.  The cache is
+             * trusted (board reads and the post-tap reconcile skip REST) only
+             * when every handshake step went through. */
             {
                int64_t now2 = now_monotonic_ms();
                s_ping_interval_ms = HA_WS_PING_INTERVAL_MS;
@@ -640,7 +693,13 @@ static void handle_ha_frame(const char *data, size_t len) {
                s_awaiting_pong = false;
                atomic_store(&s_ws_connected, true);
             }
-            OLOG_INFO("ha_ws: live (subscribed to state_changed)");
+            homeassistant_cache_set_live(s_handshake_complete);
+            if (s_handshake_complete) {
+               OLOG_INFO("ha_ws: live (subscribed to state_changed)");
+            } else {
+               OLOG_WARNING("ha_ws: connected, but the cache isn't kept current; entity lists "
+                            "are fetched over REST");
+            }
             /* Apply any events buffered during the seed window on the next flush. */
             if (s_dirty && json_object_object_length(s_dirty) > 0) {
                s_flush_due_ms = now_monotonic_ms(); /* due now */
@@ -660,6 +719,13 @@ static void handle_ha_frame(const char *data, size_t len) {
          if (et && strcmp(et, "state_changed") == 0 &&
              json_object_object_get_ex(event_obj, "data", &data_obj)) {
             handle_state_changed(data_obj);
+         } else if (et) {
+            for (size_t i = 0; i < HA_WS_REGISTRY_EVENT_COUNT; i++) {
+               if (strcmp(et, k_registry_events[i]) == 0) {
+                  s_reseed_due_ms = now_monotonic_ms() + HA_WS_REGISTRY_DEBOUNCE_MS;
+                  break;
+               }
+            }
          }
       }
    }
@@ -670,17 +736,17 @@ static void handle_ha_frame(const char *data, size_t len) {
  * libwebsockets callback
  * ============================================================================= */
 
-static int ha_ws_callback(struct lws *wsi,
-                          enum lws_callback_reasons reason,
-                          void *user,
-                          void *in,
-                          size_t len) {
+int ha_ws_callback(struct lws *wsi,
+                   enum lws_callback_reasons reason,
+                   void *user,
+                   void *in,
+                   size_t len) {
    (void)user;
 
    switch (reason) {
       case LWS_CALLBACK_CLIENT_CONNECTION_ERROR:
          OLOG_WARNING("ha_ws: connection error: %s", in ? (const char *)in : "(no detail)");
-         atomic_store(&s_ws_connected, false);
+         mark_not_live();
          s_wsi = NULL;
          return LWS_CLOSE_CONNECTION;
 
@@ -751,7 +817,7 @@ static int ha_ws_callback(struct lws *wsi,
 
       case LWS_CALLBACK_CLIENT_CLOSED:
          OLOG_INFO("ha_ws: WebSocket closed");
-         atomic_store(&s_ws_connected, false);
+         mark_not_live();
          s_wsi = NULL;
          rx_buf_reset();
          break;
@@ -855,7 +921,7 @@ static void check_liveness(void) {
       OLOG_WARNING("ha_ws: pong timeout — connection half-open, closing for reconnect");
       s_awaiting_pong = false;
       s_ping_interval_ms = 0;
-      atomic_store(&s_ws_connected, false);
+      mark_not_live();
       close_active_connection();
       return;
    }
@@ -900,26 +966,60 @@ static void check_flush(void) {
    json_object_put(batch);
 }
 
+/* Each entity's area is set when its state is parsed, so a registry change is
+ * answered with the connect sequence from the registries on: areas, then the
+ * states.  The cache stays live meanwhile; state_changed events buffer into
+ * the dirty set (not LIVE) and land on top of the new seed, as at connect.  A
+ * reseed already running absorbs the change: the next one starts after it. */
+static void check_reseed(void) {
+   if (s_reseed_due_ms == 0 || s_conn_stage != HA_STAGE_LIVE ||
+       now_monotonic_ms() < s_reseed_due_ms) {
+      return;
+   }
+   s_reseed_due_ms = 0;
+   s_handshake_complete = s_state_subscribed;
+   s_handshake_deadline_ms = now_monotonic_ms() + HA_WS_HANDSHAKE_TIMEOUT_MS;
+   OLOG_INFO("ha_ws: registry changed; re-reading areas and states");
+   send_command(HA_STAGE_AREA_REG, "config/area_registry/list");
+}
+
+void ha_ws_run_checks(void) {
+   check_liveness();
+   check_flush();
+   check_reseed();
+}
+
+bool ha_ws_take_reconnect_request(void) {
+   return atomic_exchange(&s_reconnect_requested, false);
+}
+
+/* Per-connection transient state (keeps the reconnect backoff). */
+void ha_ws_reset_connection(void) {
+   mark_not_live();
+   s_authed = false;
+   s_handshake_deadline_ms = 0;
+   s_ping_interval_ms = 0;
+   s_awaiting_pong = false;
+   s_pending_op = HA_PENDING_NONE;
+   s_next_id = 1;
+   s_expected_result_id = -1;
+   s_conn_stage = HA_STAGE_PREAUTH;
+   s_pending_command = NULL;
+   s_pending_event_type = NULL;
+   s_state_subscribed = false;
+   s_reseed_due_ms = 0;
+   release_registries();
+   drop_dirty();
+   rx_buf_reset();
+}
+
 static void *ha_ws_listener_thread(void *arg) {
    (void)arg;
    OLOG_INFO("ha_ws: listener thread started");
 
    while (atomic_load(&s_running)) {
       if (!s_wsi) {
-         atomic_store(&s_ws_connected, false);
-         /* Reset per-connection transient state (keep reconnect backoff). */
-         s_authed = false;
-         s_handshake_deadline_ms = 0;
-         s_ping_interval_ms = 0;
-         s_awaiting_pong = false;
-         s_pending_op = HA_PENDING_NONE;
-         s_next_id = 1;
-         s_expected_result_id = -1;
-         s_conn_stage = HA_STAGE_PREAUTH;
-         s_pending_command = NULL;
-         release_registries();
-         drop_dirty();
-         rx_buf_reset();
+         ha_ws_reset_connection();
 
          int delay = ws_reconnect_next_delay_seconds(&s_reconnect);
          if (delay > 0) {
@@ -933,7 +1033,7 @@ static void *ha_ws_listener_thread(void *arg) {
          }
       }
 
-      if (atomic_exchange(&s_reconnect_requested, false)) {
+      if (ha_ws_take_reconnect_request()) {
          close_active_connection();
       }
 
@@ -942,15 +1042,14 @@ static void *ha_ws_listener_thread(void *arg) {
          OLOG_WARNING("ha_ws: lws_service returned %d; closing", n);
          close_active_connection();
       }
-      check_liveness();
-      check_flush();
+      ha_ws_run_checks();
    }
 
    close_active_connection();
    while (s_wsi) {
       lws_service(s_lws_context, 50);
    }
-   atomic_store(&s_ws_connected, false);
+   mark_not_live();
    OLOG_INFO("ha_ws: listener thread exiting");
    return NULL;
 }
@@ -1023,12 +1122,9 @@ void homeassistant_ws_stop(void) {
    release_registries();
    drop_dirty();
    secure_zero(s_tx_buf, sizeof(s_tx_buf));
-   atomic_store(&s_ws_connected, false);
+   mark_not_live();
    OLOG_INFO("ha_ws: realtime listener stopped");
 }
 
-bool homeassistant_ws_is_connected(void) {
-   return atomic_load(&s_ws_connected);
-}
 
 #endif /* DAWN_ENABLE_HA_REALTIME */

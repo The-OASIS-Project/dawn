@@ -1917,6 +1917,40 @@ dawn_add_unit_test(test_homeassistant_match
    LIBS    unity
    LABEL   ci)
 
+# The Home Assistant service against a fake Home Assistant (libcurl replaced in
+# the test): when a snapshot fetches, the board's one-attempt call, and the
+# tool's section after the retired realtime key.
+dawn_add_unit_test(test_homeassistant_service
+   SOURCES test_homeassistant_service.c test_ha_fake_curl.c
+           ${SRC_ROOT}/src/tools/homeassistant_service.c
+           ${SRC_ROOT}/src/tools/homeassistant_tool.c
+           ${SRC_ROOT}/src/tools/homeassistant_match.c
+           ${SRC_ROOT}/src/tools/tool_registry.c
+           ${SRC_ROOT}/src/tools/tool_pending.c
+           ${SRC_ROOT}/src/core/pending_slots.c
+           ${SRC_ROOT}/src/core/str_fuzzy.c
+           ${SRC_ROOT}/src/core/device_types.c
+           ${SRC_ROOT}/src/config/config_defaults.c
+           ${SRC_ROOT}/third_party/tomlc99/toml.c
+   LIBS    dawn_common unity pthread m ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# The realtime listener (homeassistant_ws.c) driven frame by frame through its
+# libwebsockets callback, with libwebsockets and libcurl replaced in the test:
+# the handshake, live updates, the reseed after a registry change.  Needs the
+# libwebsockets headers, so only where the listener is built.
+if(ENABLE_WEBUI AND DAWN_ENABLE_HOMEASSISTANT_TOOL)
+   dawn_add_unit_test(test_homeassistant_ws
+      SOURCES test_homeassistant_ws.c test_ha_fake_curl.c
+              ${SRC_ROOT}/src/tools/homeassistant_ws.c
+              ${SRC_ROOT}/src/tools/homeassistant_service.c
+              ${SRC_ROOT}/src/tools/homeassistant_match.c
+              ${SRC_ROOT}/src/core/ws_reconnect.c
+              ${SRC_ROOT}/src/core/str_fuzzy.c
+      LIBS    dawn_common unity pthread m ${JSONC_LIBRARIES}
+      LABEL   ci)
+endif()
+
 dawn_add_unit_test(test_calendar_pick
    SOURCES test_calendar_pick.c
            ${SRC_ROOT}/src/tools/calendar_pick.c

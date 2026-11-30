@@ -940,18 +940,21 @@ citation_reinforcement_boost = 0.05
 # REST + WebSocket client for Home Assistant Core/OS. See docs/HOMEASSISTANT_SETUP.md
 # for a bare-metal HA Core install guide (e.g. running alongside DAWN on the same
 # Jetson). Long-lived access token lives in secrets.toml under [secrets.home_assistant].
+#
+# DAWN keeps a WebSocket open to HA (/api/websocket): the entity board and the
+# assistant see each state change as it happens, and a device moved to another room,
+# a renamed area or a newly paired device about a second after HA records it (an
+# open board on its next refresh).
+# Commands always go over REST. This needs a WebUI (libwebsockets) build and a token that may
+# subscribe to events and read HA's registries (an admin long-lived token). Without
+# that connection, DAWN fetches state over REST when a client or the assistant asks for it; there
+# is no background polling.
 
 [home_assistant]
 # enabled = true                   # Enable the Home Assistant tool
 # url = "http://homeassistant.local:8123/"  # Base URL of the HA instance
 # led_hue_correction = 20          # Degrees to shift magenta region toward red (0-60),
                                     # for RGB light color-name matching
-# realtime = true                  # Subscribe to HA's WebSocket state_changed stream for
-                                    # live entity updates (real-time board). Commands stay on
-                                    # REST regardless (a WS outage never blocks control).
-                                    # Requires a WebUI/libwebsockets build and an ADMIN
-                                    # long-lived token; falls back to REST polling if the WS
-                                    # can't connect. Default true; set false to disable.
 # insecure_tls = false             # wss:// only: accept a self-signed cert / skip hostname
                                     # verification (self-hosted HA). Ignored for plain ws://.
 
