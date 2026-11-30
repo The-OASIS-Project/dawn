@@ -462,10 +462,11 @@ void handle_ha_call_service(ws_connection_t *conn, struct json_object *payload) 
 
    /* Server-authoritative reconcile: on success, re-poll HA and push fresh truth
     * to the acting admin's browsers so the board reflects reality without the UI
-    * orchestrating a re-poll. When realtime is live, SKIP the blocking full
-    * re-poll — HA emits a state_changed for the controlled entity and the WS
-    * listener already pushes that delta to all admin boards. */
-   if (called_ok && !homeassistant_ws_is_connected())
+    * orchestrating a re-poll. While the realtime listener keeps the cache
+    * current, SKIP the blocking full re-poll — HA emits a state_changed for the
+    * controlled entity and the WS listener already pushes that delta to all
+    * admin boards. */
+   if (called_ok && !homeassistant_cache_is_live())
       broadcast_fresh_entities(conn->auth_user_id);
 }
 

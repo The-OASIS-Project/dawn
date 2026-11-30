@@ -21,7 +21,7 @@ Part of the [D.A.W.N. architecture](../../../ARCHITECTURE.md) — see the main d
 │                     SERVICE LAYER                                     │
 │  homeassistant_service.c                                             │
 │  → REST API via libcurl with Long-Lived Access Token                 │
-│  → Entity cache with periodic refresh                                │
+│  → Entity cache, refreshed on request (or live, see below)           │
 │  → Fuzzy name matching (Levenshtein + token overlap)                 │
 │  → Generic call_service() dispatcher                                 │
 ├───────────────────────────────────────────────────────────────────────┤
@@ -52,7 +52,7 @@ Part of the [D.A.W.N. architecture](../../../ARCHITECTURE.md) — see the main d
   Unlock can't be scheduled; a scheduled open of a door is refused when it fires.
 - **Area-aware**: a satellite mapped to an area tells the model, with the turn's standing directions, to use that area for requests that don't name a room.
 - **Feature guard**: `DAWN_ENABLE_HOMEASSISTANT_TOOL` CMake option. (DAWN's standalone SmartThings tool was removed in May 2026 — its upstream OAuth flow was permanently broken by an AWS WAF rule. Install Home Assistant via `docs/HOMEASSISTANT_SETUP.md` and use HA's own SmartThings integration if you need SmartThings device coverage.)
-- **Entity cache**: avoids per-request API calls; refreshed when older than 5 minutes (`HA_ENTITY_CACHE_TTL_SEC`).
+- **Entity cache**: avoids per-request API calls; refreshed when older than 5 minutes (`HA_ENTITY_CACHE_TTL_SEC`), except by the entity board while the realtime listener keeps it live (below).
 
 ## WebUI WebSocket verbs (`webui_homeassistant.c`)
 
@@ -85,24 +85,39 @@ error strings) is documented for the consumer in `aurora/docs/DAWN_UI_SIGNAL_MAP
   co-located sites in one change: this table, `serialize_entity_attributes()`, and the
   client widget map (§9.4) — a boxed comment on the table names all three.
 
-- **Realtime WS ingest** (`homeassistant_ws.c`, `[home_assistant] realtime`, default on):
-  a persistent listener thread on HA's own `/api/websocket` — a hybrid split where this
-  READ/EVENT plane rides the socket while commands stay on REST (per-call independence, so a
-  WS reconnect backoff never blocks control). Handshake: `auth` → `subscribe_events`
-  (state_changed) → `config/{area,entity,device}_registry/list` (the area join, retiring the
-  `/api/template` scrape on this path) → `get_states` seed → LIVE. Self-clocked ping/pong
-  liveness; `ws_reconnect` backoff; `s_ws_connected` is kept SEPARATE from the REST
-  `connected` flag. Live `state_changed` events are coalesced (dirty-set, ~200 ms) and
-  batch-applied under one write lock (`homeassistant_cache_apply_batch`), then pushed as an
-  `ha_state_changed` **delta** to admin browsers (`ha_broadcast_state_changed` weak hook →
+- **Realtime WS ingest** (`homeassistant_ws.c`; always started when built in, i.e. with
+  `DAWN_ENABLE_HA_REALTIME`, and Home Assistant is initialised): a persistent listener
+  thread on HA's own `/api/websocket` — a hybrid split where this READ/EVENT plane rides the
+  socket while commands stay on REST (per-call independence, so a WS reconnect backoff never
+  blocks control). Handshake: `auth` → `subscribe_events` (state_changed, then
+  `area_registry_updated`, `entity_registry_updated`, `device_registry_updated`) →
+  `config/{area,entity,device}_registry/list` (the area join, retiring the `/api/template`
+  scrape on this path) → `get_states` seed → LIVE. Self-clocked ping/pong liveness;
+  `ws_reconnect` backoff; `s_ws_connected` is kept SEPARATE from the REST `connected` flag.
+  Live `state_changed` events are coalesced (dirty-set, ~200 ms) and batch-applied under one
+  write lock (`homeassistant_cache_apply_batch`), then pushed as an `ha_state_changed`
+  **delta** to admin browsers (`ha_broadcast_state_changed` weak hook →
   `broadcast_json_to_admins`). A `ha_observe_state_changed` weak hook is the (unbuilt) SAGE
-  seam. See `docs/WEBSOCKET_PROTOCOL.md` (`ha_state_changed`) + `aurora/docs/DAWN_UI_SIGNAL_MAP.md §9.4`.
+  seam. An entity's area is set when its state is parsed, so a registry event (debounced
+  `HA_WS_REGISTRY_DEBOUNCE_MS`, 1 s) re-runs the sequence from the registry lists through
+  `get_states`; the cache stays live meanwhile and `state_changed` events buffer and land on
+  top of the new seed, as at connect. A refused registry-event subscription is logged and
+  leaves states live (rooms then change only on reconnect). At LIVE the listener calls `homeassistant_cache_set_live(true)` only when every
+  handshake step went through (subscribe accepted, all three registries joined, seed
+  applied), and `false` whenever the connection goes. While the cache is live,
+  `homeassistant_snapshot_entities()` reads it without a REST fetch, forced or not, and
+  reports `cached_at` as now. Otherwise (not built in, no connection, or a step refused: a
+  refused `subscribe_events` is logged as the token likely lacking admin) state is fetched
+  over REST when a client or the assistant asks; there is no background polling. See
+  `docs/WEBSOCKET_PROTOCOL.md` (`ha_state_changed`) + `aurora/docs/DAWN_UI_SIGNAL_MAP.md §9.4`.
 
 - **Server-authoritative reconcile**: on a successful `ha_call_service`, the handler
   re-polls HA (entity-only, via `homeassistant_snapshot_entities(force_refresh=true)`) and
   broadcasts a fresh `ha_entities_response` to the acting admin's browser sessions
-  (`webui_broadcast_json_to_user`, browsers-only, user-scoped) — but ONLY when realtime is
-  off/disconnected; when the WS is live the `state_changed` event delta is the reconcile.
+  (`webui_broadcast_json_to_user`, browsers-only, user-scoped) — but ONLY when the cache
+  isn't live (`homeassistant_cache_is_live()`); while it is, the `state_changed` event delta
+  is the reconcile. The board's `ha_call_service` makes one REST attempt
+  (`homeassistant_call_service`); the assistant's tool functions retry.
   The UI renders the truth it receives rather than orchestrating its own re-poll.
 
 - **Race-safe reads**: all three entity serializers copy the cache into caller memory under

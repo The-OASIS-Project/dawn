@@ -248,6 +248,19 @@ ha_error_t homeassistant_cache_replace_areas(struct json_object *area_reg,
 ha_error_t homeassistant_cache_apply_batch(struct json_object *dirty_map);
 
 /**
+ * @brief Say whether the realtime listener keeps the cache current.
+ *
+ * The listener sets it true once it is subscribed to state changes and has
+ * seeded the entities and their areas, and false when it loses the
+ * connection.  While true, homeassistant_snapshot_entities() reads the cache
+ * without fetching.
+ */
+void homeassistant_cache_set_live(bool live);
+
+/** @brief True while the realtime listener keeps the cache current. */
+bool homeassistant_cache_is_live(void);
+
+/**
  * @brief Copy one cached entity by id under the read lock (for delta broadcast).
  * @return true if found (out filled), false otherwise.
  */
@@ -263,6 +276,8 @@ bool homeassistant_copy_entity(const char *entity_id, ha_entity_t *out);
  * @param out           Destination buffer (filled on HA_OK).
  * @param force_refresh When true, re-poll /api/states first (entity-only — the
  *                      area cache keeps its own TTL, no area round-trip).
+ *                      While homeassistant_cache_is_live(), nothing is fetched
+ *                      (forced or not) and cached_at is set to now.
  * @return HA_OK, or a not-configured/not-connected/transport error.
  */
 ha_error_t homeassistant_snapshot_entities(ha_entity_list_t *out, bool force_refresh);
@@ -322,6 +337,9 @@ ha_error_t homeassistant_trigger_automation(const char *entity_id);
  *
  * Thin public wrapper over the internal service-call path so a WebUI/tool caller
  * can invoke any current or future HA service without a dedicated function.
+ * One attempt, no retry: the entity board reports the result as soon as it
+ * comes, and a retry could apply the call after the board showed it failed, or
+ * twice.  The named functions above (the assistant's tool) retry.
  *
  * @param domain    Service domain (e.g. "light"). If NULL/empty, derived from the
  *                  entity_id prefix (e.g. "light.kitchen" → "light").

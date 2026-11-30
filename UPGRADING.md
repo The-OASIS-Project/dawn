@@ -30,6 +30,23 @@ to about double.
 
 ---
 
+## 2026-11-29 — `[home_assistant] realtime` is gone: live updates are always on
+
+**What changed.** The `realtime` setting in `[home_assistant]` has been removed. DAWN now always
+keeps its WebSocket connection to Home Assistant open (in builds with the WebUI): the entity
+board and the assistant see each state change as it happens. A device moved to another room, a
+renamed area or a newly paired device reaches the assistant about a second after Home Assistant
+records it, and an open board the next time it asks for the list (its Refresh button). A
+`realtime = ...` line still in your `dawn.toml` is ignored, with one warning at startup, and
+disappears the next time you save any settings in the WebUI.
+
+**What you need to do.** Nothing if you left it on. If you had `realtime = false`, DAWN now opens
+that connection anyway. It needs a token that may subscribe to events and read Home Assistant's
+registries (an admin long-lived token). If Home Assistant refuses any of that, DAWN logs it and
+fetches state over REST when the board or the assistant asks, as it did with `realtime = false`.
+
+---
+
 ## 2026-11-29 — The `[phone]` limits and log retention are read
 
 **What changed.** `rate_limit_sms_per_min`, `rate_limit_calls_per_min`, `rate_limit_sms_per_day`,
