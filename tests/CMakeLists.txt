@@ -1976,7 +1976,6 @@ dawn_add_unit_test(test_memory_provenance
    SOURCES test_memory_provenance.c test_memory_provenance_stub.c
            ${SRC_ROOT}/src/auth/auth_db_migrations_v110.c
            ${SRC_ROOT}/src/memory/memory_forgotten.c
-           ${SRC_ROOT}/src/core/strbuf.c
            ${SRC_ROOT}/src/memory/memory_db.c
            ${SRC_ROOT}/src/memory/memory_db_forget.c
            ${SRC_ROOT}/src/memory/memory_db_consolidation.c
