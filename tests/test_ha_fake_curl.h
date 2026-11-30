@@ -30,5 +30,7 @@ extern int ha_fake_states_requests;
 /** Requests for /api/services/... (answered with ha_fake_service_code). */
 extern int ha_fake_service_requests;
 extern long ha_fake_service_code;
+/** Nonzero: every request fails to connect, as with Home Assistant down. */
+extern int ha_fake_unreachable;
 
 #endif /* TEST_HA_FAKE_CURL_H */

@@ -983,8 +983,10 @@ ha_error_t homeassistant_cache_replace_from_states(struct json_object *states_ar
    }
    s_ha.entity_cache.cached_at = (int64_t)time(NULL);
    int count = s_ha.entity_cache.count;
-   /* NOTE: the WS plane must NOT touch s_ha.connected (the REST command-plane
-    * reachability flag). This only rebuilds the read cache. */
+   /* The WS plane never clears s_ha.connected (the REST command-plane flag): a
+    * listener reconnect must not disable commands.  This only rebuilds the read
+    * cache; the listener re-runs the connection test when it goes live while
+    * that flag is still false. */
    pthread_rwlock_unlock(&s_ha.rwlock);
 
    OLOG_INFO("Home Assistant: WS-seeded %d entities", count);

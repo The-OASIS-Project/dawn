@@ -261,6 +261,7 @@ void setUp(void) {
 }
 
 void tearDown(void) {
+   ha_fake_unreachable = 0;
    ha_ws_callback(FAKE_WSI, LWS_CALLBACK_CLIENT_CLOSED, NULL, NULL, 0);
    ha_ws_reset_connection();
    homeassistant_cleanup();
@@ -455,6 +456,30 @@ static void test_auth_invalid(void) {
    TEST_ASSERT_FALSE(ha_ws_take_reconnect_request());
 }
 
+/* Home Assistant down when DAWN starts, up by the time the listener connects:
+ * commands are enabled without anyone running the connection test. */
+static void test_live_enables_commands_after_a_failed_start(void) {
+   tearDown();
+   ha_fake_unreachable = 1;
+   setUp();
+   TEST_ASSERT_FALSE(homeassistant_is_connected());
+   ha_fake_unreachable = 0;
+   handshake();
+   TEST_ASSERT_TRUE(homeassistant_cache_is_live());
+   TEST_ASSERT_TRUE(homeassistant_is_connected());
+}
+
+/* Still down over REST when the listener goes live: left not connected, and
+ * the listener carries on. */
+static void test_live_leaves_commands_off_while_rest_fails(void) {
+   tearDown();
+   ha_fake_unreachable = 1;
+   setUp();
+   handshake();
+   TEST_ASSERT_TRUE(homeassistant_cache_is_live());
+   TEST_ASSERT_FALSE(homeassistant_is_connected());
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_handshake);
@@ -468,5 +493,7 @@ int main(void) {
    RUN_TEST(test_failed_reseed_seed);
    RUN_TEST(test_disconnect_during_reseed);
    RUN_TEST(test_auth_invalid);
+   RUN_TEST(test_live_enables_commands_after_a_failed_start);
+   RUN_TEST(test_live_leaves_commands_off_while_rest_fails);
    return UNITY_END();
 }

@@ -694,6 +694,13 @@ static void handle_ha_frame(const char *data, size_t len) {
                atomic_store(&s_ws_connected, true);
             }
             homeassistant_cache_set_live(s_handshake_complete);
+            /* Home Assistant just answered here.  If it was unreachable when
+             * DAWN started, the REST side still says not connected and refuses
+             * the board and the assistant; the connection test is what sets
+             * that, so run it now and nobody has to press Test. */
+            if (!homeassistant_is_connected() && homeassistant_test_connection() == HA_OK) {
+               OLOG_INFO("ha_ws: Home Assistant is reachable again; commands enabled");
+            }
             if (s_handshake_complete) {
                OLOG_INFO("ha_ws: live (subscribed to state_changed)");
             } else {

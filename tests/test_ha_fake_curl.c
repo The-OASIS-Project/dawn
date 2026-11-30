@@ -33,6 +33,7 @@
 int ha_fake_states_requests;
 int ha_fake_service_requests;
 long ha_fake_service_code = 200;
+int ha_fake_unreachable;
 
 static const char FAKE_STATES[] = "[{\"entity_id\":\"light.office\",\"state\":\"off\","
                                   "\"attributes\":{\"friendly_name\":\"Office Light\"}}]";
@@ -66,6 +67,10 @@ CURLcode curl_easy_perform(CURL *curl) {
    fake_curl_t *f = curl;
    const char *path = f->url + strlen(HA_FAKE_BASE);
    const char *body = "{}";
+   if (ha_fake_unreachable) {
+      f->code = 0;
+      return CURLE_COULDNT_CONNECT;
+   }
    f->code = 200;
    if (strcmp(path, "/api/") == 0) {
       body = "{\"message\":\"API running.\",\"version\":\"test\"}";
