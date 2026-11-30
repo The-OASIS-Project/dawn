@@ -188,13 +188,8 @@ static int64_t s_candidate_id;
 static pthread_mutex_t s_candidates_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* One candidate line: @p text from conversation @p conv's extraction
- * @p sample, its @p kind ("fact" or "correction"), and the source and
- * confidence the model gave a fact. */
-static void write_candidate(int64_t conv,
-                            int sample,
-                            const char *text,
-                            struct json_object *fact,
-                            const char *kind) {
+ * @p sample, with the source and confidence the model gave it. */
+static void write_candidate(int64_t conv, int sample, const char *text, struct json_object *fact) {
    if (!text || !text[0]) {
       return;
    }
@@ -202,12 +197,12 @@ static void write_candidate(int64_t conv,
    json_object_object_add(line, "id", json_object_new_int64(++s_candidate_id));
    json_object_object_add(line, "text", json_object_new_string(text));
    json_object_object_add(line, "conversation", json_object_new_int64(conv));
-   json_object_object_add(line, "kind", json_object_new_string(kind));
+   json_object_object_add(line, "kind", json_object_new_string("fact"));
    json_object_object_add(line, "sample", json_object_new_int(sample));
-   if (fact && json_object_object_get_ex(fact, "source", &v)) {
+   if (json_object_object_get_ex(fact, "source", &v)) {
       json_object_object_add(line, "source", json_object_get(v));
    }
-   if (fact && json_object_object_get_ex(fact, "confidence", &v)) {
+   if (json_object_object_get_ex(fact, "confidence", &v)) {
       json_object_object_add(line, "confidence", json_object_get(v));
    }
    fprintf(s_candidates, "%s\n", json_object_to_json_string_ext(line, JSON_C_TO_STRING_PLAIN));
@@ -229,16 +224,7 @@ static void dump_reply(int64_t conversation_id, const char *reply, int sample) {
       for (size_t i = 0; i < json_object_array_length(arr); i++) {
          struct json_object *fact = json_object_array_get_idx(arr, i);
          if (json_object_object_get_ex(fact, "text", &text)) {
-            write_candidate(conversation_id, sample, json_object_get_string(text), fact, "fact");
-         }
-      }
-   }
-   if (json_object_object_get_ex(root, "corrections", &arr)) {
-      for (size_t i = 0; i < json_object_array_length(arr); i++) {
-         struct json_object *corr = json_object_array_get_idx(arr, i);
-         if (json_object_object_get_ex(corr, "new_fact", &text)) {
-            write_candidate(conversation_id, sample, json_object_get_string(text), NULL,
-                            "correction");
+            write_candidate(conversation_id, sample, json_object_get_string(text), fact);
          }
       }
    }

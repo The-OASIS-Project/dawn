@@ -697,8 +697,8 @@ void test_stale_reinforced_made_told_since(void) {
    assert_stale(batch, op_of(batch, "reinforced"));
 }
 
-/* A fact another writer confirmed since, outside the record (a prompt-path
- * extraction of another conversation): the undo would demote what it said. */
+/* A fact another writer confirmed since, outside the record (another
+ * conversation's source added to it): the undo would demote what it said. */
 void test_stale_reinforced_confirmed_outside_the_record_since(void) {
    const int64_t fact = stored(CELLO, "inferred");
    script(NULL);

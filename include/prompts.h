@@ -532,8 +532,8 @@
  *
  * Shared by the live extraction worker and the summarize-missing backfill; do
  * not duplicate it.  Args, in order: anchor line, conversation JSON, existing
- * profile, expiry block.  Output parsed by process_extraction_response()
- * (memory_extraction.c).
+ * profile, expiry block.  Output read by memory_candidates_parse() and the
+ * consolidator (memory_consolidate.c).
  * ============================================================================= */
 #define MEMORY_EXTRACTION_PROMPT_TEMPLATE                                                        \
    "Analyze this conversation and extract user information in JSON format.\n\n"                  \
@@ -564,9 +564,6 @@
    "  \"preferences\": [\n"                                                                      \
    "    {\"category\": \"verbosity\", \"value\": \"prefers concise responses\", "                \
    "\"confidence\": 0.0-1.0}\n"                                                                  \
-   "  ],\n"                                                                                      \
-   "  \"corrections\": [\n"                                                                      \
-   "    {\"old_fact\": \"outdated statement\", \"new_fact\": \"corrected statement\"}\n"         \
    "  ],\n"                                                                                      \
    "  \"entities\": [\n"                                                                         \
    "    {\"name\": \"entity name\", \"type\": \"person|pet|place|org|thing\", "                  \
@@ -732,8 +729,7 @@
    "  This is DISTINCT from INSTANTANEOUS EVENTS (see TIME BOUNDS below): "                      \
    "an event that HAPPENED — a talk given, an appointment attended, a "                        \
    "purchase made — IS a durable fact; keep it with the date in "                              \
-   "fact_text.  A live STATE VALUE is not an event — drop it.\n"                               \
-   "- List corrections if new information contradicts existing profile\n\n"                      \
+   "fact_text.  A live STATE VALUE is not an event — drop it.\n\n"                             \
    "ENTITIES:\n"                                                                                 \
    "- Extract named entities (people, pets, places, organizations) mentioned by the user\n"      \
    "- IMPORTANT: Reuse entity names from EXISTING USER PROFILE exactly as listed. "              \
@@ -847,7 +843,7 @@
    "ones listed and the dispositions still missing. The rest of the plan stands.\n"
 
 /* The FACT EXPIRY block: the template's last "%s" when [memory] expire_enabled, else "".
- * Its "expires_at" field is read by process_extraction_response(). */
+ * Its "expires_at" field is read by memory_candidates_parse(). */
 #define MEMORY_EXTRACTION_EXPIRY_BLOCK                                                   \
    "FACT EXPIRY — set \"expires_at\" on transient dated facts:\n"                      \
    "- Add an \"expires_at\": \"YYYY-MM-DD\" field to any fact that LOSES VALUE after a " \

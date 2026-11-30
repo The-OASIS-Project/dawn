@@ -698,7 +698,7 @@ static int undo_pref(int user_id, const undo_row_t *r, memory_consolidation_undo
                              : "[]";
    /* Changed since when its value differs, a conversation other than where
     * it was learned and this batch's taught it since, or it was learned
-    * outside a conversation since (a prompt-path extraction, an import). */
+    * outside a conversation since (an import, say). */
    sqlite3_stmt *st = NULL;
    int rc = sqlite3_prepare_v2(s_db.db,
                                "SELECT value, origin_unsourced, EXISTS (SELECT 1 FROM "

@@ -875,7 +875,6 @@ static bool merge_sources_locked(int64_t old_fact_id, int64_t keeper_id, int use
 typedef enum {
    SUPERSEDE_MERGE,   /* a duplicate: the kept fact takes its relations and history */
    SUPERSEDE_REPLACE, /* an older value: its open relations closed by the newer one */
-   SUPERSEDE_CORRECT, /* an older value, its relations left alone (a correction) */
 } supersede_mode_t;
 
 /* Supersede @p old_id by @p new_id in one savepoint, then @p mode's own step. */
@@ -940,10 +939,6 @@ int memory_db_fact_merge(int64_t old_fact_id, int64_t keeper_id, int user_id) {
 
 int memory_db_fact_replace(int64_t old_fact_id, int64_t newer_id, int user_id) {
    return fact_supersede(old_fact_id, newer_id, user_id, SUPERSEDE_REPLACE);
-}
-
-int memory_db_fact_correct(int64_t old_fact_id, int64_t newer_id, int user_id) {
-   return fact_supersede(old_fact_id, newer_id, user_id, SUPERSEDE_CORRECT);
 }
 
 /* Passes of the unreferenced-entity delete: an alias deleted after its

@@ -552,21 +552,6 @@ void test_restored_fact_drops_its_merge_mark(void) {
                                 older));
 }
 
-/* A correction files the old fact as replaced but leaves what it stated open. */
-void test_correction_leaves_relations_open(void) {
-   const int64_t old = fact("Pat is an engineer at Acme", 0);
-   const int64_t works = rel("works_at", "Acme", old);
-   const int64_t fix = fact("Pat is CTO at Acme", 0);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_correct(old, fix, s_user));
-   TEST_ASSERT_EQUAL_INT64(fix, sup(old));
-   TEST_ASSERT_EQUAL_INT64(MEMORY_SUPERSEDED_REPLACED, kind(old));
-   TEST_ASSERT_TRUE(open_rel(works));
-   const memory_forget_result_t r = forget(fix);
-   TEST_ASSERT_EQUAL_INT(1, r.restored);
-   TEST_ASSERT_EQUAL_INT64(0, sup(old));
-   TEST_ASSERT_TRUE(open_rel(works));
-}
-
 /* The forget preview names what a forget would bring back and take. */
 void test_forget_preview_matches_the_forget(void) {
    int64_t head, dup, old;
@@ -618,7 +603,6 @@ int main(void) {
    RUN_TEST(test_restore_reopens_through_a_merge);
    RUN_TEST(test_restore_reopens_what_a_later_replace_closed);
    RUN_TEST(test_restored_fact_drops_its_merge_mark);
-   RUN_TEST(test_correction_leaves_relations_open);
    RUN_TEST(test_forget_preview_matches_the_forget);
    RUN_TEST(test_gloss_is_never_kept);
    return UNITY_END();
