@@ -170,6 +170,8 @@ typedef struct {
    int last_cache_write_tokens; /* Cache-write prompt tokens from the last sub-call (GPT-5.6+) */
    int last_saved_input_tokens; /* Provider-discounted net input tokens saved (may be negative) */
    char last_cache_state[16];   /* The last call's cache state (llm_cache_state_name) */
+   int last_window;             /* The window of the model that made the last call */
+   bool turn_measured;          /* A call this turn set last_prompt_tokens */
    uint64_t touched;            /* when last used (a sequence): the oldest is reused */
 
    /* Calibration (llm_compaction.h).  The request on its way (set when it is
@@ -883,6 +885,7 @@ void llm_context_update_usage(uint32_t session_id, const llm_usage_report_t *usa
       }
       if (sets_context) {
          tracking->last_prompt_tokens = prompt_tokens;
+         tracking->turn_measured = true;
          tracking->last_completion_tokens = completion_tokens;
          tracking->last_cached_tokens = cached_tokens;
          tracking->last_cache_write_tokens = cache_write_tokens;
@@ -947,6 +950,16 @@ void llm_context_update_usage(uint32_t session_id, const llm_usage_report_t *usa
       cloud_provider_t provider = usage->provider;
       int context_size = llm_context_get_size(type, provider,
                                               rec.model[0] ? rec.model : llm_get_model_name());
+      /* The window this call ran in (a local fallback's, not the session's
+       * cloud model's), for the numbers a turn reports. */
+      pthread_mutex_lock(&s_state.mutex);
+      session_token_tracking_t *tracked = session_id == LLM_USAGE_NO_SESSION
+                                              ? NULL
+                                              : get_session_tracking(session_id, false);
+      if (tracked) {
+         tracked->last_window = context_size;
+      }
+      pthread_mutex_unlock(&s_state.mutex);
       float usage_pct = (context_size > 0) ? (float)prompt_tokens / (float)context_size * 100.0f
                                            : 0;
       float threshold = llm_context_hard_threshold();
@@ -1017,8 +1030,26 @@ void llm_context_reset_turn_cache(uint32_t session_id) {
       tracking->last_cache_write_tokens = 0;
       tracking->last_saved_input_tokens = 0;
       tracking->last_cache_state[0] = '\0';
+      tracking->turn_measured = false;
    }
    pthread_mutex_unlock(&s_state.mutex);
+}
+
+int llm_context_get_turn_usage(uint32_t session_id, int *current_out, int *max_out) {
+   if (!current_out || !max_out) {
+      return 1;
+   }
+   int rc = 1;
+   pthread_mutex_lock(&s_state.mutex);
+   session_token_tracking_t *tracking = get_session_tracking(session_id, false);
+   if (tracking && tracking->turn_measured && tracking->last_prompt_tokens > 0 &&
+       tracking->last_window > 0) {
+      *current_out = tracking->last_prompt_tokens;
+      *max_out = tracking->last_window;
+      rc = 0;
+   }
+   pthread_mutex_unlock(&s_state.mutex);
+   return rc;
 }
 
 int llm_context_estimate_tokens(struct json_object *history) {

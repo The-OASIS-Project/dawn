@@ -158,6 +158,9 @@ void session_compaction_reset_locked(session_t *session) {
 }
 /* The boundary the last take-back declared to its turn's record. */
 static int s_rewritten = 0; /* llm_cache_monitor_history_rewritten calls */
+void llm_context_reset_turn_cache(uint32_t session_id) {
+   (void)session_id;
+}
 void llm_cache_monitor_history_rewritten(uint32_t session_id) {
    (void)session_id;
    s_rewritten++;
