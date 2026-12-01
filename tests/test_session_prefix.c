@@ -1584,6 +1584,21 @@ static void test_the_items_a_history_shows(void) {
    add("assistant", "A");
    TEST_ASSERT_EQUAL_INT(0, s_pushed);
    s_table.conv_id = conv;
+   /* Caught up on a turn another session added: the table is this
+    * conversation's but hasn't loaded fact:80's handle.  The stored handles
+    * name it, at a load and at a turn that retrieves nothing. */
+   s_table.count = 1;
+   loaded = session_focus_context_items(s, conv);
+   TEST_ASSERT_EQUAL_STRING("[\"fact:12\",\"fact:80\"]",
+                            json_object_to_json_string_ext(loaded, JSON_C_TO_STRING_PLAIN));
+   json_object_put(loaded);
+   add("user", "Q3c");
+   save_question(conv, count() - 1);
+   none = prompt("P", NULL, "", NULL);
+   session_prefix_apply_turn(s, &none, NULL);
+   composed_prompt_free(&none);
+   add("assistant", "A");
+   TEST_ASSERT_EQUAL_INT(0, s_pushed);
    s_table.count = 2;
 
    struct json_object *ids = session_focus_context_items(s, conv);

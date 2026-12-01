@@ -296,6 +296,16 @@ static struct json_object *ids_json(const item_id_buf_t *ids, int n) {
    return arr;
 }
 
+/* Whether a handle in @p ids got no item id from the table. */
+static bool any_unnamed(const item_id_buf_t *ids, int n) {
+   for (int i = 0; ids && i < n; i++) {
+      if (ids[i][0] == '\0') {
+         return true;
+      }
+   }
+   return false;
+}
+
 static uint64_t set_hash(struct json_object *arr) {
    uint64_t h = TOLD_HASH_BASIS;
    const size_t n = arr ? json_object_array_length(arr) : 0;
@@ -375,6 +385,9 @@ static void turn_items_locked(const session_t *session, session_focus_turn_t *t,
    item_id_buf_t *ids = unique > 0 ? calloc((size_t)unique, sizeof(*ids)) : NULL;
    if (unique == 0 || ids) {
       name_from_table(table, handles, unique, ids);
+      /* A handle the table hasn't loaded (a turn another session added, caught
+       * up): the set is named again from the stored handles, unlocked. */
+      t->unnamed = table && any_unnamed(ids, unique);
       t->context_items = ids_json(ids, unique);
    }
    free(ids);
@@ -418,7 +431,10 @@ static struct json_object *live_items(session_t *session, int64_t conv_id) {
       }
    }
    pthread_mutex_unlock(&session->history_mutex);
-   if (ok && n > 0 && !named) {
+   /* The stored handles name what the table doesn't: the whole set when it
+    * isn't this conversation's, the handles it hasn't loaded when it is (a
+    * turn another session added, caught up). */
+   if (ok && n > 0 && (!named || any_unnamed(ids, n))) {
       stored_names_t m = { .handles = handles, .n = n, .ids = ids };
       ok = conv_db_focus_handles_load(conv_id, session_effective_user_id(session), name_from_stored,
                                       &m) == AUTH_DB_SUCCESS;
@@ -483,10 +499,12 @@ void session_focus_commit_locked(session_t *session, session_focus_turn_t *turn,
 void session_focus_notify(session_t *session,
                           const composed_prompt_t *cp,
                           session_focus_turn_t *turn) {
-   if (session && turn && turn->context_items && turn->conv_id > 0 && !turn->numbered) {
+   if (session && turn && turn->context_items && turn->conv_id > 0 &&
+       (!turn->numbered || turn->unnamed)) {
       /* The handles weren't this history's at the seam (a restore or a
        * rebuild resets the table, and a turn that retrieved nothing never
-       * reloads it): the history's set is read with the stored handles. */
+       * reloads it), or some aren't in its table (a turn another session
+       * added, caught up): the set is read with the stored handles. */
       json_object_put(turn->context_items);
       turn->context_items = live_items(session, turn->conv_id);
    }

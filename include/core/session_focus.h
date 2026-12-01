@@ -52,6 +52,8 @@ typedef struct {
    int *visible;          /**< handles the history shows (sorted), for citing */
    int n_visible;
    bool numbered; /**< the handles are this history's conversation's */
+   bool unnamed;  /**< a handle the history shows isn't in the session's table (a turn
+                       another session added, caught up): named from the stored handles */
    size_t
        rendered_bytes; /**< the items' rendered text this seam sent (0: none, or none attached) */
    int64_t conv_id;    /**< the conversation the history holds (0: none yet) */

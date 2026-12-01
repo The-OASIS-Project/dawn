@@ -1222,6 +1222,8 @@ void webui_broadcast_silent_observation(const char *category,
                              .type = WS_RESP_JSON,
                              .generic_json = { .json = json_copy } };
       queue_response(&resp);
+      /* queue_response() takes ownership of json_copy (freed by free_response) */
+      // NOLINTNEXTLINE(clang-analyzer-unix.Malloc)
       sent++;
    }
    pthread_mutex_unlock(&s_conn_registry_mutex);
@@ -2005,6 +2007,7 @@ bool session_focus_items_client_notice(session_t *session,
       queue_response(&resp);
       copy = NULL; /* the queue frees it */
    }
+   // NOLINTNEXTLINE(clang-analyzer-unix.Malloc): queue_response() took the copy
    pthread_mutex_unlock(&s_conn_registry_mutex);
    free(copy);
    return live;
