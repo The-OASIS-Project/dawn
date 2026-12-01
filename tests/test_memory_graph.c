@@ -291,6 +291,19 @@ static void test_alias_reported_on_canonical(void) {
    TEST_ASSERT_EQUAL_INT64(0, subject); /* not theirs */
 }
 
+/* The user's own entity soft-linked into another: that one is the user. */
+static void test_self_through_an_alias(void) {
+   const int64_t kris = entity(s_user, "kris", 0, false);
+   const int64_t me = entity(s_user, "me", kris, true);
+   fact(s_user, me, 0, 0.5, 100);
+   memory_graph_t g = build(0, 0);
+   TEST_ASSERT_NULL(find_entity(&g, me));
+   const memory_graph_entity_t *e = find_entity(&g, kris);
+   TEST_ASSERT_NOT_NULL(e);
+   TEST_ASSERT_TRUE(e->self);
+   memory_graph_free(&g);
+}
+
 /* ---- selection under a small budget ---- */
 
 static void test_selection_shares(void) {
@@ -541,6 +554,7 @@ int main(void) {
    RUN_TEST(test_owner_scoped);
    RUN_TEST(test_dead_rows_left_out);
    RUN_TEST(test_alias_reported_on_canonical);
+   RUN_TEST(test_self_through_an_alias);
    RUN_TEST(test_selection_shares);
    RUN_TEST(test_relations_only_between_sent_entities);
    RUN_TEST(test_version);

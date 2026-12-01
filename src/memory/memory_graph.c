@@ -165,10 +165,14 @@ static sqlite3_stmt *prepare_locked(const char *sql, int user_id) {
 }
 
 static int read_entities_locked(int user_id, store_t *s) {
-   sqlite3_stmt *st = prepare_locked("SELECT id, is_user_self, COALESCE(last_seen, first_seen, 0) "
-                                     "FROM memory_entities WHERE user_id = ?1 AND canonical_id IS "
-                                     "NULL ORDER BY id",
-                                     user_id);
+   /* The user's own entity can be an alias (a soft link leaves is_user_self on
+    * it): its canonical entity is then the user. */
+   sqlite3_stmt *st = prepare_locked(
+       "SELECT e.id, e.is_user_self OR EXISTS (SELECT 1 FROM memory_entities a "
+       "WHERE a.user_id = e.user_id AND a.canonical_id = e.id AND a.is_user_self = 1), "
+       "COALESCE(e.last_seen, e.first_seen, 0) FROM memory_entities e "
+       "WHERE e.user_id = ?1 AND e.canonical_id IS NULL ORDER BY e.id",
+       user_id);
    if (!st) {
       return FAILURE;
    }

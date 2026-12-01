@@ -48,6 +48,7 @@
 #include "logging.h"
 #include "memory/memory_db.h"
 #include "memory/memory_db_internal.h"
+#include "memory/memory_graph.h"
 #include "utils/string_utils.h"
 
 /* SQL buffer for the batch IN-clause builder.  Sized so that
@@ -470,7 +471,7 @@ static int provenance_extend_impl(int64_t fact_id,
    return rc;
 }
 
-void memory_db_fact_attach_sources(const session_fact_source_t *facts, int count, int64_t conv_id) {
+static void attach_sources(const session_fact_source_t *facts, int count, int64_t conv_id) {
    if (!facts || count <= 0 || conv_id <= 0) {
       return;
    }
@@ -505,9 +506,29 @@ void memory_db_fact_attach_sources(const session_fact_source_t *facts, int count
    AUTH_DB_UNLOCK();
 }
 
+/* A turn's facts get their conversation once it exists (a voice conversation
+ * when it is saved, a new chat after its first message): the graph draws that
+ * link, so each user is told once, after the lock is released. */
+void memory_db_fact_attach_sources(const session_fact_source_t *facts, int count, int64_t conv_id) {
+   attach_sources(facts, count, conv_id);
+   if (!facts || conv_id <= 0) {
+      return;
+   }
+   for (int i = 0; i < count; i++) {
+      bool told = facts[i].user_id <= 0;
+      for (int j = 0; j < i && !told; j++) {
+         told = facts[j].user_id == facts[i].user_id;
+      }
+      if (!told) {
+         memory_graph_changed_notify(facts[i].user_id);
+      }
+   }
+}
+
+/* At once, in the turn that stored the fact: its own push tells the graph. */
 void memory_db_fact_attach_source(int64_t fact_id, int user_id, bool created, int64_t conv_id) {
    const session_fact_source_t f = { .fact_id = fact_id, .user_id = user_id, .created = created };
-   memory_db_fact_attach_sources(&f, 1, conv_id);
+   attach_sources(&f, 1, conv_id);
 }
 
 int memory_db_fact_provenance_extend(int64_t fact_id,
