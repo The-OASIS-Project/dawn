@@ -88,6 +88,10 @@ static const char *const s_features[] = {
     * daemon pushes memory_graph_changed and memory_learned; memory_batch
     * carries change, and its fact ops subject_entity_id. */
    "memory_graph",
+   /* context_injection and load_conversation_response carry context_items,
+    * every memory item the model's context holds for the conversation, and
+    * context_items_changed pushes the set when it changes without a turn. */
+   "context_items",
 };
 
 /* The email panel's check (webui_email_panel.c); a build without the panel has

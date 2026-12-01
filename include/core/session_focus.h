@@ -54,7 +54,14 @@ typedef struct {
    bool numbered; /**< the handles are this history's conversation's */
    size_t
        rendered_bytes; /**< the items' rendered text this seam sent (0: none, or none attached) */
+   int64_t conv_id;    /**< the conversation the history holds (0: none yet) */
+   /** A WebUI session's: the item ids the history shows once the context is
+    *  in (session_focus_context_items' set), a JSON array; NULL otherwise */
+   struct json_object *context_items;
 } session_focus_turn_t;
+
+/** At most this many item ids in a set of what a history shows. */
+#define SESSION_FOCUS_CONTEXT_ITEMS_MAX 512
 
 /** Bytes per token in the estimate the prompt builder sizes a turn's
  *  additions by (and the context panel shows the items' cost by). */
@@ -115,6 +122,42 @@ void session_focus_notify(struct session *session,
                           session_focus_turn_t *turn);
 
 /**
+ * @brief The memory items the session's live history shows for @p conv_id
+ *
+ * Item ids ("fact:8502", in the vocabulary of the conversation's handles),
+ * one per handle a turn context still shows (not withdrawn, not summarized
+ * away), in handle order, at most SESSION_FOCUS_CONTEXT_ITEMS_MAX.  Empty
+ * when the live history isn't @p conv_id's.  Recorded as what the session's
+ * client was told.  Takes history_mutex; reads the conversation's stored
+ * handles (no lock held) when the session's table isn't @p conv_id's.
+ *
+ * @return A JSON array of strings (caller puts it), or NULL on allocation failure
+ */
+struct json_object *session_focus_context_items(struct session *session, int64_t conv_id);
+
+/**
+ * @brief Tell a WebUI session's client the set its live history shows for
+ *        @p conv_id (session_focus_items_client_notice), when it differs from
+ *        what the client was last told
+ *
+ * For a change outside a turn (a withdrawal); a turn tells its own set.  No
+ * lock held by the caller.
+ */
+void session_focus_tell_context_items(struct session *session, int64_t conv_id);
+
+/**
+ * @brief The client's view of the items its session's history shows changed
+ *        without a turn's context_injection: @p context_items for @p conv_id
+ *
+ * A no-op here; the WebUI replaces it.  Called with no lock held.
+ *
+ * @return Whether it went to a client (only then is it recorded as told)
+ */
+bool session_focus_items_client_notice(struct session *session,
+                                       int64_t conv_id,
+                                       struct json_object *context_items);
+
+/**
  * @brief Clear the per-turn citation state (memory citation signal): the
  *        stash, the tool-sourced set, and the earlier items citable.
  *
@@ -131,13 +174,18 @@ void session_citation_stash_clear(struct session *session);
  * to show it on).  @p states is in @p cp->focus_items order (@p n_states of
  * them), or NULL when they couldn't be told (every item is then shown as
  * new).  @p memory_tokens: an estimate of the tokens the items this turn
- * sent take (0: none sent).
+ * sent take (0: none sent).  @p context_items: the item ids the history shows
+ * after the turn (a JSON array, borrowed), or NULL when none are known; it
+ * goes only to the session's own client.
+ *
+ * @return Whether @p context_items went to the session's own client
  */
-void session_focus_client_notice(struct session *session,
+bool session_focus_client_notice(struct session *session,
                                  const composed_prompt_t *cp,
                                  const focus_item_state_t *states,
                                  int n_states,
-                                 int memory_tokens);
+                                 int memory_tokens,
+                                 struct json_object *context_items);
 
 #ifdef __cplusplus
 }

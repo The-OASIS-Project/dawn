@@ -109,6 +109,7 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `context_items` | 2026-12-01 | `context_injection` and `load_conversation_response` carry `context_items`, every memory item the model's context holds for the conversation, and the daemon pushes `context_items_changed` when that set changes without a turn (see Server Messages, `context_items_changed`). Without it, only the items of the latest `context_injection` are known. |
 | `memory_graph` | 2026-11-30 | The daemon answers `get_memory_graph` (the user's memory as ids and links; `MEMORY_DISABLED` while memory is off) and pushes `memory_graph_changed` and `memory_learned` (see Memory Management, Memory graph); `memory_batch` carries `change`, and its ops with a fact carry `subject_entity_id`. Without it, read the panel's lists and treat a `memory_batch` as "something changed". |
 | `login_expiry` | 2026-11-25 | A login ends about a week (6 to 7 days) after its last use (a message the user's own action sent; heartbeats, reconnects and automatic requests don't count), never more than 30 days after sign-in; `expires_at` (epoch seconds) is on the `session` frame, every `pong`, `GET /api/auth/status` and a `login_expiry` frame when use moves it. See How long a login lasts. |
 | `stopped_replies_saved` | 2026-11-18 | A reply the user stops (`cancel`, or `stop_other_reply` from another of their clients when the stopped turn is a WebUI client's) while it streams is saved as far as it had streamed: its `stream_end` has `reason` `"stopped"`, with `will_persist: true` when the row is saved (nothing is saved when nothing of the reply was left), and the row comes back with `stopped: true` on `message_appended`, `load_conversation_response` rows, `get_memory_fact_source_response` messages and exports. Show the saved text (it can differ from what was drawn: tags removed) and mark it stopped. Only the user's Stop does this; any other end of a turn is as before. Without it, a Stop mid-stream ends with `reason` `"error"` and saves nothing. |
@@ -1404,6 +1405,11 @@ A user row that asked about an attached email carries `email_ref` (an object:
 `account_id`, `message_id`, `from`, `subject`; see Email, Email in chat). Rows without one
 have no such field.  An assistant row the user stopped before it finished carries
 `stopped: true` (flag `stopped_replies_saved`); other rows have no such field.
+
+`context_items` (flag `context_items`): an array of item ids (`fact:8502`, in the
+vocabulary of `context_injection`'s `items[].item_id`), every memory item the restored
+history shows the model, each once; `[]` when it shows none (or the conversation is
+archived, so no history is restored).  Left out when it couldn't be read.
 
 #### `set_active_conversation`
 Re-anchor the connection's active conversation **without** replaying history — a
@@ -5300,9 +5306,24 @@ only to the user's session(s) currently viewing `conversation_id`.
          "provenance": { "conversation_id": 1000, "msg_id_start": 12, "msg_id_end": 14 }
       }
    ],
-   "filter_rejections": [ { "source_id": "mem:77", "count": 2 } ]
+   "filter_rejections": [ { "source_id": "mem:77", "count": 2 } ],
+   "context_items": ["fact:918", "entity:412"]
 }
 ```
+- `state`: the item's place in the turn: `new` (the conversation didn't show it: sent this
+  turn), `changed` (the conversation showed an older text under its handle: sent again),
+  `in_context` (shown as it is now by an earlier turn; not named this turn), `referenced`
+  (shown as it is now; named again on the turn's reference line), `left_out` (due to be
+  sent, but its line didn't go in: the size bound, a forget since it was retrieved, or a
+  context that couldn't be attached)
+- `context_items` (flag `context_items`): every memory item this client's own session
+  context holds for the conversation after this turn (what earlier turns still show, plus
+  what this turn sent), as item ids, each once, in the `item_id` vocabulary; an item there
+  can be absent from `items` (shown by an earlier turn, not retrieved this one).  Present
+  only on the `context_injection` of a turn this client's session ran: another client on
+  the same conversation holds its own context, and learns its set from its own turns,
+  `load_conversation_response` or `context_items_changed`.  Left out when it couldn't be
+  read
 - `memory_tokens`: an estimate (bytes / 4) of the tokens the items this turn sent the model
   take; `0` when it sent none (all already in context, or none found)
 - `item_id`: the row the item is, `<prefix>:<id>` with prefix `fact`, `entity`, `relation`,
@@ -5314,6 +5335,20 @@ only to the user's session(s) currently viewing `conversation_id`.
 - `item_timestamp`: unix seconds the item was learned, saved or happens (the date the model
   sees after the item's source); omitted when it has none
 - `provenance`: omitted entirely when unavailable (never a zero-stub)
+
+#### `context_items_changed`
+With `context_items`.  The memory items the model's context holds for `conversation_id`
+changed without a `context_injection`: a forget withdrew them from the session's history,
+or a turn retrieved nothing while its history changed (a compaction summarized contexts
+away, a forget it applied, rows another client added).  **Fields are at the root.**  Sent
+to the session whose history changed, only when the set differs from what it was last
+told; ignore it for a conversation not on screen.  A `conversation_reset` empties the set.
+Nothing is sent while the client is disconnected: a client that reconnects reads the set
+again with `load_conversation`.
+```json
+{ "type": "context_items_changed", "conversation_id": 1006, "context_items": ["fact:918"] }
+```
+- `context_items`: as on `context_injection` (`[]`: none)
 
 #### `memory_extraction_notice`
 DAWN stored or updated a memory during a turn.

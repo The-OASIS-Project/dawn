@@ -38,6 +38,8 @@
 #include "dawn_error.h"
 #include "memory/memory_embeddings.h"
 
+struct json_object;
+
 /* Forward declaration of session — production lives in webui_server.h but
  * this stub avoids pulling in the libwebsockets-laden full header. */
 struct session;
@@ -88,18 +90,23 @@ int memory_embeddings_embed(const char *text, float *out, int *out_dims) {
  * No-op stub.
  * ============================================================================= */
 
-void webui_broadcast_context_injection(int user_id,
+bool webui_broadcast_context_injection(int user_id,
                                        int64_t conv_id,
                                        int64_t turn_id,
                                        const focus_compose_result_t *result,
                                        const char *const *states,
-                                       int memory_tokens) {
+                                       int memory_tokens,
+                                       const struct session *turn_session,
+                                       struct json_object *context_items) {
    (void)memory_tokens;
+   (void)context_items;
    (void)user_id;
    (void)conv_id;
    (void)turn_id;
    (void)result;
    (void)states;
+   (void)turn_session;
+   return false;
 }
 
 /* The session's stable citation handles (core/focus/focus_handles.c needs the

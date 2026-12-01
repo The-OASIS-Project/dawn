@@ -1420,12 +1420,19 @@ static void withdraw_in_session(session_t *session, void *ctx) {
    };
    const withdraw_ctx_t *wc = &mine;
    pthread_mutex_lock(&session->history_mutex);
+   bool changed = false;
    if (session_turn_reads_elsewhere_locked(session)) {
       withdraw_later_locked(session, wc); /* the running turn reads it unlocked */
    } else {
-      (void)withdraw_now_locked(session, wc);
+      changed = withdraw_now_locked(session, wc);
    }
+   const int64_t conv = atomic_load(&session->history_conversation_id);
    pthread_mutex_unlock(&session->history_mutex);
+   /* Its client draws what the history shows; a kept withdrawal is told by
+    * the turn that applies it. */
+   if (changed) {
+      session_focus_tell_context_items(session, conv);
+   }
 }
 
 /* Caller holds history_mutex, as the turn's owner (or with no turn running).
