@@ -39,6 +39,7 @@
 #include "core/image_rehydrate.h"
 #include "core/job_manager.h"
 #include "core/ocp_helpers.h"
+#include "core/session_focus.h"
 #include "core/session_manager.h"
 #include "core/session_prefix.h"
 #include "core/session_stop.h"
@@ -1152,6 +1153,15 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
          json_object_object_add(resp_payload, "conversation_id", json_object_new_int64(conv.id));
          json_object_object_add(resp_payload, "messages", msg_array);
          json_object_object_add(resp_payload, "total", json_object_new_int(total_messages));
+         /* The memory items the restored history shows the model ([] when it
+          * shows none, or the session doesn't hold this conversation). */
+         {
+            json_object *items = conn->session ? session_focus_context_items(conn->session, conv.id)
+                                               : json_object_new_array();
+            if (items) {
+               json_object_object_add(resp_payload, "context_items", items);
+            }
+         }
 
          /* Conversation metadata (always included — full load, no pagination). */
          {

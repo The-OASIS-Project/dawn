@@ -267,6 +267,7 @@ call into each other: read them as one Layer-2 unit, not as separate modules wit
 | `src/image_store.c` | `session_image_hold.c` (which unbound images a live session still holds) | weak `session_images_held` |
 | `session_compaction.c` | the WebUI's compaction marker | weak `session_compaction_client_notice` |
 | `session_focus.c` | the WebUI's context panel | weak `session_focus_client_notice` |
+| `session_focus.c` (the memory items a session's history shows changed outside a turn's `context_injection`) | `webui_broadcasts.c` (`context_items_changed` to that session's browser) | weak `session_focus_items_client_notice` |
 | `src/core/ota_rollout.c` | the satellite transport | `ota_rollout_set_push_fn` |
 | `src/audio/music_player*.c` (render a track, say what changed) | its output: the WebUI stream (`webui_music.c`) or the local speaker (`music_speaker.c`) | `music_output_ops_t`, given to `music_player_create()` |
 | `src/audio/music_queue.c` (a player changed a queue) | the WebUI, which tells the tabs playing it | `music_queue_set_listener` |

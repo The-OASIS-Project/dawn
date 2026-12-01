@@ -265,6 +265,27 @@ static int s_panel_states[PANEL_STATES_MAX];
 /* The session's handle table: its conversation's (none saved yet). */
 static focus_handles_t s_table;
 static int s_panel_n = -1;
+/* The item ids the history shows, as the panel and the push were last told. */
+static char s_panel_items[256];
+static char s_pushed_items[256];
+static int64_t s_pushed_conv;
+static int s_pushed;
+/* Whether the session has a client connected to tell. */
+static bool s_client_live;
+
+bool session_focus_items_client_notice(session_t *session,
+                                       int64_t conv_id,
+                                       struct json_object *context_items) {
+   (void)session;
+   if (!s_client_live) {
+      return false;
+   }
+   s_pushed++;
+   s_pushed_conv = conv_id;
+   snprintf(s_pushed_items, sizeof(s_pushed_items), "%s",
+            json_object_to_json_string_ext(context_items, JSON_C_TO_STRING_PLAIN));
+   return true;
+}
 
 void setUp(void) {
    s = calloc(1, sizeof(*s));
@@ -281,6 +302,11 @@ void setUp(void) {
    s_rewritten = 0;
    s_compaction_notices = 0;
    s_panel_n = -1;
+   s_panel_items[0] = '\0';
+   s_pushed_items[0] = '\0';
+   s_pushed_conv = 0;
+   s_pushed = 0;
+   s_client_live = true;
    memset(s_panel_states, 0, sizeof(s_panel_states));
    memset(&s_table, 0, sizeof(s_table));
    s->focus_handles = &s_table;
@@ -1258,18 +1284,23 @@ static void test_a_closed_or_reset_session_keeps_no_summary(void) {
 
 #define ITEM_LINE "[M3 memory_fact] The dog is Ash."
 
-void session_focus_client_notice(session_t *session,
+bool session_focus_client_notice(session_t *session,
                                  const composed_prompt_t *cp,
                                  const focus_item_state_t *states,
                                  int n_states,
-                                 int memory_tokens) {
+                                 int memory_tokens,
+                                 struct json_object *context_items) {
    (void)session;
    (void)cp;
    (void)memory_tokens;
+   snprintf(s_panel_items, sizeof(s_panel_items), "%s",
+            context_items ? json_object_to_json_string_ext(context_items, JSON_C_TO_STRING_PLAIN)
+                          : "");
    s_panel_n = n_states;
    for (int i = 0; states && i < n_states && i < PANEL_STATES_MAX; i++) {
       s_panel_states[i] = states[i];
    }
+   return context_items != NULL;
 }
 
 struct focus_panel {
@@ -1485,6 +1516,132 @@ static void test_a_summarized_item_comes_back_once(void) {
    TEST_ASSERT_EQUAL_INT(1, occurrences_in(s->conversation_history, ITEM_LINE));
    TEST_ASSERT_NOT_NULL(strstr(context_at(-1), ITEM_LINE));
    s_over = false;
+   db_close();
+}
+
+/* A turn whose prompt has one retrieved item, @p item_id under @p handle. */
+static void shown_item_turn(int64_t conv, const char *q, int handle, const char *item_id) {
+   add("user", q);
+   save_question(conv, count() - 1);
+   composed_prompt_t cp = focused("", item_id);
+   cp.focus_items[0].handle = handle;
+   snprintf(cp.focus_items[0].item_id, sizeof(cp.focus_items[0].item_id), "%s", item_id);
+   session_prefix_apply_turn(s, &cp, NULL);
+   composed_prompt_free(&cp);
+   add("assistant", "A");
+}
+
+/* The memory items a history shows, as item ids: a turn tells its set with
+ * its panel; the live history's is read by the table or the stored handles;
+ * a turn context gone from the history (as a compaction removes it) shows
+ * nothing; a withdrawal outside a turn tells its client the smaller set,
+ * once. */
+static void test_the_items_a_history_shows(void) {
+   const int64_t conv = db_open_conv();
+   conv_focus_handle_t stored[2] = { { .source = "memory_fact", .item_id = "fact:12" },
+                                     { .source = "memory_fact", .item_id = "fact:80" } };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_focus_handles_assign(conv, s_user, stored, 2));
+   focus_handle_t rows[2];
+   memset(rows, 0, sizeof(rows));
+   for (int i = 0; i < 2; i++) {
+      rows[i].handle = stored[i].handle;
+      snprintf(rows[i].item_id, FOCUS_HANDLE_ITEM_ID_LEN, "%s", stored[i].item_id);
+   }
+   s_table.items = rows;
+   s_table.count = s_table.cap = 2;
+   s_table.conv_id = conv;
+   s_table.loaded = true;
+   atomic_store(&s->history_conversation_id, conv);
+
+   shown_item_turn(conv, "Q1", stored[0].handle, "fact:12");
+   TEST_ASSERT_EQUAL_STRING("[\"fact:12\"]", s_panel_items);
+   const int q1 = count() - 2;
+   shown_item_turn(conv, "Q2", stored[1].handle, "fact:80");
+   TEST_ASSERT_EQUAL_STRING("[\"fact:12\",\"fact:80\"]", s_panel_items);
+   TEST_ASSERT_EQUAL_INT(0, s_pushed); /* the panel told it */
+   /* A turn that retrieved nothing: the set it shows is unchanged, so not told. */
+   add("user", "Q3");
+   save_question(conv, count() - 1);
+   composed_prompt_t none = prompt("P", NULL, "", NULL);
+   session_prefix_apply_turn(s, &none, NULL);
+   composed_prompt_free(&none);
+   add("assistant", "A");
+   TEST_ASSERT_EQUAL_INT(0, s_pushed);
+   /* Reopened: a restore resets the table, and a turn that retrieves nothing
+    * never reloads it; the set it shows is read with the stored handles, the
+    * same as the load told, so nothing is pushed. */
+   s_table.conv_id = 0;
+   s_table.count = 0;
+   struct json_object *loaded = session_focus_context_items(s, conv);
+   TEST_ASSERT_EQUAL_STRING("[\"fact:12\",\"fact:80\"]",
+                            json_object_to_json_string_ext(loaded, JSON_C_TO_STRING_PLAIN));
+   json_object_put(loaded);
+   add("user", "Q3b");
+   save_question(conv, count() - 1);
+   none = prompt("P", NULL, "", NULL);
+   session_prefix_apply_turn(s, &none, NULL);
+   composed_prompt_free(&none);
+   add("assistant", "A");
+   TEST_ASSERT_EQUAL_INT(0, s_pushed);
+   s_table.conv_id = conv;
+   /* Caught up on a turn another session added: the table is this
+    * conversation's but hasn't loaded fact:80's handle.  The stored handles
+    * name it, at a load and at a turn that retrieves nothing. */
+   s_table.count = 1;
+   loaded = session_focus_context_items(s, conv);
+   TEST_ASSERT_EQUAL_STRING("[\"fact:12\",\"fact:80\"]",
+                            json_object_to_json_string_ext(loaded, JSON_C_TO_STRING_PLAIN));
+   json_object_put(loaded);
+   add("user", "Q3c");
+   save_question(conv, count() - 1);
+   none = prompt("P", NULL, "", NULL);
+   session_prefix_apply_turn(s, &none, NULL);
+   composed_prompt_free(&none);
+   add("assistant", "A");
+   TEST_ASSERT_EQUAL_INT(0, s_pushed);
+   s_table.count = 2;
+
+   struct json_object *ids = session_focus_context_items(s, conv);
+   TEST_ASSERT_EQUAL_STRING("[\"fact:12\",\"fact:80\"]",
+                            json_object_to_json_string_ext(ids, JSON_C_TO_STRING_PLAIN));
+   json_object_put(ids);
+   /* A table that isn't this conversation's (a restore drops it): the stored
+    * handles name them. */
+   s_table.conv_id = 0;
+   ids = session_focus_context_items(s, conv);
+   TEST_ASSERT_EQUAL_STRING("[\"fact:12\",\"fact:80\"]",
+                            json_object_to_json_string_ext(ids, JSON_C_TO_STRING_PLAIN));
+   json_object_put(ids);
+   s_table.conv_id = conv;
+   /* Another conversation, or none: nothing. */
+   ids = session_focus_context_items(s, conv + 1);
+   TEST_ASSERT_EQUAL_STRING("[]", json_object_to_json_string_ext(ids, JSON_C_TO_STRING_PLAIN));
+   json_object_put(ids);
+
+   /* Q1's context summarized away: fact:12 no longer shows. */
+   json_object_array_del_idx(s->conversation_history, (size_t)q1, 2);
+   /* No client connected: not told, so not recorded as told. */
+   s_client_live = false;
+   session_focus_tell_context_items(s, conv);
+   TEST_ASSERT_EQUAL_INT(0, s_pushed);
+   s_client_live = true;
+   session_focus_tell_context_items(s, conv);
+   TEST_ASSERT_EQUAL_INT(1, s_pushed);
+   TEST_ASSERT_EQUAL_INT64(conv, s_pushed_conv);
+   TEST_ASSERT_EQUAL_STRING("[\"fact:80\"]", s_pushed_items);
+
+   /* Forgotten: withdrawn from the live history, and told. */
+   forget_item("fact:80");
+   TEST_ASSERT_EQUAL_INT(SUCCESS, session_withdraw_forgotten(s_user, false));
+   TEST_ASSERT_EQUAL_INT(2, s_pushed);
+   TEST_ASSERT_EQUAL_STRING("[]", s_pushed_items);
+   /* Nothing changed since: not told again. */
+   session_focus_tell_context_items(s, conv);
+   TEST_ASSERT_EQUAL_INT(2, s_pushed);
+
+   atomic_store(&s->history_conversation_id, 0);
+   s_table.items = NULL;
+   s_table.count = s_table.cap = 0;
    db_close();
 }
 
@@ -2383,6 +2540,7 @@ int main(void) {
    RUN_TEST(test_a_summary_is_stored_as_sent);
    RUN_TEST(test_older_summaries_are_restored_once);
    RUN_TEST(test_citation_map_and_citable_items);
+   RUN_TEST(test_the_items_a_history_shows);
    RUN_TEST(test_the_real_head_and_frame_read_back);
    RUN_TEST(test_handles_of_another_conversation_go_unnumbered);
    RUN_TEST(test_no_history_still_tells_the_panel);

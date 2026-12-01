@@ -94,16 +94,21 @@ bool webui_session_tts_enabled(struct session *session) {
    return false;
 }
 
-void webui_broadcast_context_injection(int user_id,
+bool webui_broadcast_context_injection(int user_id,
                                        int64_t conv_id,
                                        int64_t turn_id,
                                        const focus_compose_result_t *result,
                                        const char *const *states,
-                                       int memory_tokens) {
+                                       int memory_tokens,
+                                       const struct session *turn_session,
+                                       struct json_object *context_items) {
    (void)memory_tokens;
+   (void)context_items;
    (void)user_id;
    (void)conv_id;
    (void)turn_id;
    (void)result;
    (void)states;
+   (void)turn_session;
+   return false;
 }

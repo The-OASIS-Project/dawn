@@ -746,6 +746,7 @@ void webui_broadcast_memory_proposals_changed(int user_id);
  * core/focus/focus_source.h.  The broadcast helper takes a `const` pointer
  * — caller still owns the struct and its heap. */
 struct focus_compose_result_s;
+struct json_object;
 typedef struct focus_compose_result_s focus_compose_result_t;
 
 /**
@@ -798,13 +799,17 @@ typedef struct focus_compose_result_s focus_compose_result_t;
  * @param states     Each item's place by name, parallel to
  *                   result->candidates; NULL: every item "new"
  * @param memory_tokens Estimated tokens of the items this turn sent
+ * @param context_items The item ids the turn's history shows after it (a JSON
+ *                      array, borrowed), or NULL to leave the field out
  */
-void webui_broadcast_context_injection(int user_id,
+bool webui_broadcast_context_injection(int user_id,
                                        int64_t conv_id,
                                        int64_t turn_id,
                                        const focus_compose_result_t *result,
                                        const char *const *states,
-                                       int memory_tokens);
+                                       int memory_tokens,
+                                       const struct session *turn_session,
+                                       struct json_object *context_items);
 
 /**
  * @brief Push the validated cited item_ids for a turn to the browser.
