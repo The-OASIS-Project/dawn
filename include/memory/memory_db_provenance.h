@@ -173,6 +173,17 @@ int memory_db_facts_get_sources(int user_id,
                                 int64_t *out_ends);
 
 /**
+ * @brief The canonical subject entity of each of the user's facts @p fact_ids
+ *        (0: none, or not the user's fact), in one read.
+ * @param out_entity_ids Output, parallel to @p fact_ids
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_facts_get_subjects(int user_id,
+                                 const int64_t *fact_ids,
+                                 int n,
+                                 int64_t *out_entity_ids);
+
+/**
  * @brief Batch-fetch provenance for up to `n` relations.
  *
  * Same semantics as memory_db_facts_get_sources but for `memory_relations`.

@@ -388,7 +388,7 @@ int memory_db_conversations_forget(int user_id,
    if (d.facts + d.outdated + d.restored > 0) {
       memory_embeddings_invalidate_cache_for_user(user_id); /* another user's copy stays */
    }
-   memory_consolidation_touched_notify(user_id, &touched);
+   memory_consolidation_touched_notify(user_id, &touched, MEMORY_CONSOLIDATION_FORGOTTEN);
    if (deleted_out) {
       *deleted_out = d;
    }
@@ -610,7 +610,7 @@ int memory_db_fact_forget(int64_t fact_id, int user_id, memory_forget_result_t *
       }
       memory_embeddings_invalidate_cache_for_user(user_id);
       /* Off the lock: the batches whose record changed, to their tabs. */
-      memory_consolidation_touched_notify(user_id, &touched);
+      memory_consolidation_touched_notify(user_id, &touched, MEMORY_CONSOLIDATION_FORGOTTEN);
    } else if (out) {
       memset(out, 0, sizeof(*out));
    }

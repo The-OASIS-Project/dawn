@@ -1189,7 +1189,7 @@ int main(int argc, char *argv[]) {
          block = focus_incremental_render(cp.focus_items, &sel, false);
       }
       focus_selection_free(&sel);
-      session_focus_client_notice(s_dispatch, &cp, NULL, 0);
+      session_focus_client_notice(s_dispatch, &cp, NULL, 0, 0);
    }
    composed_prompt_free(&cp);
 

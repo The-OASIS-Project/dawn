@@ -310,6 +310,8 @@ static int fact_adapter_query(int user_id,
    for (int i = 0; i < kept; i++)
       fact_ids[i] = facts[i].id;
    memory_db_facts_get_sources(user_id, fact_ids, kept, conv_ids, starts, ends);
+   int64_t subjects[10] = { 0 };
+   memory_db_facts_get_subjects(user_id, fact_ids, kept, subjects);
 
    focus_candidate_t *out = calloc((size_t)kept, sizeof(*out));
    if (out == NULL) {
@@ -341,6 +343,7 @@ static int fact_adapter_query(int user_id,
       out[produced].provenance.msg_id_start = starts[i];
       out[produced].provenance.msg_id_end = ends[i];
       out[produced].kind = memory_fact_kind_word(&facts[i]);
+      out[produced].entity_id = subjects[i];
       produced++;
    }
 
@@ -832,6 +835,8 @@ static int relation_adapter_query(int user_id,
          if (outside_is_tainted(rels[i].outside)) {
             out[produced].kind = OUTSIDE_MARKER_ITEM_KIND;
          }
+         /* The subject as matched: a canonical entity. */
+         out[produced].entity_id = subjects[s].entity_id;
          if (produced < prod_id_cap)
             produced_relation_ids[produced] = rels[i].id;
          produced++;

@@ -283,6 +283,37 @@ int memory_db_facts_get_sources(int user_id,
                             out_ends);
 }
 
+int memory_db_facts_get_subjects(int user_id,
+                                 const int64_t *fact_ids,
+                                 int n,
+                                 int64_t *out_entity_ids) {
+   if (!fact_ids || !out_entity_ids || n <= 0) {
+      return MEMORY_DB_FAILURE;
+   }
+   memset(out_entity_ids, 0, (size_t)n * sizeof(*out_entity_ids));
+   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(s_db.db,
+                               "SELECT COALESCE(e.canonical_id, e.id) FROM memory_facts f JOIN "
+                               "memory_entities e ON e.id = f.subject_entity_id AND e.user_id = "
+                               "f.user_id WHERE f.user_id = ?1 AND f.id = ?2",
+                               -1, &st, NULL);
+   for (int i = 0; rc == SQLITE_OK && i < n; i++) {
+      sqlite3_reset(st);
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, fact_ids[i]);
+      const int step = sqlite3_step(st);
+      if (step == SQLITE_ROW) {
+         out_entity_ids[i] = sqlite3_column_int64(st, 0);
+      } else if (step != SQLITE_DONE) {
+         rc = step;
+      }
+   }
+   sqlite3_finalize(st);
+   AUTH_DB_UNLOCK();
+   return rc == SQLITE_OK ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+}
+
 int memory_db_relations_get_sources(int user_id,
                                     const int64_t *relation_ids,
                                     int n,

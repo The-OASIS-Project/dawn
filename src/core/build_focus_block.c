@@ -322,7 +322,8 @@ int build_focus_block(session_t *session,
 void session_focus_client_notice(session_t *session,
                                  const composed_prompt_t *cp,
                                  const focus_item_state_t *states,
-                                 int n_states) {
+                                 int n_states,
+                                 int memory_tokens) {
    if (cp == NULL || cp->focus_panel == NULL || cp->focus_panel_free != focus_panel_free) {
       return;
    }
@@ -347,6 +348,7 @@ void session_focus_client_notice(session_t *session,
    for (int i = 0; names && i < n; i++) {
       names[i] = focus_item_state_name(states ? states[i] : FOCUS_ITEM_NEW);
    }
-   webui_broadcast_context_injection(panel->user_id, conv, panel->turn_id, &panel->result, names);
+   webui_broadcast_context_injection(panel->user_id, conv, panel->turn_id, &panel->result, names,
+                                     memory_tokens);
    free(names);
 }

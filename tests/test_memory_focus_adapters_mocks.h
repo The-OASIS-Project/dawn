@@ -50,6 +50,7 @@ typedef struct {
    /* Facts */
    memory_fact_t facts[MOCK_MAX_FACTS];
    memory_provenance_t fact_provenance[MOCK_MAX_FACTS];
+   int64_t fact_subject[MOCK_MAX_FACTS]; /* canonical subject entity (0: none) */
    int fact_count;
 
    /* Entities */

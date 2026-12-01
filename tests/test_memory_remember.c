@@ -58,6 +58,23 @@ extern int64_t g_stub_turn_conv;
 static session_t s_session;
 static int s_user;
 
+/* The graph pushes (strong over the store's no-ops). */
+static int s_graph_pushes;
+static int s_learned_calls;
+static int s_learned_n;
+
+void memory_graph_changed_notify(int user_id) {
+   (void)user_id;
+   s_graph_pushes++;
+}
+
+void memory_learned_notify(int user_id, const int64_t *fact_ids, int n) {
+   (void)user_id;
+   (void)fact_ids;
+   s_learned_calls++;
+   s_learned_n = n;
+}
+
 static char *remember(const char *fact) {
    char value[256];
    snprintf(value, sizeof(value), "%s", fact);
@@ -239,6 +256,35 @@ void test_forget_tells_a_replacement_from_a_duplicate(void) {
    r = forget(dup, "duplicate_of", keep);
    TEST_ASSERT_NOT_NULL(strstr(r, "wasn't found")); /* the kept fact is gone: refused */
    free(r);
+}
+
+/* A forget of several facts is one operation: the graph is told once.  A
+ * remember that stores is told as learned (that push alone); a restated one,
+ * not at all. */
+void test_graph_pushes_once_per_operation(void) {
+   s_graph_pushes = 0;
+   s_learned_calls = 0;
+   free(remember("My boat is a sloop"));
+   TEST_ASSERT_EQUAL_INT(1, s_learned_calls);
+   TEST_ASSERT_EQUAL_INT(1, s_learned_n);
+   TEST_ASSERT_EQUAL_INT(0, s_graph_pushes);
+   free(remember("My boat is a sloop"));
+   TEST_ASSERT_EQUAL_INT(1, s_learned_calls);
+   TEST_ASSERT_EQUAL_INT(0, s_graph_pushes);
+
+   free(remember("My kite is red"));
+   free(remember("My hat is green"));
+   const int64_t a = fact_id_of("My boat is a sloop");
+   const int64_t b = fact_id_of("My kite is red");
+   const int64_t c = fact_id_of("My hat is green");
+   TEST_ASSERT_TRUE(a > 0 && b > 0 && c > 0);
+   char value[96];
+   snprintf(value, sizeof(value), "%lld,%lld,%lld", (long long)a, (long long)b, (long long)c);
+   int respond = 0;
+   s_graph_pushes = 0;
+   free(memoryCallback("forget", value, &respond));
+   TEST_ASSERT_EQUAL_INT64(0, fact_id_of("My kite is red"));
+   TEST_ASSERT_EQUAL_INT(1, s_graph_pushes);
 }
 
 /* 'replaced_by' is what 'duplicate_of' was called before: still a merge. */
@@ -639,6 +685,7 @@ int main(void) {
    RUN_TEST(test_remember_past_the_waiting_limit_is_refused_and_not_stored);
    RUN_TEST(test_forget_tells_a_replacement_from_a_duplicate);
    RUN_TEST(test_forget_replaced_by_still_merges);
+   RUN_TEST(test_graph_pushes_once_per_operation);
    RUN_TEST(test_forget_refuses_conflicting_or_malformed_keepers);
    RUN_TEST(test_list_merged_and_restore);
    RUN_TEST(test_forget_reports_already_merged);

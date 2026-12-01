@@ -109,6 +109,7 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `memory_graph` | 2026-11-30 | The daemon answers `get_memory_graph` (the user's memory as ids and links; `MEMORY_DISABLED` while memory is off) and pushes `memory_graph_changed` and `memory_learned` (see Memory Management, Memory graph); `memory_batch` carries `change`, and its ops with a fact carry `subject_entity_id`. Without it, read the panel's lists and treat a `memory_batch` as "something changed". |
 | `login_expiry` | 2026-11-25 | A login ends about a week (6 to 7 days) after its last use (a message the user's own action sent; heartbeats, reconnects and automatic requests don't count), never more than 30 days after sign-in; `expires_at` (epoch seconds) is on the `session` frame, every `pong`, `GET /api/auth/status` and a `login_expiry` frame when use moves it. See How long a login lasts. |
 | `stopped_replies_saved` | 2026-11-18 | A reply the user stops (`cancel`, or `stop_other_reply` from another of their clients when the stopped turn is a WebUI client's) while it streams is saved as far as it had streamed: its `stream_end` has `reason` `"stopped"`, with `will_persist: true` when the row is saved (nothing is saved when nothing of the reply was left), and the row comes back with `stopped: true` on `message_appended`, `load_conversation_response` rows, `get_memory_fact_source_response` messages and exports. Show the saved text (it can differ from what was drawn: tags removed) and mark it stopped. Only the user's Stop does this; any other end of a turn is as before. Without it, a Stop mid-stream ends with `reason` `"error"` and saves nothing. |
 | `memory_batches` | 2026-11-03 | The daemon records what memory learned per batch and answers `list_memory_batches`, `undo_memory_batch` and `keep_memory_op`, and pushes `memory_batch` (see Memory Management, Consolidation). Advertised while memory is enabled; a build without the WebUI never advertises it. Without it, offer no marker, Learned tab or undo. |
@@ -1393,6 +1394,12 @@ Response: `load_conversation_response`
 The response's `llm_settings.model` is `""` when the conversation stores no model and is
 not on the default type and provider: it runs that type's or provider's own default.
 
+`context_tokens` and `context_max`: the conversation's context use as its last turn ended
+(the session's own prompt against its model's window), stored by the daemon at the end of
+every WebUI turn; both are left out when the conversation was never measured.  A client
+can no longer set them (`update_context` was removed on 2026-11-30; a daemon from before
+needs it sent from the `context` frame).
+
 A user row that asked about an attached email carries `email_ref` (an object:
 `account_id`, `message_id`, `from`, `subject`; see Email, Email in chat). Rows without one
 have no such field.  An assistant row the user stopped before it finished carries
@@ -1614,20 +1621,6 @@ persist the **assistant's final answer** (role `assistant`).
   double-write. `system`/`tool` roles are rejected outright (daemon-owned).
 
 Response: `save_message_response`
-
-#### `update_context`
-Update context token counts for a conversation in the database.
-```json
-{
-   "type": "update_context",
-   "payload": {
-      "conversation_id": 42,
-      "context_tokens": 1500,
-      "context_max": 8192
-   }
-}
-```
-No response (fire-and-forget).
 
 #### `lock_conversation_llm`
 Store a new conversation's LLM settings with its first message (only while it has none).
@@ -2113,6 +2106,9 @@ merged into it:
   Tag a row only when they differ from the batch's.  A stored fact's own taint is read from the
   fact.
 - `fact_id`: the op's own fact; absent or `null` for `closed`, `linked` and `pref_set`.
+- `subject_entity_id`: with `memory_graph`, the canonical entity the op's fact is about as it
+  is now (`null` when the op has no fact, the fact has no subject, or it is gone).  `entity_id`
+  keeps its meaning: the entity the op itself named.
 - `text`: the op's item when it was recorded: fact text, a relation as "subject predicate
   object", an entity name, a preference as "category: value"; `null` for a candidate dropped
   because the user forgot it.
@@ -2220,9 +2216,94 @@ suggestion removes that row).  Replace a batch already shown by `batch_id`.
 
 A batch a forget removed (its conversation forgotten) comes as its id alone:
 ```json
-{"type": "memory_batch", "payload": {"batch_id": 412, "removed": true}}
+{"type": "memory_batch", "payload": {"batch_id": 412, "removed": true, "change": "removed"}}
 ```
 Drop it (its row and its conversation marker) wherever it is shown.
+
+With `memory_graph`, the payload carries `change`, what happened: `recorded` (a batch was
+recorded) · `undone` (an undo) · `kept` (a Keep) · `forgotten` (a forget, a conversation made
+private or deleted, removed rows of it) · `deleted` (a preference or entity delete removed rows
+of it) · `removed` (the batch is gone: always with `removed: true`, whatever removed it).
+
+#### Memory graph
+
+With `memory_graph` advertised.  The shape of the user's memory, ids and links only (no text),
+for a client to draw; it reads the text it shows through the other memory requests.
+
+##### `get_memory_graph`
+```json
+{"type": "get_memory_graph", "payload": {"limit": 2100, "facts_per_entity": 24, "req": "g1"}}
+```
+- `limit`: nodes (entities, facts and summaries) at most; default 2100, clamped to 100–10000.
+- `facts_per_entity`: facts sent per entity at most, best first; default 24, `0` for all.
+
+Built off the socket thread; the reply comes when it is done.  A request that arrives while a
+build for the same user runs waits for the next build (which starts after it), and every
+request gets its own reply with its own `req`.
+
+```json
+{
+   "type": "get_memory_graph_response",
+   "payload": {
+      "success": true,
+      "req": "g1",
+      "version": "<opaque>",
+      "truncated": true,
+      "entities":  [{"item_id": "entity:1", "self": true, "fact_count": 3709,
+                     "fact_ids": ["fact:8502"]}],
+      "facts":     [{"item_id": "fact:8502", "conversation_id": 2162}],
+      "relations": [{"item_id": "relation:77", "a": "entity:412", "b": "entity:90",
+                     "fact_id": "fact:9004", "conversation_id": 2162}],
+      "summaries": [{"item_id": "summary:31", "conversation_id": 2162}],
+      "similar":   [{"a": "fact:9120", "b": "fact:7714"}]
+   }
+}
+```
+- What is live: the facts the Memory panel lists (current, not expired), canonical entities
+  (a fact or relation on an alias is reported on its canonical entity), every summary, and the
+  open relations whose two ends are distinct entities in `entities` (a relation to a value, not
+  an entity, is left out).
+- `entities`: the user's own entity first (`self: true`, only on it), then by rank.
+  `fact_count` is the entity's true number of live facts, not how many are sent; `fact_ids`
+  are its facts in `facts`.
+- `conversation_id` (facts, relations, summaries) and `fact_id` (relations) are left out when
+  there is none; a relation's `fact_id` only names a fact in `facts`.
+- `similar`: for each node nothing else links (no entity, no other node from its conversation,
+  no relation), its nearest neighbour by embedding among the nodes sent: facts and summaries
+  with each other, entities with entities.  One pair per such node; none for a node with no
+  embedding.  A hint for layout, not a relation.
+- `truncated`: some live node was left out.  Past `limit`, the selection is: the user's own
+  entity; entities by live facts and open relations, up to 30% of the budget; their facts in
+  turn, one each per round, up to 45%; summaries, newest first, up to 15%; facts with no entity,
+  newest first, up to 10%; a share a kind doesn't use passes to the next; what is left goes to
+  more entities with links, more facts, more summaries, then entities nothing names.
+- `version`: opaque.  It changes with every memory change the daemon pushes, and a new one
+  after a restart; equal to a push's means nothing changed since the read.  Not a hash of the
+  content: compare for equality only.
+- An empty memory is `success: true` with empty arrays.
+
+Errors: `{success: false, error_code, error, req?}` with `error_code` `MEMORY_DISABLED`
+(`[memory] enabled` is off: never an empty graph), `BUSY` (too many requests wait for this
+user's build already, or too many users' builds run: ask again shortly) or `FAILED`.
+
+##### `memory_graph_changed` (push)
+```json
+{"type": "memory_graph_changed", "payload": {"version": "<opaque>"}}
+```
+To every browser tab of the user, once per operation that changed memory: a batch recorded,
+undone or kept; a forget, restore, merge or contact change by the model; a delete, merge,
+restore, link, unlink, approved proposal, import or delete-all in the Memory panel; a
+conversation deleted or made private; a note's memory link written or removed; a contact
+creating an entity; the nightly maintenance.  Each push carries a new `version`; read the graph
+again when it differs from the one your read returned.  A request sent after a push is answered
+by a build that starts after it.
+
+##### `memory_learned` (push)
+```json
+{"type": "memory_learned", "payload": {"item_ids": ["fact:9201"], "version": "<opaque>"}}
+```
+A `remember` stored new facts (not a fact it already knew): the facts, and the version after
+them.  Sent instead of `memory_graph_changed` for that change.  The facts have no entity yet.
 
 #### `export_memories`
 The user's memories, for a backup or for another assistant.
@@ -5007,12 +5088,19 @@ Context window token usage update.
       "current": 1500,
       "max": 8192,
       "usage": 18.3,
-      "threshold": 80.0
+      "threshold": 80.0,
+      "conversation_id": 2166
    }
 }
 ```
 - `usage`: Percentage of context used
 - `threshold`: Compaction threshold percentage
+- `conversation_id`: the conversation these numbers are for; omitted when not known. A turn can
+  end after the tab switched conversations: ignore a frame naming a conversation you aren't showing.
+
+Sent at the end of a turn with that session's own numbers (its last prompt and its model's
+window), which the daemon also stores on the turn's conversation for
+`load_conversation_response`.  None follows a `load_conversation`: read the response.
 
 #### `context_compacted`
 Notification after automatic context compaction.
@@ -5197,9 +5285,12 @@ only to the user's session(s) currently viewing `conversation_id`.
    "user_id": 3,
    "conversation_id": 1006,
    "turn_id": 42,
+   "memory_tokens": 310,
    "items": [
       {
-         "source_id": "mem:918",
+         "source_id": "memory_fact",
+         "item_id": "fact:918",
+         "entity_id": "entity:412",
          "source_type": "internal",
          "text": "...",
          "score": 0.82,
@@ -5212,6 +5303,13 @@ only to the user's session(s) currently viewing `conversation_id`.
    "filter_rejections": [ { "source_id": "mem:77", "count": 2 } ]
 }
 ```
+- `memory_tokens`: an estimate (bytes / 4) of the tokens the items this turn sent the model
+  take; `0` when it sent none (all already in context, or none found)
+- `item_id`: the row the item is, `<prefix>:<id>` with prefix `fact`, `entity`, `relation`,
+  `summary`, `calendar_occ` or `document_chunk` (the same vocabulary as `context_citations` and
+  `get_memory_graph`); `""` for an item that is not citeable (external text without a row id)
+- `entity_id`: on a `fact` or `relation` item, the canonical entity it is about (its
+  subject), as `entity:<id>`; omitted when it has none.  An `entity` item is its own `item_id`
 - `source_type`: `internal`, `external`, or `user-content`
 - `item_timestamp`: unix seconds the item was learned, saved or happens (the date the model
   sees after the item's source); omitted when it has none
@@ -5243,9 +5341,17 @@ The conversation isn't named (it may be another user's, or private); the daemon 
 `LLM binding` line names it.
 
 #### `memory_batch`
-A consolidation batch recorded, undone, kept from, or changed by a forget: the batch object, to every
-browser tab of the user; one a forget removed: `{"batch_id", "removed": true}`. See Memory
-Management, Consolidation.
+A consolidation batch recorded, undone, kept from, or changed by a forget or a delete: the batch
+object, to every browser tab of the user; one a forget removed: `{"batch_id", "removed": true}`.
+Both carry `change` (with `memory_graph`). See Memory Management, Consolidation.
+
+#### `memory_graph_changed`
+The user's memory changed (one push per operation, however many batches it touched).  See
+Memory Management, Memory graph.
+
+#### `memory_learned`
+A `remember` stored new facts, in place of `memory_graph_changed` for that change.  See Memory
+Management, Memory graph.
 
 #### `memory_proposals_changed`
 The count of pending memory proposals changed (signal to refresh a proposals view).
@@ -5632,7 +5738,6 @@ Satellites also receive the same streaming messages as WebUI clients:
 | `export_conversation` | `export_conversation_response` |
 | `search_conversations` | `search_conversations_response` |
 | `save_message` | `save_message_response` |
-| `update_context` | *(no response)* |
 | `lock_conversation_llm` | `lock_conversation_llm_response` |
 | `continue_conversation` | `continue_conversation_response` |
 | `clear_session` | `clear_session_response` |
@@ -5654,6 +5759,7 @@ Satellites also receive the same streaming messages as WebUI clients:
 | `delete_all_memories` | `delete_all_memories_response` |
 | `list_memory_superseded` | `list_memory_superseded_response` |
 | `restore_memory_fact` | `restore_memory_fact_response` |
+| `get_memory_graph` | `get_memory_graph_response` (when the build ends) |
 | `list_memory_batches` | `list_memory_batches_response` |
 | `undo_memory_batch` | `undo_memory_batch_response` (when the worker ends) |
 | `keep_memory_op` | `keep_memory_op_response` (when the worker ends) |
@@ -5773,6 +5879,7 @@ All `*_response` messages follow a common pattern:
 | `src/webui/webui_messaging.c` | Messaging channels |
 | `src/webui/webui_always_on.c` | Always-on voice (server-side VAD and wake word) |
 | `src/webui/webui_memory_batches.c` | What memory learned per batch: list, undo, keep (the Learned tab, the marker) |
+| `src/webui/webui_memory_graph.c` | The memory graph read and its pushes (`memory_graph_changed`, `memory_learned`) |
 | `src/webui/webui_admin.c` | User management (CRUD, unlock) |
 | `src/webui/webui_session.c` | Session list and revocation |
 | `src/webui/webui_settings.c` | Personal user settings |

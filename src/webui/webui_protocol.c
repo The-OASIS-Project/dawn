@@ -84,6 +84,10 @@ static const char *const s_features[] = {
     * than 30 days after sign-in; expires_at is on the session frame, every
     * pong and /api/auth/status. */
    "login_expiry",
+   /* get_memory_graph answers (MEMORY_DISABLED while memory is off), and the
+    * daemon pushes memory_graph_changed and memory_learned; memory_batch
+    * carries change, and its fact ops subject_entity_id. */
+   "memory_graph",
 };
 
 /* The email panel's check (webui_email_panel.c); a build without the panel has

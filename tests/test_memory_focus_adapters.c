@@ -249,6 +249,7 @@ static void test_fact_adapter_shape(void) {
    s_mock.fact_provenance[0] = (memory_provenance_t){ .conv_id = 42,
                                                       .msg_id_start = 304,
                                                       .msg_id_end = 304 };
+   s_mock.fact_subject[0] = 77; /* its subject, canonical */
    s_mock.fact_count = 1;
 
    TEST_ASSERT_EQUAL_INT(SUCCESS, memory_focus_adapters_register_all());
@@ -269,6 +270,7 @@ static void test_fact_adapter_shape(void) {
    TEST_ASSERT_EQUAL_INT64(42, fc->provenance.conv_id);
    TEST_ASSERT_EQUAL_INT64(304, fc->provenance.msg_id_start);
    TEST_ASSERT_EQUAL_STRING("told", fc->kind);
+   TEST_ASSERT_EQUAL_INT64(77, fc->entity_id);
    focus_result_free(&result);
 }
 
@@ -994,8 +996,11 @@ static void test_relation_round_robin(void) {
       if (strcmp(result.candidates[i].source_id, "memory_relation") != 0)
          continue;
       const char *p = strstr(result.candidates[i].text, "obj_");
-      if (p && p[4] >= '1' && p[4] <= '3')
+      if (p && p[4] >= '1' && p[4] <= '3') {
          subj_counts[p[4] - '0']++;
+         /* Each relation names its subject entity. */
+         TEST_ASSERT_EQUAL_INT64(p[4] - '0', result.candidates[i].entity_id);
+      }
    }
    /* 4 = floor(4/3)*3 + remainder 1 → subjects[0]=2, subjects[1]=1, subjects[2]=1. */
    /* Subject 1 (top similarity) gets 2; subjects 2 & 3 get 1 each. */

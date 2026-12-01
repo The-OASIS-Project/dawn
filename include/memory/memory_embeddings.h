@@ -241,6 +241,49 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
                                           int *out_count);
 
 /**
+ * @brief Copy the vectors of @p ids out of a set: each one found in @p src_ids
+ *        into its place in @p out_embs, its norm into @p out_norms; one not
+ *        found gets norm 0 (no vector).  Pure; for unit tests too.
+ * @param out_embs  Caller-allocated, @p n * @p dims floats
+ * @param out_norms Caller-allocated, @p n floats
+ * @return SUCCESS, or FAILURE on bad arguments or out of memory
+ */
+int memory_embeddings_gather(const int64_t *src_ids,
+                             const float *src_embs,
+                             const float *src_norms,
+                             int src_n,
+                             int dims,
+                             const int64_t *ids,
+                             int n,
+                             float *out_embs,
+                             float *out_norms);
+
+/**
+ * @brief The cached embeddings of the user's facts @p ids (memory_embeddings_gather
+ *        over the per-user fact cache, loaded if needed).  A fact the cache
+ *        doesn't hold, or a cache of another dimension than @p dims, gives norm 0.
+ * @return SUCCESS, or FAILURE when the cache can't be loaded
+ */
+int memory_embeddings_fact_vectors(int user_id,
+                                   const int64_t *ids,
+                                   int n,
+                                   int dims,
+                                   float *out_embs,
+                                   float *out_norms);
+
+/**
+ * @brief The cached embeddings of the user's canonical entities @p ids, as
+ *        memory_embeddings_fact_vectors does for facts (the entity cache).
+ * @return SUCCESS, or FAILURE when the cache can't be loaded
+ */
+int memory_embeddings_entity_vectors(int user_id,
+                                     const int64_t *ids,
+                                     int n,
+                                     int dims,
+                                     float *out_embs,
+                                     float *out_norms);
+
+/**
  * @brief Perform hybrid keyword + vector search
  *
  * Combines keyword search scores with vector cosine similarity.

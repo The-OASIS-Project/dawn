@@ -52,7 +52,13 @@ typedef struct {
    int *visible;          /**< handles the history shows (sorted), for citing */
    int n_visible;
    bool numbered; /**< the handles are this history's conversation's */
+   size_t
+       rendered_bytes; /**< the items' rendered text this seam sent (0: none, or none attached) */
 } session_focus_turn_t;
+
+/** Bytes per token in the estimate the prompt builder sizes a turn's
+ *  additions by (and the context panel shows the items' cost by). */
+#define SESSION_FOCUS_BYTES_PER_TOKEN 4
 
 /**
  * @brief The items part of the turn's context in @p hist (caller holds the
@@ -124,12 +130,14 @@ void session_citation_stash_clear(struct session *session);
  * A no-op here; the WebUI replaces it (a surface without a panel has nothing
  * to show it on).  @p states is in @p cp->focus_items order (@p n_states of
  * them), or NULL when they couldn't be told (every item is then shown as
- * new).
+ * new).  @p memory_tokens: an estimate of the tokens the items this turn
+ * sent take (0: none sent).
  */
 void session_focus_client_notice(struct session *session,
                                  const composed_prompt_t *cp,
                                  const focus_item_state_t *states,
-                                 int n_states);
+                                 int n_states,
+                                 int memory_tokens);
 
 #ifdef __cplusplus
 }

@@ -27,6 +27,7 @@
 
 #include "logging.h"
 #include "memory/memory_db.h"
+#include "memory/memory_graph.h"
 #include "webui/webui_handlers.h"
 #include "webui/webui_internal.h"
 #include "webui/webui_server.h"
@@ -101,6 +102,7 @@ void handle_restore_memory_fact(ws_connection_t *conn, struct json_object *paylo
    /* An older value back beside the newer one: the user may want to forget one. */
    json_object_object_add(out, "both_current", json_object_new_boolean(rr.replaced));
    if (rc == MEMORY_DB_SUCCESS) {
+      memory_graph_changed_notify(conn->auth_user_id);
       OLOG_INFO("WebUI: User %d restored memory fact %lld", conn->auth_user_id, (long long)fact_id);
    } else {
       json_object_object_add(out, "error",

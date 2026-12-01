@@ -117,8 +117,6 @@ static struct {
    bool local_context_querying;       /* True if a thread is currently doing HTTP refresh */
    time_t local_context_queried_at;   /* When context was last queried (for TTL) */
    uint32_t local_context_generation; /* Incremented on invalidation, detects stale writes */
-   int last_prompt_tokens;            /* Last known prompt tokens (for WebUI) */
-   int last_context_size;             /* Last known context size (for WebUI) */
 
    /* OpenRouter /api/v1/models catalog cache (used only under gateway mode) */
    openrouter_model_entry_t or_models[LLM_CONTEXT_OPENROUTER_MAX_MODELS];
@@ -136,8 +134,6 @@ static struct {
    .local_context_querying = false,
    .local_context_queried_at = 0,
    .local_context_generation = 0,
-   .last_prompt_tokens = 0,
-   .last_context_size = 0,
    .or_model_count = 0,
    .or_queried = false,
    .or_querying = false,
@@ -956,12 +952,6 @@ void llm_context_update_usage(uint32_t session_id, const llm_usage_report_t *usa
       float threshold = llm_context_hard_threshold();
       float threshold_pct = threshold * 100.0f;
 
-      /* Store last values for WebUI retrieval (under mutex for M2 consistency) */
-      pthread_mutex_lock(&s_state.mutex);
-      s_state.last_prompt_tokens = prompt_tokens;
-      s_state.last_context_size = context_size;
-      pthread_mutex_unlock(&s_state.mutex);
-
       OLOG_INFO("Context: %d/%d tokens (%.1f%%), threshold: %.0f%%", prompt_tokens, context_size,
                 usage_pct, threshold_pct);
 
@@ -996,20 +986,6 @@ void llm_context_update_usage(uint32_t session_id, const llm_usage_report_t *usa
       session_record_query(session, provider_name, (uint64_t)prompt_tokens,
                            (uint64_t)completion_tokens, (uint64_t)cached_tokens, ttft_ms, total_ms,
                            false /* is_error */);
-   }
-}
-
-void llm_context_get_last_usage(int *current_tokens, int *max_tokens, float *threshold) {
-   pthread_mutex_lock(&s_state.mutex);
-   if (current_tokens) {
-      *current_tokens = s_state.last_prompt_tokens;
-   }
-   if (max_tokens) {
-      *max_tokens = s_state.last_context_size;
-   }
-   pthread_mutex_unlock(&s_state.mutex);
-   if (threshold) {
-      *threshold = llm_context_hard_threshold();
    }
 }
 

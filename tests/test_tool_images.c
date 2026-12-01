@@ -47,6 +47,7 @@
 #include "llm/llm_history_rows.h"
 #include "llm/llm_tool_images.h"
 #include "llm/llm_turn_blocks.h"
+#include "memory/memory_db_consolidation.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_history_loader.h"
 #include "unity.h"
@@ -54,10 +55,18 @@
 dawn_config_t g_config;
 
 /* A conversation delete tells the tabs which memory batches went (none here). */
-void memory_consolidation_batch_notify(int user_id, int64_t conversation_id, int64_t batch_id) {
+void memory_consolidation_batch_notify(int user_id,
+                                       int64_t conversation_id,
+                                       int64_t batch_id,
+                                       memory_consolidation_change_t change) {
    (void)user_id;
    (void)conversation_id;
    (void)batch_id;
+   (void)change;
+}
+
+void memory_graph_changed_notify(int user_id) {
+   (void)user_id;
 }
 
 /* ---- The turn a tool runs in (session_manager / session_* stubs) ---- */

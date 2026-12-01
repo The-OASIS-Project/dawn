@@ -1155,14 +1155,35 @@ void test_keep_of_another_conversations_candidate_can_be_undone(void) {
 
 #define NOTIFIED_MAX 16
 static int64_t s_notified[NOTIFIED_MAX];
+static memory_consolidation_change_t s_changes[NOTIFIED_MAX];
 static int s_n_notified;
+static int s_graph_pushes; /* memory_graph_changed_notify calls */
 
-void memory_consolidation_batch_notify(int user_id, int64_t conversation_id, int64_t batch_id) {
+void memory_consolidation_batch_notify(int user_id,
+                                       int64_t conversation_id,
+                                       int64_t batch_id,
+                                       memory_consolidation_change_t change) {
    (void)user_id;
    (void)conversation_id;
    if (s_n_notified < NOTIFIED_MAX) {
+      s_changes[s_n_notified] = change;
       s_notified[s_n_notified++] = batch_id;
    }
+}
+
+void memory_graph_changed_notify(int user_id) {
+   (void)user_id;
+   s_graph_pushes++;
+}
+
+/* Every notify since the last reset said @p change. */
+static bool all_changes(memory_consolidation_change_t change) {
+   for (int i = 0; i < s_n_notified; i++) {
+      if (s_changes[i] != change) {
+         return false;
+      }
+   }
+   return true;
 }
 
 static bool notified(int64_t batch_id) {
@@ -1205,12 +1226,16 @@ void test_forget_notifies_every_batch_its_scrub_changed(void) {
    const int64_t words = batch_with(other, "deferred", 0, "jonathan smith plays the cello.");
    const int64_t unrelated = batch_with(other, "dropped", 0, "Jonathan Smith hums");
    s_n_notified = 0;
+   s_graph_pushes = 0;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget(fact, s_user, NULL));
    TEST_ASSERT_TRUE(notified(naming));
    TEST_ASSERT_TRUE(notified(teaching));
    TEST_ASSERT_TRUE(notified(words));
    TEST_ASSERT_FALSE(notified(unrelated));
    TEST_ASSERT_EQUAL_INT(3, s_n_notified);
+   TEST_ASSERT_TRUE(all_changes(MEMORY_CONSOLIDATION_FORGOTTEN));
+   /* The graph push is the operation's caller's, once (not the store's per batch). */
+   TEST_ASSERT_EQUAL_INT(0, s_graph_pushes);
 }
 
 /* A conversation forget that trims another batch's preference record tells
@@ -1324,11 +1349,25 @@ void test_entity_delete_notifies_a_batch_whose_link_names_it(void) {
    int64_t linked = 0;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_consolidation_op_add(&op, &linked));
    s_n_notified = 0;
+   s_graph_pushes = 0;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_entity_delete(js, s_user));
    TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_consolidation_ops WHERE id = ?1", linked,
                               NULL));
    TEST_ASSERT_TRUE(notified(batch));
    TEST_ASSERT_EQUAL_INT(1, s_n_notified);
+   TEST_ASSERT_TRUE(all_changes(MEMORY_CONSOLIDATION_DELETED));
+   TEST_ASSERT_EQUAL_INT(0, s_graph_pushes); /* the handler's to push */
+}
+
+/* A recorded batch is told as recorded, and the graph that memory changed. */
+void test_a_recorded_batch_is_told_as_recorded(void) {
+   script(NULL);
+   s_n_notified = 0;
+   s_graph_pushes = 0;
+   const int64_t batch = run(ONE_FACT(CELLO), 0);
+   TEST_ASSERT_TRUE(notified(batch));
+   TEST_ASSERT_TRUE(all_changes(MEMORY_CONSOLIDATION_RECORDED));
+   TEST_ASSERT_TRUE(s_graph_pushes >= 1);
 }
 
 /* ---- the record: claim, list, caps, prune ---- */
@@ -1805,6 +1844,7 @@ void test_deleting_a_preference_removes_its_record_rows(void) {
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_pref_delete(s_user, "coffee"));
    TEST_ASSERT_EQUAL_INT(0, op_of(batch, "pref_set"));
    TEST_ASSERT_TRUE(notified(batch)); /* its tabs no longer show the value */
+   TEST_ASSERT_TRUE(all_changes(MEMORY_CONSOLIDATION_DELETED));
 }
 
 void test_a_private_conversations_batch_is_not_listed(void) {
@@ -2202,6 +2242,7 @@ int main(void) {
    RUN_TEST(test_conversation_forget_notifies_the_batches_it_removes);
    RUN_TEST(test_forget_notifies_a_batch_whose_link_names_a_swept_entity);
    RUN_TEST(test_entity_delete_notifies_a_batch_whose_link_names_it);
+   RUN_TEST(test_a_recorded_batch_is_told_as_recorded);
    RUN_TEST(test_a_row_taking_up_a_deferred_candidate_is_written_with_its_claim);
    RUN_TEST(test_a_row_quoting_a_private_conversation_is_not_written);
    RUN_TEST(test_a_conversation_delete_reports_the_batches_it_took);

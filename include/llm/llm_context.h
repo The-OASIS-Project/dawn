@@ -228,18 +228,6 @@ int llm_context_get_usage(uint32_t session_id,
                           llm_context_usage_t *usage);
 
 /**
- * @brief Get the most recent token counts (for WebUI display)
- *
- * Returns the last known prompt tokens, context size, and threshold.
- * Call after LLM requests to get display values.
- *
- * @param current_tokens Output: last prompt token count
- * @param max_tokens Output: context size for current provider
- * @param threshold Output: compaction threshold (0.0-1.0)
- */
-void llm_context_get_last_usage(int *current_tokens, int *max_tokens, float *threshold);
-
-/**
  * @brief Estimate token count for a conversation history
  *
  * Uses rough estimate of ~4 characters per token.

@@ -2264,7 +2264,11 @@ void webui_send_state(session_t *session, const char *state) {
    webui_send_metrics_update(session, state, 0, 0.0f, context_pct);
 }
 
-void webui_send_context(session_t *session, int current_tokens, int max_tokens, float threshold) {
+void webui_send_context(session_t *session,
+                        int current_tokens,
+                        int max_tokens,
+                        float threshold,
+                        int64_t conversation_id) {
    /* If session is NULL, broadcast to all WebSocket sessions */
    if (!session) {
       /* Get local session as default */
@@ -2281,9 +2285,30 @@ void webui_send_context(session_t *session, int current_tokens, int max_tokens, 
                               .current_tokens = current_tokens,
                               .max_tokens = max_tokens,
                               .threshold = threshold,
+                              .conversation_id = conversation_id,
                           } };
 
    queue_response(&resp);
+}
+
+void webui_turn_context_update(session_t *session, int64_t conv_id, int user_id) {
+   if (!session) {
+      return;
+   }
+   session_llm_config_t cfg;
+   session_get_llm_config(session, &cfg);
+   llm_context_usage_t usage;
+   if (llm_context_get_usage(session->session_id, cfg.type, cfg.cloud_provider, cfg.model,
+                             &usage) != 0 ||
+       usage.max_tokens <= 0) {
+      return;
+   }
+   webui_send_context(session, usage.current_tokens, usage.max_tokens, llm_context_hard_threshold(),
+                      conv_id);
+   /* Stored, so a reload (or another client) reads what this turn measured. */
+   if (conv_id > 0 && user_id > 0 && usage.current_tokens > 0) {
+      (void)conv_db_update_context(conv_id, user_id, usage.current_tokens, usage.max_tokens);
+   }
 }
 
 void webui_send_error(session_t *session, const char *code, const char *message) {

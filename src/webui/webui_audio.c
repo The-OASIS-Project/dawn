@@ -1711,13 +1711,8 @@ static void *audio_worker_thread(void *arg) {
          }
       }
 
-      /* Send context usage update to WebUI (only meaningful when a reply was produced). */
-      int current_tokens, max_tokens;
-      float threshold;
-      llm_context_get_last_usage(&current_tokens, &max_tokens, &threshold);
-      if (max_tokens > 0) {
-         webui_send_context(session, current_tokens, max_tokens, threshold);
-      }
+      /* This session's context use (only meaningful when a reply was produced). */
+      webui_turn_context_update(session, turn_conv, turn_user_id);
    } else {
       /* No reply (failed, stopped or superseded): the tool changes no model
        * answered go back, as for a typed turn. */

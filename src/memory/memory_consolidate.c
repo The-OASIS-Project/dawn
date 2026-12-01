@@ -43,6 +43,7 @@
 #include "memory/memory_embeddings.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_fact_search.h"
+#include "memory/memory_graph.h"
 #include "memory/memory_similarity.h"
 #include "prompts.h"
 #include "utils/string_utils.h"
@@ -992,8 +993,10 @@ int memory_consolidate_batch(const memory_consolidate_input_t *in,
       memory_db_consolidation_batch_set_summary(b->batch_id, in->user_id, summary_id);
    }
    if (b->batch_id > 0) {
-      memory_consolidation_batch_notify(in->user_id, in->conversation_id, b->batch_id);
+      memory_consolidation_batch_notify(in->user_id, in->conversation_id, b->batch_id,
+                                        MEMORY_CONSOLIDATION_RECORDED);
    }
+   memory_graph_changed_notify(in->user_id);
    res->batch_id = b->batch_id;
    OLOG_INFO("memory_consolidate: conv %lld: stop=%s%s rounds=%d calls=%d input=%d candidates=%d "
              "triage=%d/%d/%d to_model=%d added=%d reinforced=%d merged=%d replaced=%d closed=%d "

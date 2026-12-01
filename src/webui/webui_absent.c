@@ -98,7 +98,9 @@ void webui_broadcast_context_injection(int user_id,
                                        int64_t conv_id,
                                        int64_t turn_id,
                                        const focus_compose_result_t *result,
-                                       const char *const *states) {
+                                       const char *const *states,
+                                       int memory_tokens) {
+   (void)memory_tokens;
    (void)user_id;
    (void)conv_id;
    (void)turn_id;
