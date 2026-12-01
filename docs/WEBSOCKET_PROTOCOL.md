@@ -1396,7 +1396,7 @@ not on the default type and provider: it runs that type's or provider's own defa
 
 `context_tokens` and `context_max`: the conversation's context use as its last turn ended
 (the session's own prompt against its model's window), stored by the daemon at the end of
-every WebUI turn; both are left out when the conversation was never measured.  A client
+every WebUI and messaging-channel turn, and when a voice conversation is saved; both are left out when the conversation was never measured.  A client
 can no longer set them (`update_context` was removed on 2026-11-30; a daemon from before
 needs it sent from the `context` frame).
 

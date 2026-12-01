@@ -641,6 +641,18 @@ uint32_t llm_context_set_usage_session(uint32_t session_id) {
    (void)session_id;
    return LLM_USAGE_NO_SESSION;
 }
+int llm_context_get_usage(uint32_t session_id,
+                          llm_type_t type,
+                          cloud_provider_t provider,
+                          const char *model,
+                          llm_context_usage_t *usage) {
+   (void)session_id;
+   (void)type;
+   (void)provider;
+   (void)model;
+   (void)usage;
+   return 1;
+}
 int llm_context_get_size(llm_type_t type, cloud_provider_t provider, const char *model) {
    (void)type, (void)provider, (void)model;
    return 200000;

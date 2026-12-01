@@ -149,6 +149,13 @@ void session_record_fact_sources(const session_fact_source_t *facts,
    (void)conv_id;
    (void)owner_user_id;
 }
+int session_get_context_usage(session_t *session, int *current_out, int *max_out) {
+   (void)session;
+   (void)current_out;
+   (void)max_out;
+   return FAILURE;
+}
+
 void session_new_context_locked(session_t *session, const char *system_prompt) {
    (void)system_prompt;
    json_object_put(session->conversation_history);

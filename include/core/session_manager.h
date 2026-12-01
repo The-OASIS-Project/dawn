@@ -1953,6 +1953,19 @@ int session_set_turn_llm_config(session_t *session, const session_llm_config_t *
 void session_get_llm_config(session_t *session, session_llm_config_t *config);
 
 /**
+ * @brief The session's own context use: its last prompt and its model's window
+ *
+ * @param session     Session to query
+ * @param current_out Output: tokens in the last prompt
+ * @param max_out     Output: the window of the session's model
+ * @return SUCCESS when both are known, FAILURE otherwise
+ *
+ * @locks session->llm_config_mutex (via session_get_llm_config); never call it
+ *        holding session->history_mutex
+ */
+int session_get_context_usage(session_t *session, int *current_out, int *max_out);
+
+/**
  * @brief Whether the session has no LLM selection of its own (it follows the
  *        dawn.toml default), so what is stored for it stores none either
  *

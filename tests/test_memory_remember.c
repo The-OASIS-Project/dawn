@@ -259,8 +259,8 @@ void test_forget_tells_a_replacement_from_a_duplicate(void) {
 }
 
 /* A forget of several facts is one operation: the graph is told once.  A
- * remember that stores is told as learned (that push alone); a restated one,
- * not at all. */
+ * remember that stores is told as learned (that push alone); a restated one
+ * as a change (its source can move to this conversation). */
 void test_graph_pushes_once_per_operation(void) {
    s_graph_pushes = 0;
    s_learned_calls = 0;
@@ -270,7 +270,7 @@ void test_graph_pushes_once_per_operation(void) {
    TEST_ASSERT_EQUAL_INT(0, s_graph_pushes);
    free(remember("My boat is a sloop"));
    TEST_ASSERT_EQUAL_INT(1, s_learned_calls);
-   TEST_ASSERT_EQUAL_INT(0, s_graph_pushes);
+   TEST_ASSERT_EQUAL_INT(1, s_graph_pushes);
 
    free(remember("My kite is red"));
    free(remember("My hat is green"));

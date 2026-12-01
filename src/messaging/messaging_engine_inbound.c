@@ -769,6 +769,12 @@ static inbound_outcome_t process_inbound(inbound_item_t *item) {
       free(stored);
       if (rc == AUTH_DB_SUCCESS && assistant_msg_id > 0) {
          session_stamp_last_message_id(session, "assistant", assistant_msg_id);
+         /* What this turn measured, so the conversation's gauge reads it. */
+         int ctx_current = 0;
+         int ctx_max = 0;
+         if (session_get_context_usage(session, &ctx_current, &ctx_max) == SUCCESS) {
+            (void)conv_db_update_context(conv_id, item->ref.user_id, ctx_current, ctx_max);
+         }
          /* Notify any open WebUI session viewing this conversation
           * that new messages landed.  Weak-symbol no-op when the
           * WebUI layer isn't linked; the strong override in

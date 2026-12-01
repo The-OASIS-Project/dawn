@@ -190,6 +190,11 @@ int session_save_voice_conversation(session_t *session, int64_t *conv_id_out) {
    /* The prompt the next context starts with (each turn then personalizes
     * it).  Copied before taking the history lock. */
    char *next_prompt = get_command_prompt_dup();
+   /* The last turn's context use, stored with the conversation (read before
+    * the history lock: it takes the session's LLM settings lock). */
+   int ctx_current = 0;
+   int ctx_max = 0;
+   const bool ctx_known = session_get_context_usage(session, &ctx_current, &ctx_max) == SUCCESS;
 
    pthread_mutex_lock(&session->history_mutex);
 
@@ -447,6 +452,9 @@ int session_save_voice_conversation(session_t *session, int64_t *conv_id_out) {
    free(next_prompt);
 
    session_record_fact_sources(facts, fact_count, conv_id, user_id);
+   if (ctx_known) {
+      (void)conv_db_update_context(conv_id, user_id, ctx_current, ctx_max);
+   }
    /* What the user forgot while it ran was said in it before the forget. */
    memory_forgotten_saved(user_id, (int64_t)began, conv_id);
 

@@ -1929,10 +1929,12 @@ char *memoryCallback(const char *actionName, char *value, int *should_respond) {
       remember_created_t created = { .n = 0 };
       char *res = memory_action_remember(user_id, fact, &created);
       free(fact);
-      /* New facts are told as learned (that push alone); a restated one
-       * changes nothing the graph shows. */
+      /* New facts are told as learned (that push alone).  A restated one can
+       * move its source to this conversation, which the graph draws. */
       if (created.n > 0) {
          memory_learned_notify(user_id, created.ids, created.n);
+      } else {
+         memory_graph_changed_notify(user_id);
       }
       return res;
    } else if (strcmp(actionName, "forget") == 0) {

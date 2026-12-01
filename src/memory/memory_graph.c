@@ -1006,7 +1006,7 @@ static int fill_graph(const store_t *s, const pick_t *p, memory_graph_t *g) {
    g->entity_fact_ids = malloc(nf * sizeof(*g->entity_fact_ids));
    g->facts = malloc(nf * sizeof(*g->facts));
    g->summaries = malloc((size_t)(p->n_sum > 0 ? p->n_sum : 1) * sizeof(*g->summaries));
-   g->relations = malloc((size_t)(s->n_rels > 0 ? s->n_rels : 1) * sizeof(*g->relations));
+   g->relations = calloc((size_t)(s->n_rels > 0 ? s->n_rels : 1), sizeof(*g->relations));
    /* At most one pair per sent node. */
    g->similar = malloc((ne + nf + (size_t)p->n_sum) * sizeof(*g->similar));
    if (!g->entities || !g->entity_fact_ids || !g->facts || !g->summaries || !g->relations ||
