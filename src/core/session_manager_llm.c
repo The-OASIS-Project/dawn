@@ -740,3 +740,20 @@ char *session_llm_call_with_tts_no_add(session_t *session,
 
    return llm_call_finalize(session, response, &ctx);
 }
+
+int session_get_context_usage(session_t *session, int *current_out, int *max_out) {
+   if (!session || !current_out || !max_out) {
+      return FAILURE;
+   }
+   session_llm_config_t cfg;
+   session_get_llm_config(session, &cfg);
+   llm_context_usage_t usage;
+   if (llm_context_get_usage(session->session_id, cfg.type, cfg.cloud_provider, cfg.model,
+                             &usage) != 0 ||
+       usage.max_tokens <= 0 || usage.current_tokens <= 0) {
+      return FAILURE;
+   }
+   *current_out = usage.current_tokens;
+   *max_out = usage.max_tokens;
+   return SUCCESS;
+}

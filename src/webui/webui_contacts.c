@@ -30,6 +30,7 @@
 #include "logging.h"
 #include "memory/contacts_db.h"
 #include "memory/memory_db.h"
+#include "memory/memory_graph.h"
 #include "webui/webui_internal.h"
 
 #define MAX_CONTACTS_RESULTS 100
@@ -421,6 +422,9 @@ void handle_contacts_add(ws_connection_t *conn, json_object *payload) {
          memory_db_entity_upsert(conn->auth_user_id, entity_name, "person", canonical, &created,
                                  &entity_id);
       }
+      if (created) {
+         memory_graph_changed_notify(conn->auth_user_id); /* a new entity */
+      }
    }
 
    if (entity_id <= 0) {
@@ -766,6 +770,9 @@ void handle_entity_ensure(ws_connection_t *conn, json_object *payload) {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
       json_object_object_add(resp_payload, "entity_id", json_object_new_int64(entity_id));
       json_object_object_add(resp_payload, "created", json_object_new_boolean(created));
+      if (created) {
+         memory_graph_changed_notify(conn->auth_user_id); /* a new entity */
+      }
    }
 
 ensure_done:

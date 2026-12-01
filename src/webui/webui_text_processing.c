@@ -720,23 +720,17 @@ static void *text_worker_thread(void *arg) {
     * disconnect.  Tool-turn rows were already persisted server-side by webui_tool_persist_cb;
     * the helper attaches the final-answer reasoning + accumulated visual, promotes reply-body
     * images, stamps the history id, and fans out message_appended. */
+   /* Read again: a new chat's conversation is bound during its first turn. */
+   const int64_t end_conv = session->stream_conversation_id;
    if (final_response && final_response[0] != '\0') {
-      int64_t turn_conv = session->stream_conversation_id;
-      text_worker_persist_final(session, turn_conv, turn_user_id, final_response);
+      text_worker_persist_final(session, end_conv, turn_user_id, final_response);
    }
 
    /* Free the final response (either original response or processed copy) */
    free(final_response);
 
-   /* Send context usage update to WebUI */
-   {
-      int current_tokens, max_tokens;
-      float threshold;
-      llm_context_get_last_usage(&current_tokens, &max_tokens, &threshold);
-      if (max_tokens > 0) {
-         webui_send_context(session, current_tokens, max_tokens, threshold);
-      }
-   }
+   /* This session's context use, to its client and onto the conversation. */
+   webui_turn_context_update(session, end_conv, turn_user_id);
 
    /* Return to idle state */
    webui_send_state(session, "idle");

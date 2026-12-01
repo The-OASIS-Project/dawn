@@ -347,6 +347,7 @@ typedef struct {
          int current_tokens;
          int max_tokens;
          float threshold;
+         int64_t conversation_id; /* The conversation measured (0 = not known) */
       } context;
       struct {
          uint32_t stream_id;
@@ -859,6 +860,14 @@ bool webui_is_same_origin_request(struct lws *wsi);
  * @return New history array (caller owns), or NULL
  */
 json_object *webui_turn_history_loader(int user_id, int64_t conv_id, session_llm_config_t *cfg_out);
+
+/**
+ * @brief At a turn's end: the session's own context use (its last prompt
+ *        against its model's window) as a context frame to its client, and
+ *        stored on conversation @p conv_id (when known) as what
+ *        load_conversation_response reports
+ */
+void webui_turn_context_update(session_t *session, int64_t conv_id, int user_id);
 
 /**
  * @brief Send JSON response to WebSocket client via the response queue

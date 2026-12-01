@@ -492,7 +492,7 @@ static void test_panel_told_each_items_state(void) {
                                  "nothing is told until the seam decides");
 
    const focus_item_state_t states[] = { FOCUS_ITEM_NEW, FOCUS_ITEM_REFERENCED };
-   session_focus_client_notice(NULL, &cp, states, 2);
+   session_focus_client_notice(NULL, &cp, states, 2, 0);
    pb_broadcast_mock_t *bc = pb_broadcast_state();
    TEST_ASSERT_EQUAL_INT(1, bc->call_count);
    TEST_ASSERT_EQUAL_INT(1, bc->last_user_id);
@@ -504,13 +504,13 @@ static void test_panel_told_each_items_state(void) {
    TEST_ASSERT_EQUAL_STRING("referenced", bc->last_states[1]);
 
    /* Places not decided: every item is shown as new. */
-   session_focus_client_notice(NULL, &cp, NULL, 0);
+   session_focus_client_notice(NULL, &cp, NULL, 0, 0);
    TEST_ASSERT_EQUAL_STRING("new", bc->last_states[1]);
    /* Places for another count of items are not trusted. */
-   session_focus_client_notice(NULL, &cp, states, 1);
+   session_focus_client_notice(NULL, &cp, states, 1, 0);
    TEST_ASSERT_EQUAL_STRING("new", bc->last_states[0]);
    const focus_item_state_t out[] = { FOCUS_ITEM_LEFT_OUT, FOCUS_ITEM_CHANGED };
-   session_focus_client_notice(NULL, &cp, out, 2);
+   session_focus_client_notice(NULL, &cp, out, 2, 0);
    TEST_ASSERT_EQUAL_STRING("left_out", bc->last_states[0]);
    TEST_ASSERT_EQUAL_STRING("changed", bc->last_states[1]);
    composed_prompt_free(&cp);
@@ -521,7 +521,7 @@ static void test_panel_told_an_empty_retrieval(void) {
    pb_embed_state()->dims = 4;
    composed_prompt_t cp;
    TEST_ASSERT_EQUAL_INT(SUCCESS, build(1, 7, 99, "x", &cp));
-   session_focus_client_notice(NULL, &cp, NULL, 0);
+   session_focus_client_notice(NULL, &cp, NULL, 0, 0);
    TEST_ASSERT_EQUAL_INT_MESSAGE(1, pb_broadcast_state()->call_count,
                                  "an empty retrieval is told too (empty-state UX)");
    TEST_ASSERT_EQUAL_INT(0, pb_broadcast_state()->last_candidate_count);
@@ -532,7 +532,7 @@ static void test_panel_not_told_without_a_conversation(void) {
    seed_basic();
    composed_prompt_t cp;
    TEST_ASSERT_EQUAL_INT(SUCCESS, build(1, 0, 0, "x", &cp));
-   session_focus_client_notice(NULL, &cp, NULL, 0);
+   session_focus_client_notice(NULL, &cp, NULL, 0, 0);
    TEST_ASSERT_EQUAL_INT_MESSAGE(0, pb_broadcast_state()->call_count,
                                  "no conversation: nowhere to show the items");
    composed_prompt_free(&cp);
@@ -543,7 +543,7 @@ static void test_panel_not_told_when_disabled(void) {
    seed_basic();
    composed_prompt_t cp;
    TEST_ASSERT_EQUAL_INT(SUCCESS, build(1, 7, 99, "x", &cp));
-   session_focus_client_notice(NULL, &cp, NULL, 0);
+   session_focus_client_notice(NULL, &cp, NULL, 0, 0);
    TEST_ASSERT_EQUAL_INT(0, pb_broadcast_state()->call_count);
    composed_prompt_free(&cp);
 }

@@ -296,13 +296,15 @@ void webui_send_state_for_conversation(struct session *session,
  * @param current_tokens Current tokens used
  * @param max_tokens Maximum context size
  * @param threshold Compaction threshold (0.0-1.0)
+ * @param conversation_id The conversation these numbers are for (0 = not known)
  *
  * @note Thread-safe - can be called from any thread
  */
 void webui_send_context(struct session *session,
                         int current_tokens,
                         int max_tokens,
-                        float threshold);
+                        float threshold,
+                        int64_t conversation_id);
 
 /**
  * @brief Severity carried on an `error` frame so a client can distinguish a
@@ -795,12 +797,14 @@ typedef struct focus_compose_result_s focus_compose_result_t;
  *                   from it and never frees it
  * @param states     Each item's place by name, parallel to
  *                   result->candidates; NULL: every item "new"
+ * @param memory_tokens Estimated tokens of the items this turn sent
  */
 void webui_broadcast_context_injection(int user_id,
                                        int64_t conv_id,
                                        int64_t turn_id,
                                        const focus_compose_result_t *result,
-                                       const char *const *states);
+                                       const char *const *states,
+                                       int memory_tokens);
 
 /**
  * @brief Push the validated cited item_ids for a turn to the browser.

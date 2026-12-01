@@ -48,6 +48,7 @@
 #include "logging.h"
 #include "memory/memory_db.h"
 #include "memory/memory_db_internal.h"
+#include "memory/memory_graph.h"
 #include "utils/string_utils.h"
 
 /* SQL buffer for the batch IN-clause builder.  Sized so that
@@ -283,6 +284,37 @@ int memory_db_facts_get_sources(int user_id,
                             out_ends);
 }
 
+int memory_db_facts_get_subjects(int user_id,
+                                 const int64_t *fact_ids,
+                                 int n,
+                                 int64_t *out_entity_ids) {
+   if (!fact_ids || !out_entity_ids || n <= 0) {
+      return MEMORY_DB_FAILURE;
+   }
+   memset(out_entity_ids, 0, (size_t)n * sizeof(*out_entity_ids));
+   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(s_db.db,
+                               "SELECT COALESCE(e.canonical_id, e.id) FROM memory_facts f JOIN "
+                               "memory_entities e ON e.id = f.subject_entity_id AND e.user_id = "
+                               "f.user_id WHERE f.user_id = ?1 AND f.id = ?2",
+                               -1, &st, NULL);
+   for (int i = 0; rc == SQLITE_OK && i < n; i++) {
+      sqlite3_reset(st);
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, fact_ids[i]);
+      const int step = sqlite3_step(st);
+      if (step == SQLITE_ROW) {
+         out_entity_ids[i] = sqlite3_column_int64(st, 0);
+      } else if (step != SQLITE_DONE) {
+         rc = step;
+      }
+   }
+   sqlite3_finalize(st);
+   AUTH_DB_UNLOCK();
+   return rc == SQLITE_OK ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+}
+
 int memory_db_relations_get_sources(int user_id,
                                     const int64_t *relation_ids,
                                     int n,
@@ -439,7 +471,7 @@ static int provenance_extend_impl(int64_t fact_id,
    return rc;
 }
 
-void memory_db_fact_attach_sources(const session_fact_source_t *facts, int count, int64_t conv_id) {
+static void attach_sources(const session_fact_source_t *facts, int count, int64_t conv_id) {
    if (!facts || count <= 0 || conv_id <= 0) {
       return;
    }
@@ -474,9 +506,29 @@ void memory_db_fact_attach_sources(const session_fact_source_t *facts, int count
    AUTH_DB_UNLOCK();
 }
 
+/* A turn's facts get their conversation once it exists (a voice conversation
+ * when it is saved, a new chat after its first message): the graph draws that
+ * link, so each user is told once, after the lock is released. */
+void memory_db_fact_attach_sources(const session_fact_source_t *facts, int count, int64_t conv_id) {
+   attach_sources(facts, count, conv_id);
+   if (!facts || conv_id <= 0) {
+      return;
+   }
+   for (int i = 0; i < count; i++) {
+      bool told = facts[i].user_id <= 0;
+      for (int j = 0; j < i && !told; j++) {
+         told = facts[j].user_id == facts[i].user_id;
+      }
+      if (!told) {
+         memory_graph_changed_notify(facts[i].user_id);
+      }
+   }
+}
+
+/* At once, in the turn that stored the fact: its own push tells the graph. */
 void memory_db_fact_attach_source(int64_t fact_id, int user_id, bool created, int64_t conv_id) {
    const session_fact_source_t f = { .fact_id = fact_id, .user_id = user_id, .created = created };
-   memory_db_fact_attach_sources(&f, 1, conv_id);
+   attach_sources(&f, 1, conv_id);
 }
 
 int memory_db_fact_provenance_extend(int64_t fact_id,

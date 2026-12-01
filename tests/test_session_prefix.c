@@ -1261,9 +1261,11 @@ static void test_a_closed_or_reset_session_keeps_no_summary(void) {
 void session_focus_client_notice(session_t *session,
                                  const composed_prompt_t *cp,
                                  const focus_item_state_t *states,
-                                 int n_states) {
+                                 int n_states,
+                                 int memory_tokens) {
    (void)session;
    (void)cp;
+   (void)memory_tokens;
    s_panel_n = n_states;
    for (int i = 0; states && i < n_states && i < PANEL_STATES_MAX; i++) {
       s_panel_states[i] = states[i];

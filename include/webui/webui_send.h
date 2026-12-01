@@ -128,7 +128,11 @@ void send_compaction_impl(struct lws *wsi,
                           int messages_summarized,
                           const char *summary,
                           int level);
-void send_context_impl(struct lws *wsi, int current_tokens, int max_tokens, float threshold);
+void send_context_impl(struct lws *wsi,
+                       int current_tokens,
+                       int max_tokens,
+                       float threshold,
+                       int64_t conversation_id);
 void send_conversation_reset_impl(struct lws *wsi);
 void send_force_logout_impl(struct lws *wsi, const char *reason);
 void send_metrics_impl(struct lws *wsi,

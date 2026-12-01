@@ -33,6 +33,7 @@
 #include "logging.h"
 #include "memory/memory_db.h"
 #include "memory/memory_embeddings.h"
+#include "memory/memory_graph.h"
 #include "memory/memory_types.h"
 
 /* Longest label echoed into the gloss text.  The full text must fit in
@@ -133,6 +134,7 @@ int memory_note_bridge_upsert_gloss_from(int user_id,
       return FAILURE;
    }
    memory_embeddings_embed_and_store(user_id, fact_id, text); /* best-effort */
+   memory_graph_changed_notify(user_id); /* a live fact came (or was replaced) */
 
    OLOG_INFO("memory_note_bridge: gloss fact %lld → note %lld ('%s')", (long long)fact_id,
              (long long)note_doc_id, label);
@@ -155,5 +157,6 @@ int memory_note_bridge_delete_gloss(int user_id, int64_t note_doc_id) {
                    (long long)existing, (long long)note_doc_id);
       return FAILURE;
    }
+   memory_graph_changed_notify(user_id);
    return SUCCESS;
 }

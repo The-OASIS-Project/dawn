@@ -61,8 +61,12 @@ bool conn_require_auth(ws_connection_t *conn) {
  * webui_broadcasts.c builds it. */
 static json_object *s_notified;
 
-void memory_consolidation_batch_notify(int user_id, int64_t conversation_id, int64_t batch_id) {
+void memory_consolidation_batch_notify(int user_id,
+                                       int64_t conversation_id,
+                                       int64_t batch_id,
+                                       memory_consolidation_change_t change) {
    (void)conversation_id;
+   (void)change;
    /* Atomic: an undo the handler starts notifies from its worker. */
    json_object *notice = webui_memory_batch_notice(user_id, batch_id);
    json_object_put(__atomic_exchange_n(&s_notified, notice, __ATOMIC_ACQ_REL));

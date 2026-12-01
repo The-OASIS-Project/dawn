@@ -36,6 +36,7 @@
 #include "memory/memory_db_consolidation.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_forget.h"
+#include "memory/memory_graph.h"
 
 /* Users with an undo or Keep running.  One each: an action waits up to
  * MEMORY_FORGET_WAIT_SEC for the user's extraction, so an unbounded number
@@ -208,7 +209,12 @@ void memory_consolidation_run(memory_consolidation_outcome_t *io) {
    memory_consolidation_batch_row_t b;
    if (changed &&
        memory_db_consolidation_batch_get(io->user_id, io->batch_id, &b) == MEMORY_DB_SUCCESS) {
-      memory_consolidation_batch_notify(io->user_id, b.conversation_id, io->batch_id);
+      memory_consolidation_batch_notify(io->user_id, b.conversation_id, io->batch_id,
+                                        keep ? MEMORY_CONSOLIDATION_KEPT
+                                             : MEMORY_CONSOLIDATION_UNDONE);
+   }
+   if (changed) {
+      memory_graph_changed_notify(io->user_id);
    }
    OLOG_INFO("memory_consolidation: user %d %s batch %lld op %lld: %s (%d undone, %d stale)",
              io->user_id, keep ? "keep" : "undo", (long long)io->batch_id, (long long)io->op_id,

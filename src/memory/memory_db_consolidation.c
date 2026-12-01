@@ -33,6 +33,7 @@
 #include "logging.h"
 #include "memory/memory_db.h"
 #include "memory/memory_db_internal.h"
+#include "memory/memory_graph.h"
 #include "memory/memory_similarity.h"
 #include "utils/string_utils.h"
 
@@ -459,16 +460,20 @@ int memory_db_consolidation_ops_list(int user_id,
    sqlite3_stmt *st = NULL;
    int rc = sqlite3_prepare_v2(
        s_db.db,
-       "SELECT id, batch_id, seq, op, COALESCE(fact_id, 0), COALESCE(other_fact_id, 0), "
-       "COALESCE(relation_id, 0), COALESCE(entity_id, 0), COALESCE(other_entity_id, 0), "
-       "COALESCE(link_id, 0), outside, text, target_text, reason, status, pre_image, post_image, "
-       "COALESCE(source_conversation_id, 0), COALESCE(reason_by, ''), CASE WHEN o.other_fact_id "
+       "SELECT o.id, o.batch_id, o.seq, o.op, COALESCE(o.fact_id, 0), "
+       "COALESCE(o.other_fact_id, 0), COALESCE(o.relation_id, 0), COALESCE(o.entity_id, 0), "
+       "COALESCE(o.other_entity_id, 0), COALESCE(o.link_id, 0), o.outside, o.text, o.target_text, "
+       "o.reason, o.status, o.pre_image, o.post_image, COALESCE(o.source_conversation_id, 0), "
+       "COALESCE(o.reason_by, ''), CASE WHEN o.other_fact_id "
        "IS NOT NULL THEN "
        "COALESCE((SELECT CASE WHEN f.superseded_by IS NULL THEN 'current' ELSE 'superseded' END "
        "FROM memory_facts f WHERE f.id = o.other_fact_id AND f.user_id = o.user_id), 'gone') WHEN "
        "o.other_entity_id IS NOT NULL THEN COALESCE((SELECT 'current' FROM memory_entities e "
-       "WHERE e.id = o.other_entity_id AND e.user_id = o.user_id), 'gone') ELSE '' END FROM "
-       "memory_consolidation_ops o WHERE user_id = ?1 AND batch_id = ?2 ORDER BY seq, id LIMIT ?3",
+       "WHERE e.id = o.other_entity_id AND e.user_id = o.user_id), 'gone') ELSE '' END, "
+       "COALESCE(se.canonical_id, se.id, 0) FROM memory_consolidation_ops o LEFT JOIN "
+       "memory_facts sf ON sf.id = o.fact_id AND sf.user_id = o.user_id LEFT JOIN memory_entities "
+       "se ON se.id = sf.subject_entity_id AND se.user_id = o.user_id WHERE o.user_id = ?1 AND "
+       "o.batch_id = ?2 ORDER BY o.seq, o.id LIMIT ?3",
        -1, &st, NULL);
    int n = 0;
    if (rc == SQLITE_OK) {
@@ -498,6 +503,7 @@ int memory_db_consolidation_ops_list(int user_id,
          o->source_conversation_id = sqlite3_column_int64(st, 17);
          copy_column(st, 18, o->reason_by, sizeof(o->reason_by));
          copy_column(st, 19, o->target_status, sizeof(o->target_status));
+         o->subject_entity_id = sqlite3_column_int64(st, 20);
       }
    }
    sqlite3_finalize(st);
@@ -522,15 +528,30 @@ void memory_db_consolidation_ops_free(memory_consolidation_op_row_t *rows, int n
 /* A no-op unless the WebUI's strong override is linked in. */
 __attribute__((weak)) void memory_consolidation_batch_notify(int user_id,
                                                              int64_t conversation_id,
-                                                             int64_t batch_id) {
+                                                             int64_t batch_id,
+                                                             memory_consolidation_change_t change) {
    (void)user_id;
    (void)conversation_id;
    (void)batch_id;
+   (void)change;
 }
 
-void memory_consolidation_touched_notify(int user_id, const memory_consolidation_touched_t *t) {
+/* No-ops unless the WebUI's strong overrides are linked in (memory_graph.h). */
+__attribute__((weak)) void memory_graph_changed_notify(int user_id) {
+   (void)user_id;
+}
+
+__attribute__((weak)) void memory_learned_notify(int user_id, const int64_t *fact_ids, int n) {
+   (void)user_id;
+   (void)fact_ids;
+   (void)n;
+}
+
+void memory_consolidation_touched_notify(int user_id,
+                                         const memory_consolidation_touched_t *t,
+                                         memory_consolidation_change_t change) {
    for (int i = 0; t && i < t->n; i++) {
-      memory_consolidation_batch_notify(user_id, 0, t->ids[i]);
+      memory_consolidation_batch_notify(user_id, 0, t->ids[i], change);
    }
 }
 

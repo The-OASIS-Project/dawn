@@ -339,11 +339,6 @@ void handle_search_conversations(ws_connection_t *conn, struct json_object *payl
 void handle_save_message(ws_connection_t *conn, struct json_object *payload);
 
 /**
- * @brief Update context usage for a conversation
- */
-void handle_update_context(ws_connection_t *conn, struct json_object *payload);
-
-/**
  * @brief Lock LLM settings for a conversation
  *
  * Called when first message is sent. Stores the current LLM settings.
@@ -388,6 +383,12 @@ void handle_list_memory_superseded(ws_connection_t *conn, struct json_object *pa
  *        (webui_memory_merged.c)
  */
 void handle_restore_memory_fact(ws_connection_t *conn, struct json_object *payload);
+
+/**
+ * @brief get_memory_graph: the user's memory graph as ids, built off the
+ *        service thread and answered with the request's req (memory_graph.h)
+ */
+void handle_get_memory_graph(ws_connection_t *conn, struct json_object *payload);
 
 /**
  * @brief What memory learned per consolidation batch, newest first, a page at

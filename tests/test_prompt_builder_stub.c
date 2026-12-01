@@ -333,7 +333,9 @@ void webui_broadcast_context_injection(int user_id,
                                        int64_t conv_id,
                                        int64_t turn_id,
                                        const focus_compose_result_t *result,
-                                       const char *const *states) {
+                                       const char *const *states,
+                                       int memory_tokens) {
+   (void)memory_tokens;
    s_broadcast.call_count++;
    for (int i = 0; i < 8; i++) {
       const bool have = states && result && i < result->candidate_count && states[i];

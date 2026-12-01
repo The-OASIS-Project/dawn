@@ -798,6 +798,7 @@ if(ENABLE_WEBUI)
         src/webui/webui_restore.c
         src/webui/webui_memory.c
         src/webui/webui_memory_merged.c
+        src/webui/webui_memory_graph.c
         src/webui/webui_memory_batches.c
         src/webui/webui_config.c
         src/webui/webui_reasoning.c
@@ -1096,6 +1097,7 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_source_dedup.c
     src/memory/memory_score_floor.c
     src/memory/memory_graph_retrieval.c
+    src/memory/memory_graph.c
     src/memory/memory_predicate_dedup.c
     src/memory/memory_bm25.c
     src/memory/memory_stem.c

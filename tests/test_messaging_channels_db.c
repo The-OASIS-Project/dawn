@@ -40,6 +40,7 @@
 #include "auth/auth_db_internal.h"
 #include "config/dawn_config.h"
 #include "core/rate_limiter.h"
+#include "memory/memory_db_consolidation.h"
 #include "messaging/messaging_engine.h"
 #include "messaging/messaging_engine_internal.h"
 #include "unity.h"
@@ -71,10 +72,18 @@ void webui_broadcast_conversation_messages_appended(int user_id, int64_t conv_id
    (void)conv_id;
 }
 
-void memory_consolidation_batch_notify(int user_id, int64_t conversation_id, int64_t batch_id) {
+void memory_consolidation_batch_notify(int user_id,
+                                       int64_t conversation_id,
+                                       int64_t batch_id,
+                                       memory_consolidation_change_t change) {
    (void)user_id;
    (void)conversation_id;
    (void)batch_id;
+   (void)change;
+}
+
+void memory_graph_changed_notify(int user_id) {
+   (void)user_id;
 }
 
 int messaging_deliver(const messaging_driver_t *drv,

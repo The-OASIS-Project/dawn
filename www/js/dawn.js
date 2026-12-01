@@ -633,6 +633,8 @@
                DawnTools.handleSetConfigResponse(msg.payload);
                break;
             case 'context': {
+               // A turn can end after this tab switched to another conversation.
+               if (isForeignConvFrame(msg.payload)) break;
                // If a conversation was just loaded with saved context, set_session_llm
                // context messages arrive with stale "current" values (multiple can arrive
                // from cascading dropdown updates). Keep using the saved current until a
@@ -651,15 +653,7 @@
                if (ctxPayload.max) {
                   DawnHistory.setKnownContextMax(ctxPayload.max);
                }
-               // Save context to active conversation for restore on reload
-               const activeConvId = DawnHistory.getActiveConversationId();
-               if (activeConvId && ctxPayload.current && ctxPayload.max) {
-                  DawnHistory.requestUpdateContext(
-                     activeConvId,
-                     ctxPayload.current,
-                     ctxPayload.max
-                  );
-               }
+               // The server stores each turn's numbers on its conversation itself.
                break;
             }
             case 'context_compacted':

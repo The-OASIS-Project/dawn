@@ -36,11 +36,13 @@
 __attribute__((weak)) void session_focus_client_notice(session_t *session,
                                                        const composed_prompt_t *cp,
                                                        const focus_item_state_t *states,
-                                                       int n_states) {
+                                                       int n_states,
+                                                       int memory_tokens) {
    (void)session;
    (void)cp;
    (void)states;
    (void)n_states;
+   (void)memory_tokens;
 }
 
 /* The context an earlier attempt of @p envelope put just before it, which
@@ -171,6 +173,7 @@ char *session_focus_items_locked(session_t *session,
                     session->session_id);
       } else {
          text = focus_incremental_render(out->items, &out->sel, citation_on);
+         out->rendered_bytes = text ? strlen(text) : 0;
       }
    }
    /* The scan borrows the history's text, which the context about to go in
@@ -231,6 +234,10 @@ void session_focus_commit_locked(session_t *session, session_focus_turn_t *turn,
    if (!attached) {
       focus_selection_not_attached(&turn->sel);
    }
+   /* What the model was sent: nothing when the context didn't go in. */
+   if (!attached || turn->sel.n_rendered == 0) {
+      turn->rendered_bytes = 0;
+   }
    if (turn->sel.n > 0) {
       OLOG_INFO("focus: session %u: %d relevant item(s): %d sent, %d already shown, %d left out",
                 session->session_id, turn->sel.n, turn->sel.n_rendered,
@@ -260,7 +267,10 @@ void session_focus_notify(session_t *session,
             states[turn->from[i]] = turn->sel.states[i];
          }
       }
-      session_focus_client_notice(session, cp, states, states ? cp->n_focus_items : 0);
+      const int memory_tokens = turn ? (int)(turn->rendered_bytes / SESSION_FOCUS_BYTES_PER_TOKEN)
+                                     : 0;
+      session_focus_client_notice(session, cp, states, states ? cp->n_focus_items : 0,
+                                  memory_tokens);
       free(states);
    }
    if (turn) {
