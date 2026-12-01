@@ -212,6 +212,20 @@ void llm_context_get_last_cache(uint32_t session_id, llm_cache_snapshot_t *out);
 void llm_context_reset_turn_cache(uint32_t session_id);
 
 /**
+ * @brief What the session's last call this turn measured, in that call's window
+ *
+ * The prompt tokens and the window of the model that made the call (a local
+ * fallback's when it answered), not the session's selected model.
+ *
+ * @param session_id Session to query
+ * @param current_out Output: the last call's prompt tokens
+ * @param max_out Output: that call's context window
+ * @return 0 when a call this turn measured both, 1 otherwise (none yet, or a
+ *         provider that sent no usage)
+ */
+int llm_context_get_turn_usage(uint32_t session_id, int *current_out, int *max_out);
+
+/**
  * @brief Get current context usage for a session
  *
  * @param session_id Session to query

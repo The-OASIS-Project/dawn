@@ -190,8 +190,7 @@ int session_save_voice_conversation(session_t *session, int64_t *conv_id_out) {
    /* The prompt the next context starts with (each turn then personalizes
     * it).  Copied before taking the history lock. */
    char *next_prompt = get_command_prompt_dup();
-   /* The last turn's context use, stored with the conversation (read before
-    * the history lock: it takes the session's LLM settings lock). */
+   /* The last turn's context use, stored with the conversation. */
    int ctx_current = 0;
    int ctx_max = 0;
    const bool ctx_known = session_get_context_usage(session, &ctx_current, &ctx_max) == SUCCESS;
