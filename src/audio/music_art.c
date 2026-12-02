@@ -265,11 +265,7 @@ static int candidate_cmp(const art_candidate_t *a, const art_candidate_t *b) {
    return strcmp(a->name, b->name);
 }
 
-/* Read a regular file of at most the size cap and store it (as
- * music_art_store()).  A file that is gone, a link or not ours to read is
- * MUSIC_ART_SKIPPED; a read that fails (a disk or share hiccup) is FAILURE, so
- * the scan tries the folder again. */
-static int store_file(const char *path, char name[MUSIC_ART_NAME_MAX]) {
+int music_art_store_file(const char *path, char name[MUSIC_ART_NAME_MAX]) {
    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
    if (fd < 0) {
       return (errno == ENOENT || errno == ELOOP || errno == EACCES) ? MUSIC_ART_SKIPPED : FAILURE;
@@ -336,7 +332,7 @@ int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]) {
       if (snprintf(path, sizeof(path), "%s/%s", folder, cand[i].name) >= PATH_MAX) {
          continue;
       }
-      int rc = store_file(path, name);
+      int rc = music_art_store_file(path, name);
       if (rc != MUSIC_ART_SKIPPED) {
          return rc;
       }

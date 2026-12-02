@@ -776,6 +776,21 @@ dawn_add_unit_test(test_music_db
    LIBS    dawn_common unity sqlite3 pthread sodium
    LABEL   ci)
 
+# The Plex sync's album art, against a stubbed Plex client
+dawn_add_unit_test(test_plex_db
+   SOURCES test_plex_db.c
+           ${SRC_ROOT}/src/audio/plex_db.c
+           ${SRC_ROOT}/src/audio/music_db.c
+           ${SRC_ROOT}/src/audio/music_db_query.c
+           ${SRC_ROOT}/src/audio/music_db_art.c
+           ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/audio/audio_metadata_util.c
+           ${SRC_ROOT}/src/audio/music_rank.c
+           ${SRC_ROOT}/src/audio/music_source.c
+           ${SRC_ROOT}/src/core/path_utils.c
+   LIBS    dawn_common unity sqlite3 pthread sodium ${JSONC_LIBRARIES} ${CURL_LIBRARIES}
+   LABEL   ci)
+
 # The album art cache (signatures, names, folder covers, the sweep) and tag pictures
 dawn_add_unit_test(test_music_art
    SOURCES test_music_art.c

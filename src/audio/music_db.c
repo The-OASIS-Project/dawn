@@ -747,6 +747,8 @@ int music_db_init(const char *db_path) {
          "ALTER TABLE music_metadata ADD COLUMN disc_no INTEGER",
          /* The track's cover in the art cache: "<hash>.<ext>" */
          "ALTER TABLE music_metadata ADD COLUMN art TEXT",
+         /* A Plex row's: the album thumb its art came from (a re-sync keeps the art) */
+         "ALTER TABLE music_metadata ADD COLUMN art_src TEXT",
       };
       for (int i = 0; i < (int)(sizeof(migrations) / sizeof(migrations[0])); i++) {
          char *err = NULL;

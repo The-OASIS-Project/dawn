@@ -24,9 +24,10 @@
  * All DDL is owned by music_db.c. This module only performs
  * INSERT/UPDATE/DELETE on rows WHERE source = MUSIC_SOURCE_PLEX.
  *
- * Two-phase sync:
+ * Sync:
  *   Phase 1 (no DB lock): Fetch all track pages from Plex API into memory
  *   Phase 2 (DB locked):  Bulk insert rows, delete stale rows via sync_gen
+ *   Phase 3 (no lock across a download): fetch album art rows lack
  */
 
 #include "audio/plex_db.h"
@@ -38,8 +39,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "audio/audio_decoder.h"
+#include "audio/music_art.h"
 #include "audio/music_db.h"
 #include "audio/music_source.h"
 #include "audio/plex_client.h"
@@ -54,6 +57,8 @@
 #define PLEX_DB_MAX_TRACKS 100000
 #define PLEX_SYNC_PAGE_SIZE 500
 #define PLEX_COMMIT_INTERVAL 500
+/* An album thumb path ("/library/metadata/638/thumb/1784360385"): real ones are short */
+#define PLEX_ART_SRC_MAX 128
 
 /* =============================================================================
  * Internal Track Struct (for Phase 1 in-memory storage)
@@ -66,7 +71,8 @@ typedef struct {
    char album[AUDIO_METADATA_STRING_MAX];
    char genre[AUDIO_METADATA_STRING_MAX];
    char rating_key[32];
-   char album_id[48]; /* "plex:<parentRatingKey>", empty when unknown */
+   char album_id[48];              /* "plex:<parentRatingKey>", empty when unknown */
+   char art_src[PLEX_ART_SRC_MAX]; /* its album's thumb path, empty when none */
    uint32_t track_no;
    uint32_t disc_no;
    uint32_t duration_sec;
@@ -140,11 +146,14 @@ static int bulk_insert_tracks(plex_track_t *tracks, int count, int *inserted_out
    g_sync_gen++;
    int current_gen = g_sync_gen;
 
+   /* Every sync rewrites every row; its art stays while its album's thumb is
+    * the same (a new thumb gets its art fetched after the sync) */
    static const char *SQL_UPSERT =
        "INSERT OR REPLACE INTO music_metadata "
        "(path, mtime, title, artist, album, genre, duration_sec, source, rating_key, sync_gen, "
-       "year, album_id, track_no, disc_no) "
-       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+       "year, album_id, track_no, disc_no, art_src, art) "
+       "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, "
+       "(SELECT art FROM music_metadata WHERE path = ?1 AND art_src = ?15))";
 
    sqlite3_stmt *stmt = NULL;
    int rc = sqlite3_prepare_v2(g_plex_db, SQL_UPSERT, -1, &stmt, NULL);
@@ -192,6 +201,7 @@ static int bulk_insert_tracks(plex_track_t *tracks, int count, int *inserted_out
       } else {
          sqlite3_bind_null(stmt, 14);
       }
+      sqlite3_bind_text(stmt, 15, t->art_src[0] ? t->art_src : NULL, -1, SQLITE_STATIC);
 
       rc = sqlite3_step(stmt);
       if (rc == SQLITE_DONE) {
@@ -228,6 +238,105 @@ static int bulk_insert_tracks(plex_track_t *tracks, int count, int *inserted_out
    if (inserted_out)
       *inserted_out = inserted;
    return 0;
+}
+
+/* =============================================================================
+ * Phase 3: album art for rows that don't have it yet
+ * ============================================================================= */
+
+/* The album thumbs Plex rows name but have no art for: new albums, a changed
+ * thumb, or an earlier fetch that failed.  NULL (and *count_out 0) on none. */
+static char **thumbs_without_art(int *count_out) {
+   *count_out = 0;
+   char **thumbs = NULL;
+   int count = 0;
+   int cap = 0;
+   pthread_mutex_lock(&g_plex_db_mutex);
+   sqlite3_stmt *stmt = NULL;
+   if (g_plex_db && sqlite3_prepare_v2(g_plex_db,
+                                       "SELECT DISTINCT art_src FROM music_metadata "
+                                       "WHERE source = ? AND art IS NULL AND art_src IS NOT NULL",
+                                       -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_int(stmt, 1, MUSIC_SOURCE_PLEX);
+      while (sqlite3_step(stmt) == SQLITE_ROW) {
+         if (count == cap) {
+            int grown_cap = cap ? cap * 2 : PLEX_SYNC_PAGE_SIZE;
+            char **grown = realloc(thumbs, (size_t)grown_cap * sizeof(*grown));
+            if (!grown) {
+               break;
+            }
+            thumbs = grown;
+            cap = grown_cap;
+         }
+         thumbs[count] = strdup((const char *)sqlite3_column_text(stmt, 0));
+         if (!thumbs[count]) {
+            break;
+         }
+         count++;
+      }
+   }
+   sqlite3_finalize(stmt);
+   pthread_mutex_unlock(&g_plex_db_mutex);
+   *count_out = count;
+   return thumbs;
+}
+
+/* Give every Plex row with this thumb its art */
+static void set_thumb_art(const char *thumb, const char *art) {
+   pthread_mutex_lock(&g_plex_db_mutex);
+   sqlite3_stmt *stmt = NULL;
+   if (g_plex_db &&
+       sqlite3_prepare_v2(g_plex_db,
+                          "UPDATE music_metadata SET art = ? WHERE source = ? AND art_src = ?", -1,
+                          &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, art, -1, SQLITE_STATIC);
+      sqlite3_bind_int(stmt, 2, MUSIC_SOURCE_PLEX);
+      sqlite3_bind_text(stmt, 3, thumb, -1, SQLITE_STATIC);
+      if (sqlite3_step(stmt) != SQLITE_DONE) {
+         OLOG_WARNING("Plex art: can't save art for %s: %s", thumb, sqlite3_errmsg(g_plex_db));
+      }
+   }
+   sqlite3_finalize(stmt);
+   pthread_mutex_unlock(&g_plex_db_mutex);
+}
+
+/*
+ * Fetch and store the art of albums that have none (no lock held across a
+ * download), as the local scan stores a cover file.  Stops for this cycle
+ * when the server can't be reached or the scanner is stopping; whatever is
+ * left is tried at the next sync.  @p stopping may be NULL.
+ */
+static void fetch_missing_art(const atomic_bool *stopping) {
+   int count = 0;
+   char **thumbs = thumbs_without_art(&count);
+   int stored = 0;
+   for (int i = 0; i < count && !(stopping && atomic_load(stopping)); i++) {
+      char tmp[MUSIC_DB_PATH_MAX];
+      int rc = plex_client_fetch_art(thumbs[i], stopping, tmp, sizeof(tmp));
+      if (rc == PLEX_DOWNLOAD_UNREACHABLE) {
+         OLOG_WARNING("Plex art: server unreachable; %d album%s left for the next sync", count - i,
+                      count - i == 1 ? "" : "s");
+         break;
+      }
+      if (rc != SUCCESS) {
+         OLOG_DEBUG("Plex art: couldn't fetch %s", thumbs[i]);
+         continue;
+      }
+      char art[MUSIC_ART_NAME_MAX];
+      if (music_art_store_file(tmp, art) == SUCCESS) {
+         set_thumb_art(thumbs[i], art);
+         stored++;
+      }
+      unlink(tmp);
+   }
+   for (int i = 0; i < count; i++) {
+      free(thumbs[i]);
+   }
+   free(thumbs);
+   if (stored > 0) {
+      music_db_library_changed();
+      OLOG_INFO("Plex art: %d album%s", stored, stored == 1 ? "" : "s");
+   }
 }
 
 /* =============================================================================
@@ -314,7 +423,7 @@ static bool plex_rows_exist(void) {
    return exist;
 }
 
-static int plex_sync(void) {
+static int plex_sync(const atomic_bool *stopping) {
    struct timespec sync_start;
    clock_gettime(CLOCK_MONOTONIC, &sync_start);
 
@@ -324,6 +433,7 @@ static int plex_sync(void) {
       if (scanned_at > 0 && scanned_at == g_last_scanned_at && g_initial_sync_complete &&
           plex_rows_exist()) {
          OLOG_INFO("Plex sync: library unchanged (scannedAt=%ld), skipping", (long)scanned_at);
+         fetch_missing_art(stopping);
          return 0;
       }
    }
@@ -397,6 +507,8 @@ static int plex_sync(void) {
             t->track_no = track_no > 0 ? (uint32_t)track_no : 0;
             t->disc_no = disc_no > 0 ? (uint32_t)disc_no : 0;
 
+            safe_copy(t->art_src, sizeof(t->art_src), json_str(item, "art_src"));
+
             const char *genre = json_str(item, "genre");
             if (genre[0])
                safe_copy(t->genre, sizeof(t->genre), genre);
@@ -446,6 +558,7 @@ static int plex_sync(void) {
                       (sync_end.tv_nsec - sync_start.tv_nsec) / 1e9;
 
    OLOG_INFO("Plex sync: %d tracks synced (%.2fs)", inserted, sync_secs);
+   fetch_missing_art(stopping);
    return 0;
 }
 

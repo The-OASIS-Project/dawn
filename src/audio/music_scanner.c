@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +52,7 @@ static pthread_mutex_t g_scanner_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_scanner_cond = PTHREAD_COND_INITIALIZER;
 
 static bool g_running = false;
+static atomic_bool s_stopping = false; /* passed to providers' sync() */
 static bool g_rescan_requested = false;
 static bool g_initial_scan_complete = false;
 
@@ -117,7 +119,7 @@ static void *scanner_thread_func(void *arg) {
       for (int i = 0; i < g_provider_count; i++) {
          if (g_providers[i]->is_configured()) {
             OLOG_INFO("Syncing %s source...", music_source_name(g_providers[i]->source));
-            g_providers[i]->sync();
+            g_providers[i]->sync(&s_stopping);
          } else {
             remove_unconfigured_source(g_providers[i]->source);
          }
@@ -265,6 +267,7 @@ int music_scanner_start(const char *music_dir, int scan_interval_min, const char
 
    /* Start scanner thread */
    g_running = true;
+   atomic_store(&s_stopping, false);
    g_initial_scan_complete = false;
    g_rescan_requested = false;
 
@@ -291,6 +294,7 @@ void music_scanner_stop(void) {
    }
 
    g_running = false;
+   atomic_store(&s_stopping, true);
    pthread_cond_signal(&g_scanner_cond);
 
    pthread_mutex_unlock(&g_scanner_mutex);

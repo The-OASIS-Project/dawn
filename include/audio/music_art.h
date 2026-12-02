@@ -85,6 +85,19 @@ bool music_art_name_valid(const char *name);
 int music_art_store(const uint8_t *data, size_t size, char name[MUSIC_ART_NAME_MAX]);
 
 /**
+ * @brief Store an image file (a cover in a folder, a downloaded one)
+ *
+ * Only a regular file of at most AUDIO_PICTURE_MAX_BYTES is read; a link isn't
+ * followed.
+ *
+ * @param path The file
+ * @param name Its art name on SUCCESS
+ * @return As music_art_store(); a file that is gone, a link or not ours to read
+ *         is MUSIC_ART_SKIPPED, and a read that fails (a disk hiccup) FAILURE
+ */
+int music_art_store_file(const char *path, char name[MUSIC_ART_NAME_MAX]);
+
+/**
  * @brief Whether a file name is one music_art_from_folder() would take as a cover
  */
 bool music_art_is_cover_name(const char *fname);
