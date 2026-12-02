@@ -46,6 +46,9 @@
    function show(img, art) {
       if (!img) return;
       const u = url(art);
+      /* A failure is remembered only until another cover is shown: coming
+       * back to that one tries it again (the failure may have been the network) */
+      if (img.dataset.failed && img.dataset.failed !== u) delete img.dataset.failed;
       if (u && img.dataset.failed !== u) {
          if (img.getAttribute('src') !== u) img.setAttribute('src', u);
          img.classList.add('visible');
@@ -85,9 +88,10 @@
          if (el instanceof HTMLImageElement && el.classList.contains('music-thumb')) {
             el.outerHTML = thumb(null);
          } else if (el instanceof HTMLImageElement && el.classList.contains('music-artwork')) {
-            /* Not asked for again until the track's cover changes */
+            /* Not asked for again until another cover is shown */
             el.dataset.failed = el.getAttribute('src') || '';
-            show(el, null);
+            el.classList.remove('visible');
+            el.removeAttribute('src');
          }
       },
       true
