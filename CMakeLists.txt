@@ -708,6 +708,7 @@ set(DAWN_SOURCES
     src/audio/audio_converter.c
     src/audio/music_db.c
     src/audio/music_db_query.c
+    src/audio/music_art.c
     src/tools/music_search.c
     src/audio/music_scanner.c
     src/audio/music_open.c

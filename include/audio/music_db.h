@@ -114,6 +114,16 @@ int music_db_init(const char *db_path);
 void music_db_cleanup(void);
 
 /**
+ * @brief Remove cached album art no track uses any more
+ *
+ * Run by the scanner at the end of each cycle (every source synced), on its
+ * thread, which is the only one storing art.
+ *
+ * @return SUCCESS, or FAILURE if the art in use couldn't be listed
+ */
+int music_db_art_sweep(void);
+
+/**
  * @brief Check if database is initialized
  *
  * @return true if database is open and ready

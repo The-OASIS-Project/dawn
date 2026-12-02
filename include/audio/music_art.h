@@ -1,0 +1,124 @@
+/*
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * By contributing to this project, you agree to license your contributions
+ * under the GPLv3 (or any later version) or any future licenses chosen by
+ * the project author(s). Contributions include any modifications,
+ * enhancements, or additions to the project. These contributions become
+ * part of the project and are adopted by the project author(s).
+ *
+ * Album art cache: images named by a hash of their bytes, so a cover embedded
+ * in every track of an album is stored once and a name never changes meaning.
+ * Filled by the music scanner (on its thread); read by whatever serves art.
+ */
+
+#ifndef MUSIC_ART_H
+#define MUSIC_ART_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** Hex characters of an art name's hash (128 bits) */
+#define MUSIC_ART_HASH_HEX 32
+
+/** An art name, "<hash>.<ext>", with its NUL */
+#define MUSIC_ART_NAME_MAX 40
+
+/** music_art_from_folder(): the folder has no cover */
+#define MUSIC_ART_NONE 2
+
+/** music_art_store(): the bytes can't be art (not an image, too big) or no
+ *  cache is set; trying again won't change that, unlike a FAILURE to write */
+#define MUSIC_ART_SKIPPED 3
+
+/**
+ * @brief Set the cache directory (created on the first store)
+ *
+ * Called once at startup, before the scanner runs.
+ *
+ * @return SUCCESS, or FAILURE if @p dir is empty or too long
+ */
+int music_art_init(const char *dir);
+
+/**
+ * @brief The image format of some bytes, by their signature
+ *
+ * @param data The bytes (may be NULL)
+ * @param size Their length
+ *
+ * @return "jpg", "png", "webp", "gif" or "bmp", or NULL if they're none of these
+ */
+const char *music_art_sniff(const uint8_t *data, size_t size);
+
+/**
+ * @brief Whether @p name is an art name: 32 lower-case hex digits, a dot and a
+ *        format music_art_sniff() returns, with nothing after
+ */
+bool music_art_name_valid(const char *name);
+
+/**
+ * @brief Store an image in the cache (once per distinct image)
+ *
+ * @param data The image bytes
+ * @param size Their length
+ * @param name Its art name on SUCCESS
+ * @return SUCCESS, MUSIC_ART_SKIPPED if the bytes aren't an image or are over
+ *         AUDIO_PICTURE_MAX_BYTES or no cache is set, or FAILURE if they can't
+ *         be written
+ */
+int music_art_store(const uint8_t *data, size_t size, char name[MUSIC_ART_NAME_MAX]);
+
+/**
+ * @brief Whether a file name is one music_art_from_folder() would take as a cover
+ */
+bool music_art_is_cover_name(const char *fname);
+
+/**
+ * @brief Store a folder's cover image, found by its file name
+ *
+ * In this order, names compared ignoring case, ties by name: cover.*, front.*,
+ * folder.*, album.*, poster.*, a name containing "cover" or "front" (but not
+ * "back"), AlbumArt_*_Large.*, AlbumArtSmall.*; extensions jpg, jpeg, png,
+ * webp, gif, bmp.  No other image counts.  A name that turns out not to be an
+ * image (or is a link, or too big) is passed over for the next.
+ *
+ * @param folder The folder's path
+ * @param name Its art name on SUCCESS
+ * @return SUCCESS, MUSIC_ART_NONE, or FAILURE if the folder can't be read or
+ *         its cover can't be written
+ */
+int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]);
+
+/**
+ * @brief Remove cached images no track names (and any half-written file)
+ *
+ * Call on the thread that stores art, with no store in progress.
+ *
+ * @param in_use Art names still used, sorted with strcmp
+ * @param count How many
+ * @param removed_out Files removed (may be NULL)
+ * @return SUCCESS, or FAILURE if the cache can't be read
+ */
+int music_art_sweep(const char *const *in_use, size_t count, int *removed_out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MUSIC_ART_H */

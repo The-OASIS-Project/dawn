@@ -123,6 +123,10 @@ static void *scanner_thread_func(void *arg) {
          }
       }
 
+      /* Once every source is done, so art a later phase still uses stays.
+       * A failure leaves files for the next cycle and is logged there. */
+      (void)music_db_art_sweep();
+
       clock_gettime(CLOCK_MONOTONIC, &scan_end);
       double scan_secs = (scan_end.tv_sec - scan_start.tv_sec) +
                          (scan_end.tv_nsec - scan_start.tv_nsec) / 1e9;

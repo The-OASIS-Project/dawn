@@ -141,9 +141,13 @@ void music_db_album_folder(const char *path, char *out, size_t cap, uint32_t *di
  * @param path  Full path of the file
  * @param mtime Its modification time
  * @param meta  Its tags
+ * @param art   Its cover's art name (music_art.h), or NULL / "" for none
  * @return SUCCESS or FAILURE. Caller holds g_music_db_mutex.
  */
-int music_db_insert_track(const char *path, time_t mtime, const audio_metadata_t *meta);
+int music_db_insert_track(const char *path,
+                          time_t mtime,
+                          const audio_metadata_t *meta,
+                          const char *art);
 
 /** How many times the library has changed (music_db_library_changed()) */
 unsigned music_db_library_generation(void);
