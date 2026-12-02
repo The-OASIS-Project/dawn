@@ -40,6 +40,10 @@ extern "C" {
 /** An art name, "<hash>.<ext>", with its NUL */
 #define MUSIC_ART_NAME_MAX 40
 
+/** Thumbnail sizes, in pixels on the longest edge (served with ?size=) */
+#define MUSIC_ART_THUMB_SMALL 64
+#define MUSIC_ART_THUMB_LARGE 128
+
 /** music_art_from_folder(): the folder has no cover */
 #define MUSIC_ART_NONE 2
 
@@ -130,7 +134,8 @@ bool music_art_is_cover_name(const char *fname);
 int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]);
 
 /**
- * @brief Remove cached images no track names (and any half-written file)
+ * @brief Remove cached images no track names, with their thumbnails (and any
+ *        half-written file)
  *
  * Call on the thread that stores art, with no store in progress.
  *
@@ -140,6 +145,46 @@ int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]);
  * @return SUCCESS, or FAILURE if the cache can't be read
  */
 int music_art_sweep(const char *const *in_use, size_t count, int *removed_out);
+
+/**
+ * @brief Whether @p size is a thumbnail size (MUSIC_ART_THUMB_SMALL or _LARGE)
+ */
+bool music_art_thumb_size_ok(int size);
+
+/**
+ * @brief A cover's thumbnail path: "<cache>/<xx>/<hash>.t<size>.png"
+ *
+ * @param name The cover's art name
+ * @param size A thumbnail size
+ * @param out The path
+ * @param out_size Its buffer's size
+ * @return SUCCESS, or FAILURE for a bad name or size, or no cache
+ */
+int music_art_thumb_path(const char *name, int size, char *out, size_t out_size);
+
+/**
+ * @brief Store a cover's thumbnail (written whole before it gets its name)
+ *
+ * Call on the thread that stores art.  A thumbnail already there is kept: one
+ * is made the same way from the same cover, so a change to how thumbnails are
+ * made must change their names.
+ *
+ * @param name The cover's art name
+ * @param size A thumbnail size
+ * @param png The thumbnail, a PNG
+ * @param len Its length
+ * @return SUCCESS or FAILURE (logged)
+ */
+int music_art_store_thumb(const char *name, int size, const uint8_t *png, size_t len);
+
+/**
+ * @brief Call @p fn with each cover in the cache (not thumbnails), in no order
+ *
+ * @param fn Called with the art name; a return other than SUCCESS stops the walk
+ * @param ctx Passed to @p fn
+ * @return SUCCESS, or FAILURE if the cache can't be read
+ */
+int music_art_each(int (*fn)(const char *name, void *ctx), void *ctx);
 
 #ifdef __cplusplus
 }

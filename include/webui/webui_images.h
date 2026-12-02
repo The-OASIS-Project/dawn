@@ -122,7 +122,11 @@ int webui_images_handle_download(struct lws *wsi, const char *image_id, int user
  *
  * The music library is shared, so the caller only checks that someone is
  * logged in.  Sent with the file's own MIME type and cached for good (the
- * name is the image's hash).
+ * name is the image's hash).  A `size` query argument of MUSIC_ART_THUMB_SMALL
+ * or _LARGE serves that thumbnail when it has been made (or the cover when it
+ * is the smaller file), for good; otherwise, or for any other size, the full
+ * cover cached for an hour only, so a thumbnail made later is asked for again.
+ * A WebP cover (never made thumbnails of) is always served whole, for good.
  *
  * @param wsi HTTP connection
  * @param name An art name ("<hash>.<ext>", as music frames carry it)

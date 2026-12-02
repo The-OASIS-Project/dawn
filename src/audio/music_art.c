@@ -130,35 +130,32 @@ static int write_all(int fd, const uint8_t *data, size_t size) {
    return SUCCESS;
 }
 
-int music_art_store(const uint8_t *data, size_t size, char name[MUSIC_ART_NAME_MAX]) {
-   name[0] = '\0';
-   const char *ext = image_sniff(data, size);
-   if (!ext || size > AUDIO_PICTURE_MAX_BYTES || !s_dir[0]) {
-      return MUSIC_ART_SKIPPED;
-   }
-   unsigned char hash[ART_HASH_BYTES];
-   char hex[MUSIC_ART_HASH_HEX + 1];
-   crypto_generichash(hash, sizeof(hash), data, size, NULL, 0);
-   sodium_bin2hex(hex, sizeof(hex), hash, sizeof(hash));
-
+/* Write @p data as @p final (named @p base) in the subfolder of the hash
+ * @p hex, unless a file of that name is there.  A cover's name is its bytes'
+ * hash, so one there holds these bytes; a thumbnail's is its cover's hash and
+ * size, so one there was made from the same cover (how thumbnails are made
+ * mustn't change without changing their names).  The scanner thread is the
+ * only writer: the leftover-temp unlink below would remove another writer's. */
+static int put_file(const char *hex,
+                    const char *base,
+                    const char *final,
+                    const uint8_t *data,
+                    size_t size) {
    char sub[ART_PATH_MAX];
-   char final[ART_PATH_MAX];
    char tmp[ART_PATH_MAX];
    snprintf(sub, sizeof(sub), "%s/%.*s", s_dir, ART_SUBDIR_CHARS, hex);
-   snprintf(final, sizeof(final), "%s/%.*s/%s.%s", s_dir, ART_SUBDIR_CHARS, hex, hex, ext);
-   snprintf(tmp, sizeof(tmp), "%s/%.*s/" ART_TMP_PREFIX "%s", s_dir, ART_SUBDIR_CHARS, hex, hex);
+   snprintf(tmp, sizeof(tmp), "%s/%.*s/" ART_TMP_PREFIX "%s", s_dir, ART_SUBDIR_CHARS, hex, base);
 
-   /* Already stored: the name is the bytes' hash, so the file is these bytes */
    int fd = open(final, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
    if (fd >= 0) {
       close(fd);
-      snprintf(name, MUSIC_ART_NAME_MAX, "%s.%s", hex, ext);
       return SUCCESS;
    }
    if (ensure_dir(s_dir) != SUCCESS || ensure_dir(sub) != SUCCESS) {
       return FAILURE;
    }
-   fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, ART_FILE_MODE);
+   unlink(tmp); /* one left by a crash */
+   fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, ART_FILE_MODE);
    if (fd < 0) {
       OLOG_WARNING("Album art: can't write %s: %s", tmp, strerror(errno));
       return FAILURE;
@@ -181,10 +178,28 @@ int music_art_store(const uint8_t *data, size_t size, char name[MUSIC_ART_NAME_M
       OLOG_WARNING("Album art: can't store %s: %s", final, strerror(errno));
    }
    unlink(tmp);
-   if (rc != SUCCESS) {
+   return rc;
+}
+
+int music_art_store(const uint8_t *data, size_t size, char name[MUSIC_ART_NAME_MAX]) {
+   name[0] = '\0';
+   const char *ext = image_sniff(data, size);
+   if (!ext || size > AUDIO_PICTURE_MAX_BYTES || !s_dir[0]) {
+      return MUSIC_ART_SKIPPED;
+   }
+   unsigned char hash[ART_HASH_BYTES];
+   char hex[MUSIC_ART_HASH_HEX + 1];
+   crypto_generichash(hash, sizeof(hash), data, size, NULL, 0);
+   sodium_bin2hex(hex, sizeof(hex), hash, sizeof(hash));
+
+   char base[MUSIC_ART_NAME_MAX];
+   char final[ART_PATH_MAX];
+   snprintf(base, sizeof(base), "%s.%s", hex, ext);
+   snprintf(final, sizeof(final), "%s/%.*s/%s", s_dir, ART_SUBDIR_CHARS, hex, base);
+   if (put_file(hex, base, final, data, size) != SUCCESS) {
       return FAILURE;
    }
-   snprintf(name, MUSIC_ART_NAME_MAX, "%s.%s", hex, ext);
+   snprintf(name, MUSIC_ART_NAME_MAX, "%s", base);
    return SUCCESS;
 }
 
@@ -335,6 +350,27 @@ int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]) {
    return MUSIC_ART_NONE;
 }
 
+/* Whether @p fname is a thumbnail ("<hash>.t<size>.png") */
+static bool is_thumb_name(const char *fname) {
+   for (int i = 0; i < MUSIC_ART_HASH_HEX; i++) {
+      if (!isxdigit((unsigned char)fname[i]) || isupper((unsigned char)fname[i])) {
+         return false;
+      }
+   }
+   const char *rest = fname + MUSIC_ART_HASH_HEX;
+   char *end = NULL;
+   if (rest[0] != '.' || rest[1] != 't' || !isdigit((unsigned char)rest[2])) {
+      return false;
+   }
+   long size = strtol(rest + 2, &end, 10);
+   return music_art_thumb_size_ok((int)size) && strcmp(end, ".png") == 0;
+}
+
+/* A thumbnail's hash against an art name's (names sort by hash first) */
+static int hash_cmp(const void *a, const void *b) {
+   return strncmp(*(const char *const *)a, *(const char *const *)b, MUSIC_ART_HASH_HEX);
+}
+
 static int name_cmp(const void *a, const void *b) {
    return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
@@ -371,9 +407,13 @@ int music_art_sweep(const char *const *in_use, size_t count, int *removed_out) {
          bool tmp = strncmp(e->d_name, ART_TMP_PREFIX, sizeof(ART_TMP_PREFIX) - 1) == 0;
          if (!tmp) {
             const char *key = e->d_name;
-            if (!music_art_name_valid(key) ||
-                (count && bsearch(&key, in_use, count, sizeof(in_use[0]), name_cmp))) {
-               continue; /* not ours, or still used */
+            bool thumb = is_thumb_name(key);
+            if (!thumb && !music_art_name_valid(key)) {
+               continue; /* not ours */
+            }
+            if (count &&
+                bsearch(&key, in_use, count, sizeof(in_use[0]), thumb ? hash_cmp : name_cmp)) {
+               continue; /* still used (a thumbnail: its cover) */
             }
          }
          if (unlinkat(dfd, e->d_name, 0) == 0) {
@@ -388,5 +428,61 @@ int music_art_sweep(const char *const *in_use, size_t count, int *removed_out) {
    if (removed_out) {
       *removed_out = removed;
    }
+   return SUCCESS;
+}
+
+bool music_art_thumb_size_ok(int size) {
+   return size == MUSIC_ART_THUMB_SMALL || size == MUSIC_ART_THUMB_LARGE;
+}
+
+int music_art_thumb_path(const char *name, int size, char *out, size_t out_size) {
+   if (!music_art_name_valid(name) || !music_art_thumb_size_ok(size) || !s_dir[0] || !out ||
+       (size_t)snprintf(out, out_size, "%s/%.*s/%.*s.t%d.png", s_dir, ART_SUBDIR_CHARS, name,
+                        MUSIC_ART_HASH_HEX, name, size) >= out_size) {
+      return FAILURE;
+   }
+   return SUCCESS;
+}
+
+int music_art_store_thumb(const char *name, int size, const uint8_t *png, size_t len) {
+   char final[ART_PATH_MAX];
+   if (!png || len == 0 || music_art_thumb_path(name, size, final, sizeof(final)) != SUCCESS) {
+      return FAILURE;
+   }
+   return put_file(name, strrchr(final, '/') + 1, final, png, len);
+}
+
+int music_art_each(int (*fn)(const char *name, void *ctx), void *ctx) {
+   if (!s_dir[0] || !fn) {
+      return FAILURE;
+   }
+   DIR *top = opendir(s_dir);
+   if (!top) {
+      return errno == ENOENT ? SUCCESS : FAILURE;
+   }
+   struct dirent *sd;
+   while ((sd = readdir(top)) != NULL) {
+      if (strlen(sd->d_name) != ART_SUBDIR_CHARS || sd->d_name[0] == '.') {
+         continue;
+      }
+      char sub[ART_PATH_MAX];
+      snprintf(sub, sizeof(sub), "%s/%.*s", s_dir, ART_SUBDIR_CHARS, sd->d_name);
+      DIR *dir = opendir(sub);
+      if (!dir) {
+         continue;
+      }
+      struct dirent *e;
+      bool more = true;
+      while (more && (e = readdir(dir)) != NULL) {
+         if (music_art_name_valid(e->d_name)) {
+            more = fn(e->d_name, ctx) == SUCCESS;
+         }
+      }
+      closedir(dir);
+      if (!more) {
+         break;
+      }
+   }
+   closedir(top);
    return SUCCESS;
 }

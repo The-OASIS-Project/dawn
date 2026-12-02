@@ -3,7 +3,10 @@
  * Album covers for the music panel and the OS media controls
  *
  * A track or album in a music frame may carry `art`: its cover's name in the
- * server's art cache ("<hash>.<ext>"), served at /api/music/art/<name>.
+ * server's art cache ("<hash>.<ext>"), served at /api/music/art/<name>.  List
+ * rows ask for a thumbnail (?size=); the server sends the full cover until it
+ * has made one.  Now playing shows the full cover: the OS media controls fetch
+ * it for the same track anyway, so one download serves both.
  *
  * Usage:
  *   DawnMusicArt.thumb(track.art)          // <img> (or an empty box) for a list row
@@ -17,13 +20,19 @@
     * nothing else becomes a URL */
    const ART_NAME = /^[0-9a-f]{32}\.(jpg|png|webp|gif|bmp)$/;
 
+   /* The thumbnail a 32 px list row asks for: twice its CSS size, for
+    * high-density screens */
+   const ROW_SIZE = 64;
+
    /**
     * The cover's URL, or null for no (or an unexpected) name
     * @param {string} art - Art name from a music frame
+    * @param {number} [size] - A thumbnail size; the full cover without one
     * @returns {string|null}
     */
-   function url(art) {
-      return typeof art === 'string' && ART_NAME.test(art) ? '/api/music/art/' + art : null;
+   function url(art, size) {
+      if (typeof art !== 'string' || !ART_NAME.test(art)) return null;
+      return '/api/music/art/' + art + (size ? '?size=' + size : '');
    }
 
    /**
@@ -32,7 +41,7 @@
     * @returns {string} HTML
     */
    function thumb(art) {
-      const u = url(art);
+      const u = url(art, ROW_SIZE);
       return u
          ? `<img class="music-thumb" src="${u}" alt="" loading="lazy" decoding="async">`
          : '<span class="music-thumb music-thumb-none" aria-hidden="true"></span>';

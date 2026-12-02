@@ -34,7 +34,7 @@ This document tracks all third-party dependencies used by the DAWN project.
 | libmosquitto | EPL/EDL | MQTT client |
 | libwebsockets | MIT | WebSocket server for WebUI |
 | pthread | LGPL | Threading |
-| MuPDF | AGPL-3.0 (dual-licensed AGPL/commercial) | PDF text extraction for document upload |
+| MuPDF | AGPL-3.0 (dual-licensed AGPL/commercial) | PDF text extraction for document upload; decoding album covers and writing their thumbnails (`src/audio/music_art_thumb.c`) |
 | libzip | BSD-3-Clause | DOCX ZIP archive reading |
 | libsodium | ISC | Encrypted credential/token storage (crypto_secretbox) |
 | libical | LGPL 2.1 / MPL 2.0 | iCalendar parsing, RRULE expansion, timezone handling |

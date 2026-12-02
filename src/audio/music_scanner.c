@@ -36,6 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "audio/music_art_thumb.h"
 #include "audio/music_db.h"
 #include "audio/music_source.h"
 #include "core/path_utils.h"
@@ -128,6 +129,9 @@ static void *scanner_thread_func(void *arg) {
       /* Once every source is done, so art a later phase still uses stays.
        * A failure leaves files for the next cycle and is logged there. */
       (void)music_db_art_sweep();
+      /* After the sweep, so only covers in use get them (a cover that fails
+       * to decode is logged once and left until a restart) */
+      (void)music_art_thumbs_make(&s_stopping);
 
       clock_gettime(CLOCK_MONOTONIC, &scan_end);
       double scan_secs = (scan_end.tv_sec - scan_start.tv_sec) +

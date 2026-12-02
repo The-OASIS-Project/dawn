@@ -92,6 +92,9 @@ static const char *const s_features[] = {
     * every memory item the model's context holds for the conversation, and
     * context_items_changed pushes the set when it changes without a turn. */
    "context_items",
+   /* GET /api/music/art/<art> takes size=64 or size=128: that thumbnail once
+    * the music scan has made it, else the full cover cached for an hour. */
+   "music_art_sizes",
 };
 
 /* The email panel's check (webui_email_panel.c); a build without the panel has

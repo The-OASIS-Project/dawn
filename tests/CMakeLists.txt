@@ -802,6 +802,13 @@ dawn_add_unit_test(test_music_art
    LIBS    dawn_common unity sodium
    LABEL   ci)
 
+# Thumbnail scaling (pure)
+dawn_add_unit_test(test_music_art_scale
+   SOURCES test_music_art_scale.c
+           ${SRC_ROOT}/src/audio/music_art_scale.c
+   LIBS    unity
+   LABEL   ci)
+
 dawn_add_unit_test(test_audio_metadata
    SOURCES test_audio_metadata.c
            ${SRC_ROOT}/src/audio/audio_metadata_util.c
@@ -1146,6 +1153,21 @@ if(MUPDF_FOUND)
    target_compile_definitions(test_document_extract PRIVATE HAVE_MUPDF)
 else()
    target_link_libraries(test_document_extract PRIVATE m)
+endif()
+
+if(MUPDF_FOUND)
+   # The album art thumbnail pass, decoding and writing with MuPDF
+   dawn_add_unit_test(test_music_art_thumb
+      SOURCES test_music_art_thumb.c
+              ${SRC_ROOT}/src/audio/music_art_thumb.c
+              ${SRC_ROOT}/src/audio/music_art_scale.c
+              ${SRC_ROOT}/src/audio/music_art.c
+              ${SRC_ROOT}/src/core/image_sniff.c
+              ${SRC_ROOT}/src/audio/audio_metadata_util.c
+      LIBS    dawn_common unity sodium
+      LABEL   ci)
+   target_link_libraries(test_music_art_thumb PRIVATE ${MUPDF_LIBRARIES} z m)
+   target_compile_definitions(test_music_art_thumb PRIVATE HAVE_MUPDF)
 endif()
 if(LIBZIP_FOUND AND LIBXML2_FOUND)
    target_link_libraries(test_document_extract PRIVATE
