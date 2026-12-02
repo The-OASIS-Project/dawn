@@ -18,8 +18,9 @@
  * enhancements, or additions to the project. These contributions become
  * part of the project and are adopted by the project author(s).
  *
- * Album art cache: <dir>/<first two hex>/<hash>.<ext>.  Images are checked by
- * their signature only; nothing here decodes one.
+ * Album art cache: <dir>/<first two hex>/<hash>.<ext>, with each cover's
+ * thumbnails beside it as <hash>.t<size>.<jpg|png>.  Images are checked by
+ * their signature only; nothing here decodes one (music_art_thumb.c does).
  */
 
 #define _GNU_SOURCE /* strcasestr */
@@ -350,7 +351,12 @@ int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]) {
    return MUSIC_ART_NONE;
 }
 
-/* Whether @p fname is a thumbnail ("<hash>.t<size>.png") */
+/* The formats a thumbnail is written in */
+static bool thumb_ext_ok(const char *ext) {
+   return ext && (strcmp(ext, "jpg") == 0 || strcmp(ext, "png") == 0);
+}
+
+/* Whether @p fname is a thumbnail ("<hash>.t<size>.<jpg|png>") */
 static bool is_thumb_name(const char *fname) {
    for (int i = 0; i < MUSIC_ART_HASH_HEX; i++) {
       if (!isxdigit((unsigned char)fname[i]) || isupper((unsigned char)fname[i])) {
@@ -363,7 +369,7 @@ static bool is_thumb_name(const char *fname) {
       return false;
    }
    long size = strtol(rest + 2, &end, 10);
-   return music_art_thumb_size_ok((int)size) && strcmp(end, ".png") == 0;
+   return music_art_thumb_size_ok((int)size) && end[0] == '.' && thumb_ext_ok(end + 1);
 }
 
 /* A thumbnail's hash against an art name's (names sort by hash first) */
@@ -435,21 +441,52 @@ bool music_art_thumb_size_ok(int size) {
    return size == MUSIC_ART_THUMB_SMALL || size == MUSIC_ART_THUMB_LARGE;
 }
 
-int music_art_thumb_path(const char *name, int size, char *out, size_t out_size) {
-   if (!music_art_name_valid(name) || !music_art_thumb_size_ok(size) || !s_dir[0] || !out ||
-       (size_t)snprintf(out, out_size, "%s/%.*s/%.*s.t%d.png", s_dir, ART_SUBDIR_CHARS, name,
-                        MUSIC_ART_HASH_HEX, name, size) >= out_size) {
+bool music_art_has_thumbs(const char *name) {
+   return music_art_name_valid(name) && thumb_ext_ok(strrchr(name, '.') + 1);
+}
+
+int music_art_thumb_path(const char *name, int size, const char *ext, char *out, size_t out_size) {
+   if (!music_art_name_valid(name) || !music_art_thumb_size_ok(size) || !thumb_ext_ok(ext) ||
+       !s_dir[0] || !out ||
+       (size_t)snprintf(out, out_size, "%s/%.*s/%.*s.t%d.%s", s_dir, ART_SUBDIR_CHARS, name,
+                        MUSIC_ART_HASH_HEX, name, size, ext) >= out_size) {
       return FAILURE;
    }
    return SUCCESS;
 }
 
-int music_art_store_thumb(const char *name, int size, const uint8_t *png, size_t len) {
+int music_art_thumb_find(const char *name,
+                         int size,
+                         char *out,
+                         size_t out_size,
+                         const char **ext_out) {
+   static const char *const exts[] = { "jpg", "png" };
+   for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+      struct stat st;
+      if (music_art_thumb_path(name, size, exts[i], out, out_size) != SUCCESS) {
+         return FAILURE;
+      }
+      if (stat(out, &st) == 0 && S_ISREG(st.st_mode)) {
+         if (ext_out) {
+            *ext_out = exts[i];
+         }
+         return SUCCESS;
+      }
+   }
+   return MUSIC_ART_NONE;
+}
+
+int music_art_store_thumb(const char *name,
+                          int size,
+                          const char *ext,
+                          const uint8_t *data,
+                          size_t len) {
    char final[ART_PATH_MAX];
-   if (!png || len == 0 || music_art_thumb_path(name, size, final, sizeof(final)) != SUCCESS) {
+   if (!data || len == 0 ||
+       music_art_thumb_path(name, size, ext, final, sizeof(final)) != SUCCESS) {
       return FAILURE;
    }
-   return put_file(name, strrchr(final, '/') + 1, final, png, len);
+   return put_file(name, strrchr(final, '/') + 1, final, data, len);
 }
 
 int music_art_each(int (*fn)(const char *name, void *ctx), void *ctx) {

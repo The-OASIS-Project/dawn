@@ -205,19 +205,36 @@ static void test_thumbs_and_sweep(void) {
    name_of(k_jpg, sizeof(k_jpg), keep);
    name_of(k_png, sizeof(k_png), drop);
    char path[PATH_MAX], want[PATH_MAX];
-   TEST_ASSERT_EQUAL_INT(SUCCESS,
-                         music_art_thumb_path(keep, MUSIC_ART_THUMB_SMALL, path, sizeof(path)));
-   snprintf(want, sizeof(want), "%s/%.2s/%.32s.t%d.png", s_cache, keep, keep,
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_path(keep, MUSIC_ART_THUMB_SMALL, "jpg", path,
+                                                       sizeof(path)));
+   snprintf(want, sizeof(want), "%s/%.2s/%.32s.t%d.jpg", s_cache, keep, keep,
             MUSIC_ART_THUMB_SMALL);
    TEST_ASSERT_EQUAL_STRING(want, path);
-   TEST_ASSERT_EQUAL_INT(FAILURE, music_art_thumb_path(keep, 96, path, sizeof(path)));
-   TEST_ASSERT_EQUAL_INT(FAILURE, music_art_thumb_path("nope.jpg", 64, path, sizeof(path)));
+   TEST_ASSERT_EQUAL_INT(FAILURE, music_art_thumb_path(keep, 96, "jpg", path, sizeof(path)));
+   TEST_ASSERT_EQUAL_INT(FAILURE, music_art_thumb_path(keep, 64, "gif", path, sizeof(path)));
+   TEST_ASSERT_EQUAL_INT(FAILURE, music_art_thumb_path("nope.jpg", 64, "jpg", path, sizeof(path)));
 
+   /* Which covers get thumbnails */
+   TEST_ASSERT_TRUE(music_art_has_thumbs(keep));
+   TEST_ASSERT_TRUE(music_art_has_thumbs(drop));
+   TEST_ASSERT_FALSE(music_art_has_thumbs("0123456789abcdef0123456789abcdef.gif"));
+   TEST_ASSERT_FALSE(music_art_has_thumbs("0123456789abcdef0123456789abcdef.webp"));
+
+   /* One cover's thumbnails as JPEGs, the other's as PNGs; found either way */
    static const int sizes[] = { MUSIC_ART_THUMB_SMALL, MUSIC_ART_THUMB_LARGE };
    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-      TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_store_thumb(keep, sizes[i], k_png, sizeof(k_png)));
-      TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_store_thumb(drop, sizes[i], k_png, sizeof(k_png)));
+      TEST_ASSERT_EQUAL_INT(SUCCESS,
+                            music_art_store_thumb(keep, sizes[i], "jpg", k_jpg, sizeof(k_jpg)));
+      TEST_ASSERT_EQUAL_INT(SUCCESS,
+                            music_art_store_thumb(drop, sizes[i], "png", k_png, sizeof(k_png)));
    }
+   const char *ext = NULL;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_find(keep, MUSIC_ART_THUMB_SMALL, path,
+                                                       sizeof(path), &ext));
+   TEST_ASSERT_EQUAL_STRING("jpg", ext);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_find(drop, MUSIC_ART_THUMB_LARGE, path,
+                                                       sizeof(path), &ext));
+   TEST_ASSERT_EQUAL_STRING("png", ext);
    /* Not a thumbnail of ours: an unknown size, upper case */
    char odd[PATH_MAX], upper[PATH_MAX];
    snprintf(odd, sizeof(odd), "cache/%.2s/%.32s.t96.png", keep, keep);
@@ -237,8 +254,10 @@ static void test_thumbs_and_sweep(void) {
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_sweep(in_use, 1, &removed));
    TEST_ASSERT_EQUAL_INT(3, removed); /* drop and its two thumbnails */
    TEST_ASSERT_EQUAL_INT(5, files_in_cache());
-   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_path(keep, 128, path, sizeof(path)));
-   TEST_ASSERT_EQUAL_INT(0, access(path, F_OK));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_find(keep, MUSIC_ART_THUMB_LARGE, path,
+                                                       sizeof(path), NULL));
+   TEST_ASSERT_EQUAL_INT(MUSIC_ART_NONE, music_art_thumb_find(drop, MUSIC_ART_THUMB_LARGE, path,
+                                                              sizeof(path), NULL));
 }
 
 /* Unused images and half-written files go; used ones and other files stay */

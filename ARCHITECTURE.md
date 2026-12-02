@@ -371,7 +371,7 @@ DAWN keeps the thread count small. The main thread owns the voice state machine,
 │                    tion, started at a slot or hold     │
 │                    release (any thread); holds a slot  │
 │  Music scanner   — periodic local + Plex sync, then    │
-│                    album art thumbnails (MuPDF)        │
+│                    album art thumbnails (MuPDF+libjpeg)│
 │  Scheduler       — waits for its next event            │
 │  CalDAV sync     — background event pull               │
 │  WebUI audio     — per-connection ASR/TTS pipeline     │

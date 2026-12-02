@@ -21,8 +21,8 @@
  * Album art thumbnails (see music_art_thumb.h).  MuPDF decodes the cover at
  * the smallest power-of-two reduction that is still at least the large size
  * (JPEG's own DCT scaling, so a big scan never decodes whole), a box filter
- * finishes each size, and MuPDF writes the PNG (RGB, or RGBA where the cover
- * has transparency).  One fz_context per pass, used by the scanner thread
+ * finishes each size, and libjpeg writes it as a JPEG, or MuPDF as a PNG where
+ * the cover has transparency.  One fz_context per pass, used by the scanner thread
  * alone, with an allocator that refuses past a budget: a small file can
  * declare an image that decodes to gigabytes, and only JPEG decodes reduced.
  * The system libjpeg's own working memory (a progressive JPEG's coefficients)
@@ -33,17 +33,23 @@
 
 #include "dawn_error.h"
 
-#ifdef HAVE_MUPDF
+#ifdef HAVE_ART_THUMBS
 
 #include <fcntl.h>
 #include <limits.h>
 #include <mupdf/fitz.h>
+#include <setjmp.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+/* After stdio.h and stddef.h: it uses FILE and size_t without including them */
+#include <jpeglib.h>
 
 #include "audio/audio_decoder.h"
 #include "audio/music_art.h"
@@ -63,10 +69,10 @@
 #define THUMB_RGBA_CHANNELS 4
 /* Room before each allocation for its size, kept aligned for any type */
 #define THUMB_ALLOC_HEADER 16
-/* Thrown when a thumbnail can't be written (the disk, not the cover) */
-#define THUMB_STORE_ERROR FZ_ERROR_TRYLATER
 /* make_thumbs(): made but not written; the next cycle tries again */
 #define THUMB_NOT_STORED 2
+/* JPEG quality: a 64 px cover averages ~2 KB, with no artefacts at its size */
+#define THUMB_JPEG_QUALITY 85
 
 static const int k_sizes[] = { MUSIC_ART_THUMB_SMALL, MUSIC_ART_THUMB_LARGE };
 #define THUMB_SIZE_COUNT ((int)(sizeof(k_sizes) / sizeof(k_sizes[0])))
@@ -152,23 +158,64 @@ static void remember_failed(const char *name) {
    }
 }
 
-/* The formats decoded: what the cache holds, minus WebP (MuPDF can't read it) */
-static bool decodable(const char *name) {
-   const char *ext = strrchr(name, '.') + 1;
-   return strcmp(ext, "jpg") == 0 || strcmp(ext, "png") == 0 || strcmp(ext, "gif") == 0 ||
-          strcmp(ext, "bmp") == 0;
-}
-
 static bool has_all_thumbs(const char *name) {
    for (int i = 0; i < THUMB_SIZE_COUNT; i++) {
       char path[PATH_MAX];
-      struct stat st;
-      if (music_art_thumb_path(name, k_sizes[i], path, sizeof(path)) != SUCCESS ||
-          stat(path, &st) != 0) {
+      if (music_art_thumb_find(name, k_sizes[i], path, sizeof(path), NULL) != SUCCESS) {
          return false;
       }
    }
    return true;
+}
+
+/* libjpeg reports an error by calling error_exit, which by default ends the
+ * process: this one jumps back to the encode instead */
+typedef struct {
+   struct jpeg_error_mgr pub;
+   jmp_buf jump;
+} jpeg_err_t;
+
+static void jpeg_error_jump(j_common_ptr cinfo) {
+   longjmp(((jpeg_err_t *)cinfo->err)->jump, 1);
+}
+
+/* Encode @p w x @p h RGB pixels as a JPEG into a malloc'd buffer (free() it);
+ * SUCCESS or FAILURE */
+static int encode_jpeg(const unsigned char *px,
+                       int w,
+                       int h,
+                       unsigned char **out,
+                       unsigned long *len) {
+   struct jpeg_compress_struct cinfo;
+   jpeg_err_t err;
+   *out = NULL;
+   *len = 0;
+   cinfo.err = jpeg_std_error(&err.pub);
+   err.pub.error_exit = jpeg_error_jump;
+   if (setjmp(err.jump)) {
+      jpeg_destroy_compress(&cinfo);
+      /* Not freed: libjpeg swaps its buffer as it grows and only reports the
+       * current one at the end, so *out may already be freed.  An error here
+       * is an allocation failure; a few KB lost is the safe side. */
+      *out = NULL;
+      return FAILURE;
+   }
+   jpeg_create_compress(&cinfo);
+   jpeg_mem_dest(&cinfo, out, len);
+   cinfo.image_width = (JDIMENSION)w;
+   cinfo.image_height = (JDIMENSION)h;
+   cinfo.input_components = 3;
+   cinfo.in_color_space = JCS_RGB;
+   jpeg_set_defaults(&cinfo);
+   jpeg_set_quality(&cinfo, THUMB_JPEG_QUALITY, TRUE);
+   jpeg_start_compress(&cinfo, TRUE);
+   while (cinfo.next_scanline < cinfo.image_height) {
+      JSAMPROW row = (JSAMPROW)(px + (size_t)cinfo.next_scanline * (size_t)w * 3);
+      jpeg_write_scanlines(&cinfo, &row, 1);
+   }
+   jpeg_finish_compress(&cinfo);
+   jpeg_destroy_compress(&cinfo);
+   return SUCCESS;
 }
 
 /* The cover's bytes, malloc'd; NULL if it can't be read or is too large */
@@ -203,34 +250,52 @@ static unsigned char *read_cover(const char *name, size_t *len_out) {
    return data;
 }
 
-/* Scale @p rgb to @p size and store it as a PNG (throws on a MuPDF error, and
- * when it can't be stored) */
-static void make_one(fz_context *ctx, fz_pixmap *rgb, const char *name, int size) {
+/* Scale @p rgb to @p size and store it: a JPEG, or a PNG when it has alpha.
+ * Throws on any failure; *store_failed set when it was the write (the disk,
+ * not the cover). */
+static void make_one(fz_context *ctx,
+                     fz_pixmap *rgb,
+                     const char *name,
+                     int size,
+                     bool *store_failed) {
    int w = 0;
    int h = 0;
    music_art_fit(rgb->w, rgb->h, size, &w, &h);
    unsigned char *px = fz_malloc(ctx, (size_t)w * (size_t)h * (size_t)rgb->n);
    fz_pixmap *thumb = NULL;
    fz_buffer *png = NULL;
+   unsigned char *jpeg = NULL;
    fz_var(thumb);
    fz_var(png);
+   fz_var(jpeg);
    fz_try(ctx) {
       if (music_art_box_scale(rgb->samples, rgb->w, rgb->h, (size_t)rgb->stride, rgb->n, px, w,
                               h) != SUCCESS) {
          fz_throw(ctx, FZ_ERROR_GENERIC, "scale failed");
       }
-      /* Premultiplied, as MuPDF's samples are: averaging those is right for
-       * alpha, and the PNG writer undoes it */
-      thumb = fz_new_pixmap_with_data(ctx, fz_device_rgb(ctx), w, h, NULL, rgb->alpha, w * rgb->n,
-                                      px);
-      png = fz_new_buffer_from_pixmap_as_png(ctx, thumb, fz_default_color_params);
-      unsigned char *data = NULL;
-      size_t len = fz_buffer_storage(ctx, png, &data);
-      if (music_art_store_thumb(name, size, data, len) != SUCCESS) {
-         fz_throw(ctx, THUMB_STORE_ERROR, "can't store it");
+      int stored;
+      if (!rgb->alpha) {
+         unsigned long len = 0;
+         if (encode_jpeg(px, w, h, &jpeg, &len) != SUCCESS) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "JPEG encoding failed");
+         }
+         stored = music_art_store_thumb(name, size, "jpg", jpeg, len);
+      } else {
+         /* Premultiplied, as MuPDF's samples are: averaging those is right
+          * for alpha, and the PNG writer undoes it */
+         thumb = fz_new_pixmap_with_data(ctx, fz_device_rgb(ctx), w, h, NULL, 1, w * rgb->n, px);
+         png = fz_new_buffer_from_pixmap_as_png(ctx, thumb, fz_default_color_params);
+         unsigned char *data = NULL;
+         size_t len = fz_buffer_storage(ctx, png, &data);
+         stored = music_art_store_thumb(name, size, "png", data, len);
+      }
+      if (stored != SUCCESS) {
+         *store_failed = true;
+         fz_throw(ctx, FZ_ERROR_GENERIC, "can't store it");
       }
    }
    fz_always(ctx) {
+      free(jpeg); /* libjpeg's own buffer */
       fz_drop_buffer(ctx, png);
       fz_drop_pixmap(ctx, thumb); /* doesn't own px */
       fz_free(ctx, px);
@@ -248,13 +313,19 @@ static int make_thumbs(fz_context *ctx, const char *name, const unsigned char *d
    fz_pixmap *pix = NULL;
    fz_pixmap *rgb = NULL;
    int rc = SUCCESS;
+   bool store_failed = false;
    fz_var(buf);
    fz_var(img);
    fz_var(pix);
    fz_var(rgb);
    fz_try(ctx) {
-      buf = fz_new_buffer_from_copied_data(ctx, data, len);
+      buf = fz_new_buffer_from_shared_data(ctx, data, len); /* data outlives it */
       img = fz_new_image_from_buffer(ctx, buf);
+      /* The pixels are as stored: a cover the EXIF data says to rotate would
+       * get a sideways thumbnail, while browsers show the full cover upright */
+      if (fz_image_orientation(ctx, img) > 1) {
+         fz_throw(ctx, FZ_ERROR_GENERIC, "rotated by its EXIF data");
+      }
       /* The header is read, nothing decoded: refuse a size that would decode
        * to gigabytes */
       if (img->w < 1 || img->h < 1 || img->w > MUSIC_ART_THUMB_MAX_SIDE ||
@@ -278,7 +349,7 @@ static int make_thumbs(fz_context *ctx, const char *name, const unsigned char *d
          fz_throw(ctx, FZ_ERROR_GENERIC, "%d channels", rgb->n);
       }
       for (int i = 0; i < THUMB_SIZE_COUNT; i++) {
-         make_one(ctx, rgb, name, k_sizes[i]);
+         make_one(ctx, rgb, name, k_sizes[i], &store_failed);
       }
    }
    fz_always(ctx) {
@@ -290,7 +361,7 @@ static int make_thumbs(fz_context *ctx, const char *name, const unsigned char *d
    }
    fz_catch(ctx) {
       OLOG_WARNING("Album art: no thumbnails for %s: %s", name, fz_caught_message(ctx));
-      rc = fz_caught(ctx) == THUMB_STORE_ERROR ? THUMB_NOT_STORED : FAILURE;
+      rc = store_failed ? THUMB_NOT_STORED : FAILURE;
    }
    return rc;
 }
@@ -307,7 +378,7 @@ static int thumb_each(const char *name, void *arg) {
    if (pass->stopping && atomic_load(pass->stopping)) {
       return FAILURE; /* stop the walk */
    }
-   if (!decodable(name) || failed_before(name) || has_all_thumbs(name)) {
+   if (!music_art_has_thumbs(name) || failed_before(name) || has_all_thumbs(name)) {
       return SUCCESS;
    }
    size_t len = 0;
@@ -350,11 +421,11 @@ int music_art_thumbs_make(const atomic_bool *stopping) {
    return rc;
 }
 
-#else /* !HAVE_MUPDF */
+#else /* !HAVE_ART_THUMBS */
 
 int music_art_thumbs_make(const atomic_bool *stopping) {
    (void)stopping;
-   return SUCCESS; /* no decoder: the route serves full covers */
+   return SUCCESS; /* no MuPDF or libjpeg: the route serves full covers */
 }
 
-#endif /* HAVE_MUPDF */
+#endif /* HAVE_ART_THUMBS */

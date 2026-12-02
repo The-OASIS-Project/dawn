@@ -129,9 +129,6 @@ static void *scanner_thread_func(void *arg) {
       /* Once every source is done, so art a later phase still uses stays.
        * A failure leaves files for the next cycle and is logged there. */
       (void)music_db_art_sweep();
-      /* After the sweep, so only covers in use get them (a cover that fails
-       * to decode is logged once and left until a restart) */
-      (void)music_art_thumbs_make(&s_stopping);
 
       clock_gettime(CLOCK_MONOTONIC, &scan_end);
       double scan_secs = (scan_end.tv_sec - scan_start.tv_sec) +
@@ -146,6 +143,14 @@ static void *scanner_thread_func(void *arg) {
 
       /* Clear any pending rescan request that accumulated during this scan */
       g_rescan_requested = false;
+
+      /* Thumbnails after the sweep, so only covers in use get them, and after
+       * the cycle is marked done: the first pass over a library takes seconds,
+       * and a rescan asked for meanwhile is kept for the wait below.  A cover
+       * that fails to decode is logged once and left until a restart. */
+      pthread_mutex_unlock(&g_scanner_mutex);
+      (void)music_art_thumbs_make(&s_stopping);
+      pthread_mutex_lock(&g_scanner_mutex);
 
       /* Wait for next interval or signal */
       if (g_running && g_scan_interval_min > 0) {

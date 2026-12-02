@@ -19,10 +19,10 @@
  * part of the project and are adopted by the project author(s).
  *
  * Unit tests for the album art thumbnail pass (music_art_thumb.c): covers get
- * both sizes, a small one keeps its size, transparency is kept (RGBA PNG, GIF),
- * an oversized, too-large-to-decode or corrupt one gets none, WebP is skipped,
- * the stop flag is honoured.  Covers are made with MuPDF here, and thumbnails
- * decoded with it.
+ * both sizes as JPEGs (PNGs with transparency), a small one keeps its size, an
+ * oversized, too-large-to-decode, corrupt or EXIF-rotated one gets none, WebP
+ * and GIF are skipped, the stop flag is honoured.  Covers are made with MuPDF
+ * and libjpeg here, and thumbnails decoded with MuPDF.
  */
 
 #define _XOPEN_SOURCE 700
@@ -34,6 +34,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <zlib.h>
+
+/* After stdio.h and stddef.h: it uses FILE and size_t without including them */
+#include <jpeglib.h>
 
 #include "audio/music_art.h"
 #include "audio/music_art_thumb.h"
@@ -87,12 +90,16 @@ static void cover_png(int w, int h, char name[MUSIC_ART_NAME_MAX]) {
    cover_png_alpha(w, h, 0, name);
 }
 
-/* A thumbnail's size, decoded; false when it isn't there */
-static bool thumb_size(const char *name, int size, int *w, int *h) {
+/* A thumbnail's size, decoded; false when it isn't there.  Its format in
+ * *ext_out when not NULL. */
+static bool thumb_size_ext(const char *name, int size, int *w, int *h, const char **ext_out) {
    char path[PATH_MAX];
-   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_path(name, size, path, sizeof(path)));
-   if (access(path, F_OK) != 0) {
+   const char *ext = NULL;
+   if (music_art_thumb_find(name, size, path, sizeof(path), &ext) != SUCCESS) {
       return false;
+   }
+   if (ext_out) {
+      *ext_out = ext;
    }
    fz_image *img = fz_new_image_from_file(s_ctx, path);
    *w = img->w;
@@ -101,12 +108,18 @@ static bool thumb_size(const char *name, int size, int *w, int *h) {
    return true;
 }
 
+static bool thumb_size(const char *name, int size, int *w, int *h) {
+   return thumb_size_ext(name, size, w, h, NULL);
+}
+
 static void test_both_sizes(void) {
    char name[MUSIC_ART_NAME_MAX];
    cover_png(600, 400, name);
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumbs_make(NULL));
    int w = 0, h = 0;
-   TEST_ASSERT_TRUE(thumb_size(name, MUSIC_ART_THUMB_SMALL, &w, &h));
+   const char *ext = NULL;
+   TEST_ASSERT_TRUE(thumb_size_ext(name, MUSIC_ART_THUMB_SMALL, &w, &h, &ext));
+   TEST_ASSERT_EQUAL_STRING("jpg", ext); /* opaque: JPEG */
    TEST_ASSERT_EQUAL_INT(64, w);
    TEST_ASSERT_EQUAL_INT(43, h);
    TEST_ASSERT_TRUE(thumb_size(name, MUSIC_ART_THUMB_LARGE, &w, &h));
@@ -254,8 +267,10 @@ static void test_rgba_png(void) {
    cover_png_alpha(300, 300, 1, name);
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumbs_make(NULL));
    char path[PATH_MAX];
-   TEST_ASSERT_EQUAL_INT(SUCCESS,
-                         music_art_thumb_path(name, MUSIC_ART_THUMB_LARGE, path, sizeof(path)));
+   const char *ext = NULL;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_find(name, MUSIC_ART_THUMB_LARGE, path,
+                                                       sizeof(path), &ext));
+   TEST_ASSERT_EQUAL_STRING("png", ext);
    fz_image *img = fz_new_image_from_file(s_ctx, path);
    fz_pixmap *pix = fz_get_pixmap_from_image(s_ctx, img, NULL, NULL, NULL, NULL);
    TEST_ASSERT_EQUAL_INT(MUSIC_ART_THUMB_LARGE, pix->w);
@@ -264,8 +279,8 @@ static void test_rgba_png(void) {
    fz_drop_image(s_ctx, img);
 }
 
-/* MuPDF decodes every GIF with alpha; a GIF cover still gets thumbnails */
-static void test_gif(void) {
+/* GIF covers are served whole: MuPDF's GIF loader isn't run on outside bytes */
+static void test_gif_skipped(void) {
    static const uint8_t gif[] = { 'G',  'I',  'F',  '8',  '9',  'a',  0x01, 0x00, 0x01, 0x00, 0x80,
                                   0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x21, 0xF9, 0x04,
                                   0x01, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x01,
@@ -274,9 +289,49 @@ static void test_gif(void) {
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_store(gif, sizeof(gif), name));
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumbs_make(NULL));
    int w = 0, h = 0;
-   TEST_ASSERT_TRUE(thumb_size(name, MUSIC_ART_THUMB_SMALL, &w, &h));
-   TEST_ASSERT_EQUAL_INT(1, w);
-   TEST_ASSERT_EQUAL_INT(1, h);
+   TEST_ASSERT_FALSE(thumb_size(name, MUSIC_ART_THUMB_SMALL, &w, &h));
+}
+
+/* A JPEG whose EXIF data says to rotate it gets no thumbnails (they would be
+ * sideways; browsers show the full cover upright) */
+static void test_exif_rotated_skipped(void) {
+   /* APP1: "Exif", a little-endian TIFF header, one IFD entry Orientation = 6 */
+   static const uint8_t exif[] = { 'E', 'x', 'i', 'f', 0,    0,    'I', 'I', 42, 0, 8, 0,
+                                   0,   0,   1,   0,   0x12, 0x01, 3,   0,   1,  0, 0, 0,
+                                   6,   0,   0,   0,   0,    0,    0,   0,   0,  0 };
+   enum {
+      W = 200,
+      H = 100
+   };
+   static unsigned char rgb[W * H * 3];
+   memset(rgb, 120, sizeof(rgb));
+   struct jpeg_compress_struct c;
+   struct jpeg_error_mgr err;
+   unsigned char *jpg = NULL;
+   unsigned long len = 0;
+   c.err = jpeg_std_error(&err);
+   jpeg_create_compress(&c);
+   jpeg_mem_dest(&c, &jpg, &len);
+   c.image_width = W;
+   c.image_height = H;
+   c.input_components = 3;
+   c.in_color_space = JCS_RGB;
+   jpeg_set_defaults(&c);
+   jpeg_start_compress(&c, TRUE);
+   jpeg_write_marker(&c, JPEG_APP0 + 1, exif, sizeof(exif));
+   while (c.next_scanline < H) {
+      JSAMPROW row = rgb + c.next_scanline * W * 3;
+      jpeg_write_scanlines(&c, &row, 1);
+   }
+   jpeg_finish_compress(&c);
+   jpeg_destroy_compress(&c);
+
+   char name[MUSIC_ART_NAME_MAX];
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_store(jpg, len, name));
+   free(jpg);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumbs_make(NULL));
+   int w = 0, h = 0;
+   TEST_ASSERT_FALSE(thumb_size(name, MUSIC_ART_THUMB_SMALL, &w, &h));
 }
 
 /* A PNG signature over garbage is stored (covers are checked by signature)
@@ -309,7 +364,8 @@ int main(void) {
    RUN_TEST(test_webp_skipped);
    RUN_TEST(test_decode_budget);
    RUN_TEST(test_rgba_png);
-   RUN_TEST(test_gif);
+   RUN_TEST(test_gif_skipped);
+   RUN_TEST(test_exif_rotated_skipped);
    RUN_TEST(test_corrupt_cover);
    RUN_TEST(test_stop_flag);
    return UNITY_END();

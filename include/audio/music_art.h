@@ -148,19 +148,48 @@ int music_art_sweep(const char *const *in_use, size_t count, int *removed_out);
 
 /**
  * @brief Whether @p size is a thumbnail size (MUSIC_ART_THUMB_SMALL or _LARGE)
+ *
+ * @param size A size in pixels
  */
 bool music_art_thumb_size_ok(int size);
 
 /**
- * @brief A cover's thumbnail path: "<cache>/<xx>/<hash>.t<size>.png"
+ * @brief Whether a cover gets thumbnails: JPEG and PNG do.  Others (WebP, which
+ *        MuPDF can't read; GIF and BMP, rare as covers and decoded by MuPDF's
+ *        own older loaders) are served whole.
+ *
+ * @param name The cover's art name
+ */
+bool music_art_has_thumbs(const char *name);
+
+/**
+ * @brief A cover's thumbnail path: "<cache>/<xx>/<hash>.t<size>.<ext>"
  *
  * @param name The cover's art name
  * @param size A thumbnail size
+ * @param ext "jpg" (an opaque cover's) or "png" (one with transparency)
  * @param out The path
  * @param out_size Its buffer's size
- * @return SUCCESS, or FAILURE for a bad name or size, or no cache
+ * @return SUCCESS, or FAILURE for a bad name, size or format, or no cache
  */
-int music_art_thumb_path(const char *name, int size, char *out, size_t out_size);
+int music_art_thumb_path(const char *name, int size, const char *ext, char *out, size_t out_size);
+
+/**
+ * @brief The cover's thumbnail of @p size that exists, if one does
+ *
+ * @param name The cover's art name
+ * @param size A thumbnail size
+ * @param out Its path
+ * @param out_size Its buffer's size
+ * @param ext_out Its format ("jpg" or "png"; may be NULL)
+ * @return SUCCESS, MUSIC_ART_NONE when there is none, or FAILURE for a bad name
+ *         or size
+ */
+int music_art_thumb_find(const char *name,
+                         int size,
+                         char *out,
+                         size_t out_size,
+                         const char **ext_out);
 
 /**
  * @brief Store a cover's thumbnail (written whole before it gets its name)
@@ -171,11 +200,16 @@ int music_art_thumb_path(const char *name, int size, char *out, size_t out_size)
  *
  * @param name The cover's art name
  * @param size A thumbnail size
- * @param png The thumbnail, a PNG
+ * @param ext Its format: "jpg" or "png"
+ * @param data The thumbnail
  * @param len Its length
  * @return SUCCESS or FAILURE (logged)
  */
-int music_art_store_thumb(const char *name, int size, const uint8_t *png, size_t len);
+int music_art_store_thumb(const char *name,
+                          int size,
+                          const char *ext,
+                          const uint8_t *data,
+                          size_t len);
 
 /**
  * @brief Call @p fn with each cover in the cache (not thumbnails), in no order

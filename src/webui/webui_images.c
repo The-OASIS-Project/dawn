@@ -530,19 +530,20 @@ int webui_music_art_handle_download(struct lws *wsi, const char *name) {
    }
    const char *ext = strrchr(name, '.') + 1;
    int size = 0;
-   /* No size, or a WebP cover (never made thumbnails of): the cover, for good */
-   if (!art_size_arg(wsi, &size) || strcmp(ext, "webp") == 0) {
+   /* No size, or a cover that never gets thumbnails: the cover, for good */
+   if (!art_size_arg(wsi, &size) || !music_art_has_thumbs(name)) {
       return serve_image_file(wsi, path, image_ext_mime(ext), ART_IMMUTABLE_CACHE);
    }
    off_t cover_size = st.st_size;
    char thumb[PATH_MAX];
+   const char *thumb_ext = NULL;
    if (music_art_thumb_size_ok(size) &&
-       music_art_thumb_path(name, size, thumb, sizeof(thumb)) == SUCCESS && stat(thumb, &st) == 0 &&
-       S_ISREG(st.st_mode)) {
-      /* The smaller of the two (a small JPEG cover can beat its PNG
-       * thumbnail); either answer is final */
+       music_art_thumb_find(name, size, thumb, sizeof(thumb), &thumb_ext) == SUCCESS &&
+       stat(thumb, &st) == 0) {
+      /* The smaller of the two (a small cover can beat its thumbnail);
+       * either answer is final */
       return st.st_size < cover_size
-                 ? serve_image_file(wsi, thumb, image_ext_mime("png"), ART_IMMUTABLE_CACHE)
+                 ? serve_image_file(wsi, thumb, image_ext_mime(thumb_ext), ART_IMMUTABLE_CACHE)
                  : serve_image_file(wsi, path, image_ext_mime(ext), ART_IMMUTABLE_CACHE);
    }
    /* Not made yet (or can't be, or no such size): the full cover, asked for

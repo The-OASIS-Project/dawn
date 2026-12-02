@@ -20,9 +20,10 @@
     * nothing else becomes a URL */
    const ART_NAME = /^[0-9a-f]{32}\.(jpg|png|webp|gif|bmp)$/;
 
-   /* The thumbnail a 32 px list row asks for: twice its CSS size, for
-    * high-density screens */
+   /* The thumbnails a 32 px list row offers: 64 px for screens up to 2x, the
+    * 128 px one for denser (most phones) */
    const ROW_SIZE = 64;
+   const ROW_DENSE_SIZE = 128;
 
    /**
     * The cover's URL, or null for no (or an unexpected) name
@@ -43,7 +44,8 @@
    function thumb(art) {
       const u = url(art, ROW_SIZE);
       return u
-         ? `<img class="music-thumb" src="${u}" alt="" loading="lazy" decoding="async">`
+         ? `<img class="music-thumb" src="${u}" srcset="${u} 2x, ${url(art, ROW_DENSE_SIZE)} 4x" ` +
+              'alt="" loading="lazy" decoding="async">'
          : '<span class="music-thumb music-thumb-none" aria-hidden="true"></span>';
    }
 
@@ -77,7 +79,9 @@
    };
 
    /**
-    * The cover for MediaSession metadata (lock screen, OS media controls)
+    * The cover for MediaSession metadata (lock screen, OS media controls).
+    * Always the full cover: its type is taken from the name, which a sized
+    * reply (a thumbnail's own format) doesn't match
     * @param {string} art - Art name from a music frame
     * @returns {Array<{src: string, type: string}>}
     */

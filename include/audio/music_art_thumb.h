@@ -44,7 +44,7 @@ extern "C" {
  * fails to decode isn't tried again until the daemon restarts; one that can't
  * be read or written is tried again next cycle.  Thumbnails keep the cover's
  * transparency.  Call on the scanner thread, after the sweep (the cache then
- * holds only covers in use).  Without MuPDF, does nothing.
+ * holds only covers in use).  Built without MuPDF or libjpeg, does nothing.
  *
  * @param stopping Checked before each cover: set, the pass stops (NULL: never)
  * @return SUCCESS, or FAILURE if the cache can't be read or MuPDF can't start

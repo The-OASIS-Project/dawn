@@ -126,7 +126,8 @@ int webui_images_handle_download(struct lws *wsi, const char *image_id, int user
  * or _LARGE serves that thumbnail when it has been made (or the cover when it
  * is the smaller file), for good; otherwise, or for any other size, the full
  * cover cached for an hour only, so a thumbnail made later is asked for again.
- * A WebP cover (never made thumbnails of) is always served whole, for good.
+ * A cover that never gets thumbnails (music_art_has_thumbs) is always served
+ * whole, for good.
  *
  * @param wsi HTTP connection
  * @param name An art name ("<hash>.<ext>", as music frames carry it)
