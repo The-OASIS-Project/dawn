@@ -767,6 +767,7 @@ dawn_add_unit_test(test_music_db
    SOURCES test_music_db.c
            ${SRC_ROOT}/src/audio/music_db.c
            ${SRC_ROOT}/src/audio/music_db_query.c
+           ${SRC_ROOT}/src/audio/music_db_art.c
            ${SRC_ROOT}/src/audio/music_art.c
            ${SRC_ROOT}/src/audio/audio_metadata_util.c
            ${SRC_ROOT}/src/audio/music_rank.c
@@ -826,6 +827,7 @@ dawn_add_unit_test(test_music_search
            ${SRC_ROOT}/src/tools/music_search.c
            ${SRC_ROOT}/src/audio/music_db.c
            ${SRC_ROOT}/src/audio/music_db_query.c
+           ${SRC_ROOT}/src/audio/music_db_art.c
            ${SRC_ROOT}/src/audio/music_art.c
            ${SRC_ROOT}/src/audio/audio_metadata_util.c
            ${SRC_ROOT}/src/audio/music_rank.c

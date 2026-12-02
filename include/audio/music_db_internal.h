@@ -16,8 +16,9 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Music DB internals shared between music_db.c (lifecycle, scan, browse) and
- * music_db_query.c (search, ranked query, album inventory). Not a public API.
+ * Music DB internals shared between music_db.c (lifecycle, scan, browse),
+ * music_db_query.c (search, ranked query, album inventory) and music_db_art.c
+ * (the scan's album art). Not a public API.
  */
 
 #ifndef MUSIC_DB_INTERNAL_H
@@ -28,6 +29,8 @@
 #include <stdbool.h>
 #include <time.h>
 
+#include "audio/audio_decoder.h"
+#include "audio/music_art.h"
 #include "audio/music_db.h"
 
 #ifdef __cplusplus
@@ -148,6 +151,65 @@ int music_db_insert_track(const char *path,
                           time_t mtime,
                           const audio_metadata_t *meta,
                           const char *art);
+
+/** Whether a file name has an extension the scan reads (a track) */
+bool music_db_is_audio_name(const char *filename);
+
+/**
+ * @brief Let waiting searches in if the scan has held its transaction long
+ *        enough (the scan's own pacing).  Scan thread only, lock held.
+ */
+void music_db_scan_yield_if_due(void);
+
+/** One kind of a folder's cover, looked up when a track in it first needs one */
+typedef struct {
+   const char *path;
+   int (*find)(const char *folder, char name[MUSIC_ART_NAME_MAX]);
+   bool looked;
+   bool failed; /* couldn't be read or stored: worth trying next scan */
+   char name[MUSIC_ART_NAME_MAX];
+} music_folder_cover_t;
+
+/** A scan frame's album art: the folder's covers and whether its tracks'
+ *  art must be picked again (music_db_art.c) */
+typedef struct {
+   const char *dir_path;
+   char album_dir[MUSIC_DB_PATH_MAX]; /* a disc folder's album folder, else "" */
+   music_folder_cover_t embedded;     /* a picture in another of its tracks */
+   music_folder_cover_t named;        /* its cover file */
+   music_folder_cover_t album;        /* its album folder's cover file */
+   uint64_t art_sig;                  /* what its art depends on, now */
+   uint64_t album_sig;                /* the same for its album folder */
+   bool stale;                        /* its covers or tracks changed: pick every track's art */
+   bool incomplete;                   /* a cover or row couldn't be written: don't record it */
+} music_folder_art_t;
+
+/**
+ * @brief Start a folder's art: find its album folder and whether it changed
+ *
+ * Caller holds g_music_db_mutex (the scan's transaction).
+ */
+void music_folder_art_begin(music_folder_art_t *fa, const char *dir_path);
+
+/**
+ * @brief A track's cover, the first of: its own picture, a picture embedded in
+ *        another track of its folder, its folder's cover file, and (in a disc
+ *        folder) its album folder's
+ *
+ * @param pic The track's own picture (may be empty)
+ * @param art Its art name, "" when none
+ * @return SUCCESS, or FAILURE if a cover couldn't be read or stored (the track
+ *         may lack art it should have, until the next scan)
+ */
+int music_folder_art_pick(music_folder_art_t *fa,
+                          const audio_picture_t *pic,
+                          char art[MUSIC_ART_NAME_MAX]);
+
+/**
+ * @brief Finish a folder: record what its art depended on, unless something
+ *        couldn't be written (then the next scan picks it again)
+ */
+void music_folder_art_end(music_folder_art_t *fa);
 
 /** How many times the library has changed (music_db_library_changed()) */
 unsigned music_db_library_generation(void);

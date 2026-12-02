@@ -29,7 +29,6 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <pthread.h>
 #include <sqlite3.h>
 #include <stdatomic.h>
@@ -235,7 +234,7 @@ static int exec_sql(const char *sql) {
 /**
  * @brief Check if a file extension is supported
  */
-static bool is_supported_extension(const char *filename) {
+bool music_db_is_audio_name(const char *filename) {
    const char *dot = strrchr(filename, '.');
    if (!dot)
       return false;
@@ -280,84 +279,6 @@ static time_t get_db_mtime(const char *path) {
 
    sqlite3_finalize(stmt);
    return mtime;
-}
-
-/* Mixing constants for a folder's art signature (splitmix64's) */
-#define ART_SIG_MUL_A 0x9E3779B97F4A7C15ULL
-#define ART_SIG_MUL_B 0xBF58476D1CE4E5B9ULL
-#define ART_SIG_MUL_C 0x94D049BB133111EBULL
-#define NSEC_PER_SEC 1000000000LL
-
-static uint64_t art_sig_mix(uint64_t x) {
-   x = (x ^ (x >> 30)) * ART_SIG_MUL_B;
-   x = (x ^ (x >> 27)) * ART_SIG_MUL_C;
-   return x ^ (x >> 31);
-}
-
-/* What a folder's art depends on: the name, size and modification time of each
- * track and cover file in it, combined so the order they are listed in doesn't
- * matter.  It changes when a cover is added, removed or replaced in place, or
- * a track is retagged; not for other files (Thumbs.db).  0 if the folder can't
- * be read. */
-static uint64_t folder_art_signature(const char *dir_path) {
-   DIR *dir = opendir(dir_path);
-   if (!dir) {
-      return 0;
-   }
-   uint64_t sig = ART_SIG_MUL_A;
-   struct dirent *e;
-   while ((e = readdir(dir)) != NULL) {
-      struct stat st;
-      if (!(is_supported_extension(e->d_name) || music_art_is_cover_name(e->d_name)) ||
-          fstatat(dirfd(dir), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
-         continue;
-      }
-      uint64_t h = ART_SIG_MUL_A;
-      for (const unsigned char *c = (const unsigned char *)e->d_name; *c; c++) {
-         h = art_sig_mix(h ^ *c);
-      }
-      uint64_t mtime_ns = (uint64_t)st.st_mtim.tv_sec * NSEC_PER_SEC + (uint64_t)st.st_mtim.tv_nsec;
-      sig += art_sig_mix(h ^ art_sig_mix(mtime_ns ^ art_sig_mix((uint64_t)st.st_size)));
-   }
-   closedir(dir);
-   return sig;
-}
-
-/* A folder's art signatures as the last scan recorded them; false if none */
-static bool get_folder_record(const char *path, uint64_t *art_sig, uint64_t *album_sig) {
-   sqlite3_stmt *stmt = NULL;
-   bool found = false;
-   if (sqlite3_prepare_v2(g_music_db, "SELECT art_sig, album_sig FROM music_folders WHERE path = ?",
-                          -1, &stmt, NULL) != SQLITE_OK) {
-      return false;
-   }
-   sqlite3_bind_text(stmt, 1, path, -1, SQLITE_STATIC);
-   if (sqlite3_step(stmt) == SQLITE_ROW) {
-      *art_sig = (uint64_t)sqlite3_column_int64(stmt, 0);
-      *album_sig = (uint64_t)sqlite3_column_int64(stmt, 1);
-      found = true;
-   }
-   sqlite3_finalize(stmt);
-   return found;
-}
-
-static void set_folder_record(const char *path, uint64_t art_sig, uint64_t album_sig) {
-   sqlite3_stmt *stmt = NULL;
-   int rc = sqlite3_prepare_v2(g_music_db,
-                               "INSERT OR REPLACE INTO music_folders (path, art_sig, album_sig) "
-                               "VALUES (?, ?, ?)",
-                               -1, &stmt, NULL);
-   if (rc == SQLITE_OK) {
-      sqlite3_bind_text(stmt, 1, path, -1, SQLITE_STATIC);
-      sqlite3_bind_int64(stmt, 2, (sqlite3_int64)art_sig);
-      sqlite3_bind_int64(stmt, 3, (sqlite3_int64)album_sig);
-      rc = sqlite3_step(stmt);
-   }
-   sqlite3_finalize(stmt);
-   if (rc != SQLITE_DONE) {
-      /* Harmless but costly: the folder's art is picked again every scan */
-      OLOG_WARNING("Music scan: can't record folder %s: %s", path, sqlite3_errmsg(g_music_db));
-   }
 }
 
 /* Bind an unsigned number, NULL when 0 (unknown) */
@@ -592,95 +513,10 @@ static void scan_yield_for_searches(void) {
    scan_begin();
 }
 
-static int audio_file_filter(const struct dirent *e) {
-   return e->d_type != DT_LNK && is_supported_extension(e->d_name);
-}
-
-/* The first picture embedded in a folder's tracks, by file name: the cover of
- * its tracks that carry none (an album where only some tracks were tagged).
- * Called by the scan, which holds g_music_db_mutex in its transaction. */
-static int folder_embedded_art(const char *folder, char name[MUSIC_ART_NAME_MAX]) {
-   name[0] = '\0';
-   struct dirent **list = NULL;
-   int n = scandir(folder, &list, audio_file_filter, alphasort);
-   if (n < 0) {
-      return FAILURE;
+void music_db_scan_yield_if_due(void) {
+   if (scan_now_ms() - s_scan_txn_start_ms >= SCAN_YIELD_MS) {
+      scan_yield_for_searches();
    }
-   int result = MUSIC_ART_NONE;
-   for (int i = 0; i < n && result == MUSIC_ART_NONE; i++) {
-      char path[MUSIC_DB_PATH_MAX];
-      if (snprintf(path, sizeof(path), "%s/%s", folder, list[i]->d_name) >= (int)sizeof(path)) {
-         continue;
-      }
-      audio_metadata_t meta;
-      audio_picture_t pic;
-      audio_decoder_get_metadata(path, &meta, &pic);
-      if (pic.data) {
-         /* SUCCESS, or FAILURE to write the cache (the scan tries the folder again) */
-         int rc = music_art_store(pic.data, pic.size, name);
-         if (rc != MUSIC_ART_SKIPPED) {
-            result = rc;
-         }
-      }
-      audio_picture_free(&pic);
-      /* A large folder with no pictures is read whole: let searches in */
-      if (scan_now_ms() - s_scan_txn_start_ms >= SCAN_YIELD_MS) {
-         scan_yield_for_searches();
-      }
-   }
-   for (int i = 0; i < n; i++) {
-      free(list[i]);
-   }
-   free(list);
-   return result;
-}
-
-/* A folder's cover of one kind, looked up when a track in it first needs one */
-typedef struct {
-   const char *path;
-   int (*find)(const char *folder, char name[MUSIC_ART_NAME_MAX]);
-   bool looked;
-   bool failed; /* couldn't be read or stored: worth trying next scan */
-   char name[MUSIC_ART_NAME_MAX];
-} folder_art_t;
-
-static const char *folder_art(folder_art_t *fa) {
-   if (!fa->looked) {
-      fa->looked = true;
-      int rc = fa->find(fa->path, fa->name);
-      fa->failed = rc == FAILURE;
-      if (rc != SUCCESS) {
-         fa->name[0] = '\0';
-      }
-   }
-   return fa->name;
-}
-
-/* A track's cover, the first of: its own picture, a picture embedded in
- * another track of its folder, its folder's named cover, and (in a disc folder)
- * its album folder's.  @p album is NULL outside a disc folder.
- * @return SUCCESS, or FAILURE if a cover couldn't be read or stored (the
- *         track may then lack art it should have, until the next scan) */
-static int pick_track_art(const audio_picture_t *pic,
-                          folder_art_t *embedded,
-                          folder_art_t *named,
-                          folder_art_t *album,
-                          char art[MUSIC_ART_NAME_MAX]) {
-   int rc = pic->data ? music_art_store(pic->data, pic->size, art) : MUSIC_ART_SKIPPED;
-   if (rc != MUSIC_ART_SKIPPED) {
-      return rc;
-   }
-   folder_art_t *order[] = { embedded, named, album };
-   art[0] = '\0';
-   for (size_t i = 0; i < sizeof(order) / sizeof(order[0]) && !art[0]; i++) {
-      if (order[i]) {
-         snprintf(art, MUSIC_ART_NAME_MAX, "%s", folder_art(order[i]));
-         if (order[i]->failed) {
-            return FAILURE;
-         }
-      }
-   }
-   return SUCCESS;
 }
 
 /**
@@ -707,34 +543,9 @@ static void scan_directory_recursive(const char *dir_path,
       return;
    }
 
-   /* A disc folder ("CD1", "Disc 2") takes its album folder's cover too */
-   char album_dir[MUSIC_DB_PATH_MAX] = "";
-   {
-      char probe[MUSIC_DB_PATH_MAX];
-      uint32_t disc = 0;
-      if (snprintf(probe, sizeof(probe), "%s/-", dir_path) < (int)sizeof(probe)) {
-         music_db_album_folder(probe, album_dir, sizeof(album_dir), &disc);
-      }
-      if (strcmp(album_dir, dir_path) == 0) {
-         album_dir[0] = '\0';
-      }
-   }
-   folder_art_t embedded_art = { .path = dir_path, .find = folder_embedded_art };
-   folder_art_t named_art = { .path = dir_path, .find = music_art_from_folder };
-   folder_art_t album_art = { .path = album_dir, .find = music_art_from_folder };
-
-   /* A folder whose covers or tracks changed since the last scan, or whose
-    * album folder's did, has every track's art picked again: a track without a
-    * picture may take another track's or a cover file's */
-   uint64_t art_sig = folder_art_signature(dir_path);
-   uint64_t album_sig = album_dir[0] ? folder_art_signature(album_dir) : 0;
-   uint64_t stored_art_sig = 0;
-   uint64_t stored_album_sig = 0;
-   bool art_stale = !get_folder_record(dir_path, &stored_art_sig, &stored_album_sig) ||
-                    stored_art_sig != art_sig || stored_album_sig != album_sig;
-   /* A cover that couldn't be stored (a full disk) or a row that couldn't be
-    * written: leave the folder unrecorded so the next scan tries again */
-   bool art_incomplete = false;
+   /* This folder's covers, looked up as its tracks need them */
+   music_folder_art_t folder_art;
+   music_folder_art_begin(&folder_art, dir_path);
 
    struct dirent *entry;
    while ((entry = readdir(dir)) != NULL) {
@@ -773,7 +584,7 @@ static void scan_directory_recursive(const char *dir_path,
       if (d_type == DT_DIR) {
          /* Recurse into subdirectory */
          scan_directory_recursive(full_path, stats, seen, depth + 1);
-      } else if (d_type == DT_REG && is_supported_extension(entry->d_name)) {
+      } else if (d_type == DT_REG && music_db_is_audio_name(entry->d_name)) {
          stats->files_scanned++;
 
          /* Track this path as "seen" for cleanup */
@@ -783,15 +594,14 @@ static void scan_directory_recursive(const char *dir_path,
          time_t file_mtime = get_file_mtime(full_path);
          time_t db_mtime = get_db_mtime(full_path);
 
-         if (db_mtime == 0 || file_mtime > db_mtime || art_stale) {
+         if (db_mtime == 0 || file_mtime > db_mtime || folder_art.stale) {
             /* New or changed file, or its folder changed: parse and insert */
             audio_metadata_t meta = { 0 };
             audio_picture_t pic = { 0 };
             char art[MUSIC_ART_NAME_MAX] = "";
             audio_decoder_get_metadata(full_path, &meta, &pic);
-            if (pick_track_art(&pic, &embedded_art, &named_art, album_dir[0] ? &album_art : NULL,
-                               art) != SUCCESS) {
-               art_incomplete = true;
+            if (music_folder_art_pick(&folder_art, &pic, art) != SUCCESS) {
+               folder_art.incomplete = true;
             }
             audio_picture_free(&pic);
             if (music_db_insert_track(full_path, file_mtime, &meta, art) == SUCCESS) {
@@ -801,7 +611,7 @@ static void scan_directory_recursive(const char *dir_path,
                   stats->files_updated++;
                }
             } else {
-               art_incomplete = true;
+               folder_art.incomplete = true;
             }
          } else {
             /* File unchanged */
@@ -817,9 +627,7 @@ static void scan_directory_recursive(const char *dir_path,
    }
 
    closedir(dir);
-   if (art_stale && !art_incomplete) {
-      set_folder_record(dir_path, art_sig, album_sig);
-   }
+   music_folder_art_end(&folder_art);
 }
 
 /* =============================================================================
@@ -1040,64 +848,6 @@ void music_db_library_changed(void) {
 
 unsigned music_db_library_generation(void) {
    return atomic_load(&s_library_generation);
-}
-
-/* Art names a sweep's list starts with room for (it doubles) */
-#define ART_SWEEP_LIST_INITIAL 256
-
-int music_db_art_sweep(void) {
-   pthread_mutex_lock(&g_music_db_mutex);
-   if (!g_music_db_initialized) {
-      pthread_mutex_unlock(&g_music_db_mutex);
-      return FAILURE;
-   }
-   /* Every name in use, or no sweep: a partial list would remove art in use */
-   char **names = NULL;
-   size_t count = 0;
-   size_t cap = 0;
-   bool complete = false;
-   sqlite3_stmt *stmt = NULL;
-   if (sqlite3_prepare_v2(g_music_db,
-                          "SELECT DISTINCT art FROM music_metadata WHERE art IS NOT NULL "
-                          "ORDER BY art",
-                          -1, &stmt, NULL) == SQLITE_OK) {
-      int rc;
-      while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-         if (count == cap) {
-            size_t grown_cap = cap ? cap * 2 : ART_SWEEP_LIST_INITIAL;
-            char **grown = realloc(names, grown_cap * sizeof(*grown));
-            if (!grown) {
-               break;
-            }
-            names = grown;
-            cap = grown_cap;
-         }
-         names[count] = strdup((const char *)sqlite3_column_text(stmt, 0));
-         if (!names[count]) {
-            break;
-         }
-         count++;
-      }
-      complete = rc == SQLITE_DONE;
-   }
-   sqlite3_finalize(stmt);
-   pthread_mutex_unlock(&g_music_db_mutex);
-
-   int result = FAILURE;
-   if (complete) {
-      int removed = 0;
-      result = music_art_sweep((const char *const *)names, count, &removed);
-      if (removed > 0) {
-         OLOG_INFO("Album art: removed %d unused image%s", removed, removed == 1 ? "" : "s");
-      }
-   } else {
-      OLOG_WARNING("Album art: couldn't list the art in use; nothing removed");
-   }
-   for (size_t i = 0; i < count; i++) {
-      free(names[i]);
-   }
-   free(names);
-   return result;
 }
 
 bool music_db_is_initialized(void) {
