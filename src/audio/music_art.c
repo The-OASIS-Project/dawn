@@ -24,6 +24,7 @@
 
 #include "audio/music_art.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -37,6 +38,7 @@
 #include <unistd.h>
 
 #include "audio/audio_decoder.h"
+#include "core/image_sniff.h"
 #include "dawn_error.h"
 #include "logging.h"
 
@@ -66,45 +68,6 @@ int music_art_init(const char *dir) {
    return SUCCESS;
 }
 
-/* Where a BMP file gives its DIB header's size, and the sizes that exist:
- * BITMAPCOREHEADER, BITMAPINFOHEADER, V2, V3, V4, V5 */
-#define BMP_DIB_SIZE_OFFSET 14
-static const uint32_t k_bmp_dib_sizes[] = { 12, 40, 52, 56, 108, 124 };
-
-const char *music_art_sniff(const uint8_t *data, size_t size) {
-   const uint8_t *d = data;
-   size_t n = size;
-   if (!d) {
-      return NULL;
-   }
-   if (n >= 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) {
-      return "jpg";
-   }
-   if (n >= 8 && memcmp(d, "\x89PNG\r\n\x1a\n", 8) == 0) {
-      return "png";
-   }
-   if (n >= 12 && memcmp(d, "RIFF", 4) == 0 && memcmp(d + 8, "WEBP", 4) == 0) {
-      return "webp";
-   }
-   if (n >= 6 && (memcmp(d, "GIF87a", 6) == 0 || memcmp(d, "GIF89a", 6) == 0)) {
-      return "gif";
-   }
-   /* "BM" alone is weak: also require a known DIB header size */
-   if (n >= BMP_DIB_SIZE_OFFSET + 4 && d[0] == 'B' && d[1] == 'M') {
-      const uint8_t *s = d + BMP_DIB_SIZE_OFFSET;
-      uint32_t hdr = (uint32_t)s[0] | ((uint32_t)s[1] << 8) | ((uint32_t)s[2] << 16) |
-                     ((uint32_t)s[3] << 24);
-      for (size_t i = 0; i < sizeof(k_bmp_dib_sizes) / sizeof(k_bmp_dib_sizes[0]); i++) {
-         if (hdr == k_bmp_dib_sizes[i]) {
-            return "bmp";
-         }
-      }
-   }
-   return NULL;
-}
-
-static const char *const k_exts[] = { "jpg", "png", "webp", "gif", "bmp" };
-
 bool music_art_name_valid(const char *name) {
    if (!name) {
       return false;
@@ -118,13 +81,7 @@ bool music_art_name_valid(const char *name) {
    if (name[MUSIC_ART_HASH_HEX] != '.') {
       return false;
    }
-   const char *ext = name + MUSIC_ART_HASH_HEX + 1;
-   for (size_t i = 0; i < sizeof(k_exts) / sizeof(k_exts[0]); i++) {
-      if (strcmp(ext, k_exts[i]) == 0) {
-         return true;
-      }
-   }
-   return false;
+   return image_ext_mime(name + MUSIC_ART_HASH_HEX + 1) != NULL;
 }
 
 /* mkdir that's fine when it exists */
@@ -153,7 +110,7 @@ static int write_all(int fd, const uint8_t *data, size_t size) {
 
 int music_art_store(const uint8_t *data, size_t size, char name[MUSIC_ART_NAME_MAX]) {
    name[0] = '\0';
-   const char *ext = music_art_sniff(data, size);
+   const char *ext = image_sniff(data, size);
    if (!ext || size > AUDIO_PICTURE_MAX_BYTES || !s_dir[0]) {
       return MUSIC_ART_SKIPPED;
    }
@@ -210,14 +167,17 @@ static bool cover_rank(const char *fname, int *rank_out) {
       return false;
    }
    const char *ext = dot + 1;
-   if (strcasecmp(ext, "jpeg") != 0) {
-      bool known = false;
-      for (size_t i = 0; i < sizeof(k_exts) / sizeof(k_exts[0]) && !known; i++) {
-         known = strcasecmp(ext, k_exts[i]) == 0;
-      }
-      if (!known) {
-         return false;
-      }
+   /* A known image extension, any case ("Cover.JPG", "folder.jpeg") */
+   char lower[sizeof("webp")];
+   size_t el = strlen(ext);
+   if (el >= sizeof(lower)) {
+      return false;
+   }
+   for (size_t i = 0; i <= el; i++) {
+      lower[i] = (char)tolower((unsigned char)ext[i]);
+   }
+   if (strcmp(lower, "jpeg") != 0 && !image_ext_mime(lower)) {
+      return false;
    }
    size_t len = (size_t)(dot - fname);
    static const char *const exact[] = { "cover", "front", "folder", "album", "poster" };

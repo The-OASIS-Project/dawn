@@ -769,6 +769,7 @@ dawn_add_unit_test(test_music_db
            ${SRC_ROOT}/src/audio/music_db_query.c
            ${SRC_ROOT}/src/audio/music_db_art.c
            ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
            ${SRC_ROOT}/src/audio/audio_metadata_util.c
            ${SRC_ROOT}/src/audio/music_rank.c
            ${SRC_ROOT}/src/audio/music_source.c
@@ -784,6 +785,7 @@ dawn_add_unit_test(test_plex_db
            ${SRC_ROOT}/src/audio/music_db_query.c
            ${SRC_ROOT}/src/audio/music_db_art.c
            ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
            ${SRC_ROOT}/src/audio/audio_metadata_util.c
            ${SRC_ROOT}/src/audio/music_rank.c
            ${SRC_ROOT}/src/audio/music_source.c
@@ -795,6 +797,7 @@ dawn_add_unit_test(test_plex_db
 dawn_add_unit_test(test_music_art
    SOURCES test_music_art.c
            ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
            ${SRC_ROOT}/src/audio/audio_metadata_util.c
    LIBS    dawn_common unity sodium
    LABEL   ci)
@@ -844,6 +847,7 @@ dawn_add_unit_test(test_music_search
            ${SRC_ROOT}/src/audio/music_db_query.c
            ${SRC_ROOT}/src/audio/music_db_art.c
            ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
            ${SRC_ROOT}/src/audio/audio_metadata_util.c
            ${SRC_ROOT}/src/audio/music_rank.c
            ${SRC_ROOT}/src/audio/music_source.c

@@ -34,6 +34,7 @@
 
 #include "audio/audio_decoder.h"
 #include "audio/music_art.h"
+#include "core/image_sniff.h"
 #include "dawn_error.h"
 #include "unity.h"
 
@@ -105,18 +106,18 @@ static int files_in_cache(void) {
 }
 
 static void test_sniff(void) {
-   TEST_ASSERT_EQUAL_STRING("jpg", music_art_sniff(k_jpg, sizeof(k_jpg)));
-   TEST_ASSERT_EQUAL_STRING("png", music_art_sniff(k_png, sizeof(k_png)));
-   TEST_ASSERT_EQUAL_STRING("gif", music_art_sniff((const uint8_t *)"GIF89a....", 10));
-   TEST_ASSERT_EQUAL_STRING("webp", music_art_sniff((const uint8_t *)"RIFF\1\0\0\0WEBPVP8 ", 16));
+   TEST_ASSERT_EQUAL_STRING("jpg", image_sniff(k_jpg, sizeof(k_jpg)));
+   TEST_ASSERT_EQUAL_STRING("png", image_sniff(k_png, sizeof(k_png)));
+   TEST_ASSERT_EQUAL_STRING("gif", image_sniff((const uint8_t *)"GIF89a....", 10));
+   TEST_ASSERT_EQUAL_STRING("webp", image_sniff((const uint8_t *)"RIFF\1\0\0\0WEBPVP8 ", 16));
    uint8_t bmp[18] = { 'B', 'M' };
    bmp[14] = 40;
-   TEST_ASSERT_EQUAL_STRING("bmp", music_art_sniff(bmp, sizeof(bmp)));
+   TEST_ASSERT_EQUAL_STRING("bmp", image_sniff(bmp, sizeof(bmp)));
    bmp[14] = 7; /* "BM" with no known header: some other file */
-   TEST_ASSERT_NULL(music_art_sniff(bmp, sizeof(bmp)));
-   TEST_ASSERT_NULL(music_art_sniff((const uint8_t *)"<html>", 6));
-   TEST_ASSERT_NULL(music_art_sniff(k_jpg, 2)); /* too short */
-   TEST_ASSERT_NULL(music_art_sniff((const uint8_t *)"RIFF\1\0\0\0WAVE", 12));
+   TEST_ASSERT_NULL(image_sniff(bmp, sizeof(bmp)));
+   TEST_ASSERT_NULL(image_sniff((const uint8_t *)"<html>", 6));
+   TEST_ASSERT_NULL(image_sniff(k_jpg, 2)); /* too short */
+   TEST_ASSERT_NULL(image_sniff((const uint8_t *)"RIFF\1\0\0\0WAVE", 12));
 }
 
 static void test_name_valid(void) {

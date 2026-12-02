@@ -608,6 +608,7 @@ set(DAWN_SOURCES
     src/core/hash_util.c
     src/core/ocp_helpers.c
     src/core/path_utils.c
+    src/core/image_sniff.c
     src/core/strbuf.c
     src/core/wake_word.c
     src/core/utterance_dedup.c

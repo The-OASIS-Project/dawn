@@ -57,18 +57,8 @@ extern "C" {
 int music_art_init(const char *dir);
 
 /**
- * @brief The image format of some bytes, by their signature
- *
- * @param data The bytes (may be NULL)
- * @param size Their length
- *
- * @return "jpg", "png", "webp", "gif" or "bmp", or NULL if they're none of these
- */
-const char *music_art_sniff(const uint8_t *data, size_t size);
-
-/**
  * @brief Whether @p name is an art name: 32 lower-case hex digits, a dot and a
- *        format music_art_sniff() returns, with nothing after
+ *        format image_sniff() returns, with nothing after
  */
 bool music_art_name_valid(const char *name);
 

@@ -41,6 +41,7 @@
 #include "audio/music_db_internal.h"
 #include "audio/music_rank.h"
 #include "audio/music_source.h"
+#include "core/image_sniff.h"
 #include "dawn_error.h"
 
 /* =============================================================================
@@ -1583,7 +1584,7 @@ static void art_name_of(const uint8_t *image, size_t size, char out[MUSIC_ART_NA
    char hex[MUSIC_ART_HASH_HEX + 1];
    crypto_generichash(hash, sizeof(hash), image, size, NULL, 0);
    sodium_bin2hex(hex, sizeof(hex), hash, sizeof(hash));
-   snprintf(out, MUSIC_ART_NAME_MAX, "%s.%s", hex, music_art_sniff(image, size));
+   snprintf(out, MUSIC_ART_NAME_MAX, "%s.%s", hex, image_sniff(image, size));
 }
 
 /* A track's art is this image (NULL: none), and the scan stored it */
