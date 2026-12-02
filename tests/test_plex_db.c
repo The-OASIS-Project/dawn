@@ -263,11 +263,30 @@ static void test_art_not_fetched_while_stopping(void) {
    TEST_ASSERT_EQUAL_INT(2, tracks_with_art(1, ""));
 }
 
+/* A deleted cache is noticed by the sweep and its covers fetched again */
+static void test_art_fetched_again_after_cache_lost(void) {
+   TEST_ASSERT_EQUAL_INT(SUCCESS, s_plex->sync(&s_stopping));
+   TEST_ASSERT_EQUAL_INT(2, s_fetches);
+   char cache[128];
+   snprintf(cache, sizeof(cache), "%s/music_art", s_dir);
+   test_rm_tree(cache);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_art_sweep());
+   TEST_ASSERT_EQUAL_INT(2, tracks_with_art(0, ""));
+
+   TEST_ASSERT_EQUAL_INT(SUCCESS, s_plex->sync(&s_stopping));
+   TEST_ASSERT_EQUAL_INT(4, s_fetches);
+   char one[MUSIC_ART_NAME_MAX];
+   expected_art(0, one);
+   TEST_ASSERT_EQUAL_INT(2, tracks_with_art(0, one));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_check(one));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_art_fetched_once_and_kept);
    RUN_TEST(test_art_retried_after_unreachable);
    RUN_TEST(test_art_fetched_when_library_unchanged);
    RUN_TEST(test_art_not_fetched_while_stopping);
+   RUN_TEST(test_art_fetched_again_after_cache_lost);
    return UNITY_END();
 }

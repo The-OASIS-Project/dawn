@@ -36,6 +36,7 @@
 #include "audio/music_art.h"
 #include "audio/music_db.h"
 #include "audio/music_db_internal.h"
+#include "audio/music_source.h"
 #include "dawn_error.h"
 #include "logging.h"
 #include "utils/string_utils.h"
@@ -270,6 +271,45 @@ void music_db_text_list_free(char **list, size_t count) {
    free(list);
 }
 
+/*
+ * Rows naming a cover the cache no longer has (the cache was deleted, or an
+ * older music.db restored) get it again: their art is cleared, so a Plex row's
+ * thumb is fetched at the next sync, and a local row's stored mtime is reset,
+ * so the next scan reads the file as new.  Only a file plainly gone counts:
+ * a cache that can't be checked resets nothing.
+ */
+static void forget_missing_art(char **names, size_t count) {
+   int missing = 0;
+   pthread_mutex_lock(&g_music_db_mutex);
+   sqlite3_stmt *stmt = NULL;
+   if (g_music_db_initialized &&
+       sqlite3_prepare_v2(g_music_db,
+                          "UPDATE music_metadata SET art = NULL, "
+                          "mtime = CASE WHEN source = ? THEN 0 ELSE mtime END WHERE art = ?",
+                          -1, &stmt, NULL) == SQLITE_OK) {
+      for (size_t i = 0; i < count; i++) {
+         if (music_art_check(names[i]) != MUSIC_ART_NONE) {
+            continue;
+         }
+         sqlite3_bind_int(stmt, 1, MUSIC_SOURCE_LOCAL);
+         sqlite3_bind_text(stmt, 2, names[i], -1, SQLITE_STATIC);
+         if (sqlite3_step(stmt) == SQLITE_DONE) {
+            missing++;
+         }
+         sqlite3_reset(stmt);
+      }
+   }
+   sqlite3_finalize(stmt);
+   if (missing > 0) {
+      music_db_library_changed();
+   }
+   pthread_mutex_unlock(&g_music_db_mutex);
+   if (missing > 0) {
+      OLOG_WARNING("Album art: %d cover%s missing from the cache; the next scan finds %s again",
+                   missing, missing == 1 ? "" : "s", missing == 1 ? "it" : "them");
+   }
+}
+
 int music_db_art_sweep(void) {
    pthread_mutex_lock(&g_music_db_mutex);
    if (!g_music_db_initialized) {
@@ -292,6 +332,7 @@ int music_db_art_sweep(void) {
 
    int result = FAILURE;
    if (listed == SUCCESS) {
+      forget_missing_art(names, count);
       int removed = 0;
       result = music_art_sweep((const char *const *)names, count, &removed);
       if (removed > 0) {

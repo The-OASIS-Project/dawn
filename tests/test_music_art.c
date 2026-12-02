@@ -282,11 +282,22 @@ static void test_mime_and_path(void) {
    TEST_ASSERT_EQUAL_INT(FAILURE, music_art_path("0123456789abcdef0123456789abcdef.png", path, 8));
 }
 
+/* A cover in the cache, one gone, and a name that can't be checked */
+static void test_check(void) {
+   char name[MUSIC_ART_NAME_MAX];
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_store(k_jpg, sizeof(k_jpg), name));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_check(name));
+   test_rm_tree(s_cache);
+   TEST_ASSERT_EQUAL_INT(MUSIC_ART_NONE, music_art_check(name));
+   TEST_ASSERT_EQUAL_INT(FAILURE, music_art_check("../etc/passwd"));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_sniff);
    RUN_TEST(test_name_valid);
    RUN_TEST(test_mime_and_path);
+   RUN_TEST(test_check);
    RUN_TEST(test_store);
    RUN_TEST(test_folder_order);
    RUN_TEST(test_folder_skips_bad_candidates);

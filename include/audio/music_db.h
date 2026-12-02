@@ -116,10 +116,13 @@ int music_db_init(const char *db_path);
 void music_db_cleanup(void);
 
 /**
- * @brief Remove cached album art no track uses any more
+ * @brief Remove cached album art no track uses any more, and have covers
+ *        tracks name but the cache lost found again
  *
  * Run by the scanner at the end of each cycle (every source synced), on its
- * thread, which is the only one storing art.
+ * thread, which is the only one storing art.  A track whose cover file is gone
+ * (the cache deleted, an older music.db restored) has its art cleared and, for
+ * a local file, its stored mtime reset, so the next cycle picks it again.
  *
  * @return SUCCESS, or FAILURE if the art in use couldn't be listed
  */

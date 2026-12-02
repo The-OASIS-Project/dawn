@@ -1868,6 +1868,34 @@ static void test_scan_sees_retag_that_kept_mtime(void) {
    test_rm_tree(s_lib);
 }
 
+/* A cache deleted (or an older music.db restored) doesn't leave covers
+ * missing for good: the sweep sees the files gone and the next scan finds
+ * them again */
+static void test_scan_restores_lost_cache(void) {
+   static const uint8_t cov[] = { 0xFF, 0xD8, 0xFF, 'l', 'o', 's', 't' };
+   snprintf(s_lib, sizeof(s_lib), "/tmp/test_music_scan_XXXXXX");
+   TEST_ASSERT_NOT_NULL(mkdtemp(s_lib));
+   char cache[96], root[96];
+   snprintf(cache, sizeof(cache), "%s/cache", s_lib);
+   snprintf(root, sizeof(root), "%s/m", s_lib);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_init(cache));
+   lib_put("m/A/01.flac", "x", 1);
+   lib_put("m/A/cover.jpg", cov, sizeof(cov));
+
+   music_db_scan_stats_t stats;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   expect_art("m/A/01.flac", cov, sizeof(cov));
+
+   test_rm_tree(cache);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_art_sweep());
+   expect_art("m/A/01.flac", NULL, 0); /* the row no longer names a missing file */
+
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   expect_art("m/A/01.flac", cov, sizeof(cov)); /* and the file is back in the cache */
+
+   test_rm_tree(s_lib);
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_source_names);
@@ -1926,5 +1954,6 @@ int main(void) {
    RUN_TEST(test_scan_art_retried_after_write_failure);
    RUN_TEST(test_scan_keeps_row_it_cannot_read);
    RUN_TEST(test_scan_sees_retag_that_kept_mtime);
+   RUN_TEST(test_scan_restores_lost_cache);
    return UNITY_END();
 }

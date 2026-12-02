@@ -74,6 +74,15 @@ bool music_art_name_valid(const char *name);
 int music_art_path(const char *name, char *out, size_t out_size);
 
 /**
+ * @brief Whether an art name's file is in the cache
+ *
+ * @param name An art name
+ * @return SUCCESS (there), MUSIC_ART_NONE (gone: the cache or the file was
+ *         removed), or FAILURE (can't tell: a bad name, no cache set, an I/O error)
+ */
+int music_art_check(const char *name);
+
+/**
  * @brief Store an image in the cache (once per distinct image)
  *
  * @param data The image bytes

@@ -94,6 +94,18 @@ int music_art_path(const char *name, char *out, size_t out_size) {
    return SUCCESS;
 }
 
+int music_art_check(const char *name) {
+   char path[ART_PATH_MAX];
+   struct stat st;
+   if (music_art_path(name, path, sizeof(path)) != SUCCESS) {
+      return FAILURE;
+   }
+   if (stat(path, &st) == 0) {
+      return S_ISREG(st.st_mode) ? SUCCESS : FAILURE;
+   }
+   return errno == ENOENT ? MUSIC_ART_NONE : FAILURE;
+}
+
 /* mkdir that's fine when it exists */
 static int ensure_dir(const char *path) {
    if (mkdir(path, ART_DIR_MODE) == 0 || errno == EEXIST) {
