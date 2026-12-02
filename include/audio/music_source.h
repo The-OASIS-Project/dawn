@@ -38,6 +38,7 @@
 #ifndef MUSIC_SOURCE_H
 #define MUSIC_SOURCE_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 
 #ifdef __cplusplus
@@ -83,9 +84,11 @@ bool music_source_is_remote(music_source_t source);
  */
 typedef struct {
    music_source_t source;
-   int (*init)(const char *db_path);    /* Open own DB handle, create state */
-   void (*cleanup)(void);               /* Close DB handle, free state */
-   int (*sync)(void);                   /* Run one sync cycle */
+   int (*init)(const char *db_path); /* Open own DB handle, create state */
+   void (*cleanup)(void);            /* Close DB handle, free state */
+   /* Run one sync cycle; @p stopping is set when the scanner is told to stop,
+    * and long work (a download) ends early on it */
+   int (*sync)(const atomic_bool *stopping);
    bool (*is_configured)(void);         /* Return true if source is available */
    bool (*initial_sync_complete)(void); /* Has first sync finished? */
 } music_source_provider_t;

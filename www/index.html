@@ -3369,18 +3369,23 @@ token = "eyJ..."</pre
             <div class="music-content">
                <!-- Now Playing Tab -->
                <div class="music-tab-content active" data-tab="playing" role="tabpanel">
-                  <!-- Visualizer / Album Art -->
+                  <!-- Visualizer -->
                   <div class="music-artwork-container">
                      <div class="music-visualizer">
                         <!-- Bars created by JS -->
                      </div>
                   </div>
 
-                  <!-- Track Info -->
-                  <div class="music-track-info">
-                     <h3 class="music-track-title">No track playing</h3>
-                     <p class="music-track-artist"></p>
-                     <p class="music-track-album"></p>
+                  <!-- Track Info, with the album cover (or a note when there is none) at its left -->
+                  <div class="music-now-playing">
+                     <div class="music-artwork-slot" aria-hidden="true">
+                        <img class="music-artwork" alt="" />
+                     </div>
+                     <div class="music-track-info">
+                        <h3 class="music-track-title">No track playing</h3>
+                        <p class="music-track-artist"></p>
+                        <p class="music-track-album"></p>
+                     </div>
                   </div>
 
                   <!-- Progress Bar -->
@@ -3894,6 +3899,7 @@ token = "eyJ..."</pre
       <!-- Shared tablist helper — must load before any consumer
            (music/memory/scheduler-queue/calendar-accounts). -->
       <script defer src="/js/ui/tablist.js"></script>
+      <script defer src="/js/ui/music-art.js"></script>
       <script defer src="/js/ui/music.js"></script>
       <script defer src="/js/ui/context.js"></script>
       <script defer src="/js/ui/tool-pills.js"></script>

@@ -152,6 +152,24 @@ typedef struct {
    bool has_metadata;                  /**< True if any tag metadata was found */
 } audio_metadata_t;
 
+/** Largest picture taken from a tag or a folder, in bytes; a bigger one is skipped */
+#define AUDIO_PICTURE_MAX_BYTES (8u * 1024u * 1024u)
+
+/** The ID3 / FLAC picture type of a front cover */
+#define AUDIO_PICTURE_TYPE_FRONT 3
+
+/**
+ * @brief A picture embedded in a file's tags (the album cover)
+ *
+ * Kept out of audio_metadata_t, which is copied by value.  @c data is malloc'd
+ * (NULL when the file has none); free it with audio_picture_free().
+ */
+typedef struct {
+   uint8_t *data; /**< The image bytes as stored (format not checked here) */
+   size_t size;   /**< Their length, at most AUDIO_PICTURE_MAX_BYTES */
+   int type;      /**< Its picture type (AUDIO_PICTURE_TYPE_FRONT for a front cover) */
+} audio_picture_t;
+
 /* =============================================================================
  * Initialization / Cleanup
  * ============================================================================= */
@@ -246,11 +264,19 @@ int audio_decoder_seek(audio_decoder_t *dec, uint64_t sample_pos);
  * This function opens and closes the file independently of any decoder handle,
  * making it suitable for batch metadata scanning.
  *
+ * When @p picture is given, the file's cover comes back in it: the front
+ * cover, else the first picture (FLAC PICTURE blocks, ID3v2 APIC, a Vorbis
+ * METADATA_BLOCK_PICTURE or COVERART comment).  A picture that is a link
+ * ("-->") or larger than AUDIO_PICTURE_MAX_BYTES is skipped.
+ *
  * @param path Path to audio file
  * @param metadata Output structure (will be zeroed on failure)
+ * @param picture The cover, or NULL not to read one; free with audio_picture_free()
  * @return AUDIO_DECODER_SUCCESS on success, or error code
  */
-int audio_decoder_get_metadata(const char *path, audio_metadata_t *metadata);
+int audio_decoder_get_metadata(const char *path,
+                               audio_metadata_t *metadata,
+                               audio_picture_t *picture);
 
 /**
  * @brief Parse a 4-digit release year from a tag date string
@@ -292,6 +318,58 @@ uint32_t audio_metadata_parse_number(const char *s);
  * @param len Its length in bytes
  */
 void audio_metadata_take_vorbis_comment(audio_metadata_t *metadata, const char *entry, size_t len);
+
+/**
+ * @brief Free a picture's bytes and clear it (safe on an empty one)
+ *
+ * @param picture The picture (may be NULL)
+ */
+void audio_picture_free(audio_picture_t *picture);
+
+/**
+ * @brief Offer a tag's picture as a file's cover
+ *
+ * Kept when @p picture has none yet, or when this one is a front cover and the
+ * kept one isn't; the bytes are copied.  Skipped when @p mime is "-->" (a link,
+ * never fetched) or @p size is 0 or over AUDIO_PICTURE_MAX_BYTES.
+ *
+ * @param picture The file's cover so far
+ * @param mime The tag's MIME type (may be NULL or unterminated: @p mime_len bytes)
+ * @param mime_len Its length
+ * @param type Its picture type
+ * @param data The image bytes
+ * @param size Their length
+ */
+void audio_picture_offer(audio_picture_t *picture,
+                         const char *mime,
+                         size_t mime_len,
+                         int type,
+                         const uint8_t *data,
+                         size_t size);
+
+/**
+ * @brief Offer a FLAC picture block (the bytes after its block header) as the cover
+ *
+ * The form a Vorbis METADATA_BLOCK_PICTURE comment carries base64-encoded.
+ * Every length is checked against what is left; a short block is ignored.
+ *
+ * @param picture The file's cover so far
+ * @param block The block's bytes
+ * @param len Their length
+ */
+void audio_picture_offer_flac_block(audio_picture_t *picture, const uint8_t *block, size_t len);
+
+/**
+ * @brief Take a picture from a Vorbis comment, if it is one
+ *
+ * METADATA_BLOCK_PICTURE (a base64 FLAC picture block) or the older COVERART
+ * (base64 image bytes, no type).  Other comments are ignored.
+ *
+ * @param picture The file's cover so far
+ * @param entry The comment (not necessarily NUL-terminated)
+ * @param len Its length in bytes
+ */
+void audio_picture_take_vorbis_comment(audio_picture_t *picture, const char *entry, size_t len);
 
 /* =============================================================================
  * Utility Functions

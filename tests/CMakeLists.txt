@@ -767,16 +767,45 @@ dawn_add_unit_test(test_music_db
    SOURCES test_music_db.c
            ${SRC_ROOT}/src/audio/music_db.c
            ${SRC_ROOT}/src/audio/music_db_query.c
+           ${SRC_ROOT}/src/audio/music_db_art.c
+           ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
+           ${SRC_ROOT}/src/audio/audio_metadata_util.c
            ${SRC_ROOT}/src/audio/music_rank.c
            ${SRC_ROOT}/src/audio/music_source.c
            ${SRC_ROOT}/src/core/path_utils.c
-   LIBS    dawn_common unity sqlite3 pthread
+   LIBS    dawn_common unity sqlite3 pthread sodium
+   LABEL   ci)
+
+# The Plex sync's album art, against a stubbed Plex client
+dawn_add_unit_test(test_plex_db
+   SOURCES test_plex_db.c
+           ${SRC_ROOT}/src/audio/plex_db.c
+           ${SRC_ROOT}/src/audio/music_db.c
+           ${SRC_ROOT}/src/audio/music_db_query.c
+           ${SRC_ROOT}/src/audio/music_db_art.c
+           ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
+           ${SRC_ROOT}/src/audio/audio_metadata_util.c
+           ${SRC_ROOT}/src/audio/music_rank.c
+           ${SRC_ROOT}/src/audio/music_source.c
+           ${SRC_ROOT}/src/core/path_utils.c
+   LIBS    dawn_common unity sqlite3 pthread sodium ${JSONC_LIBRARIES} ${CURL_LIBRARIES}
+   LABEL   ci)
+
+# The album art cache (signatures, names, folder covers, the sweep) and tag pictures
+dawn_add_unit_test(test_music_art
+   SOURCES test_music_art.c
+           ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
+           ${SRC_ROOT}/src/audio/audio_metadata_util.c
+   LIBS    dawn_common unity sodium
    LABEL   ci)
 
 dawn_add_unit_test(test_audio_metadata
    SOURCES test_audio_metadata.c
            ${SRC_ROOT}/src/audio/audio_metadata_util.c
-   LIBS    unity
+   LIBS    unity sodium
    INCLUDES ${SRC_ROOT}/common/include
    LABEL   ci)
 
@@ -794,7 +823,7 @@ set(DECODER_TEST_SOURCES
    ${SRC_ROOT}/src/audio/audio_downmix.c
    ${SRC_ROOT}/src/audio/audio_metadata_util.c
    ${SRC_ROOT}/src/core/path_utils.c)
-set(DECODER_TEST_LIBS dawn_common unity FLAC)
+set(DECODER_TEST_LIBS dawn_common unity FLAC sodium)
 if(DAWN_ENABLE_MP3)
    list(APPEND DECODER_TEST_SOURCES ${SRC_ROOT}/src/audio/mp3_decoder.c)
    list(APPEND DECODER_TEST_LIBS ${MPG123_LIBRARIES})
@@ -816,11 +845,15 @@ dawn_add_unit_test(test_music_search
            ${SRC_ROOT}/src/tools/music_search.c
            ${SRC_ROOT}/src/audio/music_db.c
            ${SRC_ROOT}/src/audio/music_db_query.c
+           ${SRC_ROOT}/src/audio/music_db_art.c
+           ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
+           ${SRC_ROOT}/src/audio/audio_metadata_util.c
            ${SRC_ROOT}/src/audio/music_rank.c
            ${SRC_ROOT}/src/audio/music_source.c
            ${SRC_ROOT}/src/core/path_utils.c
            ${SRC_ROOT}/src/core/strbuf.c
-   LIBS    dawn_common unity sqlite3 pthread
+   LIBS    dawn_common unity sqlite3 pthread sodium
    LABEL   ci)
 
 dawn_add_unit_test(test_music_rank

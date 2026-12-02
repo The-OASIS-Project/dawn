@@ -28,10 +28,15 @@
 #include "webui/webui_images.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
+#include "audio/music_art.h"
 #include "config/dawn_config.h"
+#include "core/image_sniff.h"
+#include "dawn_error.h"
 #include "image_store.h"
 #include "logging.h"
 #include "utils/string_utils.h"
@@ -122,32 +127,8 @@ static int send_upload_success(struct lws *wsi,
  * Prevents uploading arbitrary data disguised as images.
  */
 static bool validate_image_magic(const unsigned char *data, size_t len, const char *mime_type) {
-   if (!data || len < 4 || !mime_type)
-      return false;
-
-   if (strcmp(mime_type, "image/jpeg") == 0) {
-      /* JPEG: FFD8FF */
-      return (data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF);
-   }
-
-   if (strcmp(mime_type, "image/png") == 0) {
-      /* PNG: 89504E47 (0x89 P N G) */
-      return (len >= 4 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47);
-   }
-
-   if (strcmp(mime_type, "image/gif") == 0) {
-      /* GIF: GIF87a or GIF89a */
-      return (len >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
-              (data[4] == '7' || data[4] == '9') && data[5] == 'a');
-   }
-
-   if (strcmp(mime_type, "image/webp") == 0) {
-      /* WebP: RIFF....WEBP */
-      return (len >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' &&
-              data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P');
-   }
-
-   return false; /* Unknown type */
+   const char *mime = image_ext_mime(image_sniff(data, len));
+   return mime && mime_type && strcmp(mime, mime_type) == 0;
 }
 
 /**
@@ -459,6 +440,27 @@ int webui_images_handle_upload_complete(struct lws *wsi, http_image_session_t *s
    }
 }
 
+/* Send an image file inline, zero-copy (kernel sendfile) */
+static int serve_image_file(struct lws *wsi,
+                            const char *path,
+                            const char *mime_type,
+                            const char *cache_control) {
+   char extra_headers[512];
+   int hdr_len = snprintf(extra_headers, sizeof(extra_headers),
+                          "Cache-Control: %s\r\n"
+                          "X-Content-Type-Options: nosniff\r\n"
+                          "Content-Disposition: inline\r\n",
+                          cache_control);
+
+   int n = lws_serve_http_file(wsi, path, mime_type, extra_headers, hdr_len);
+   if (n < 0) {
+      return send_json_error(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Failed to serve image");
+   }
+
+   /* n == 0 means file is being served asynchronously (completion via LWS_CALLBACK) */
+   return 0;
+}
+
 int webui_images_handle_download(struct lws *wsi, const char *image_id, int user_id) {
    /* Validate ID format (prevents path traversal) */
    if (!image_store_validate_id(image_id)) {
@@ -485,19 +487,19 @@ int webui_images_handle_download(struct lws *wsi, const char *image_id, int user
          return send_json_error(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Failed to load image");
    }
 
-   /* Build extra headers for lws_serve_http_file() */
-   char extra_headers[512];
-   int hdr_len = snprintf(extra_headers, sizeof(extra_headers),
-                          "Cache-Control: private, max-age=31536000\r\n"
-                          "X-Content-Type-Options: nosniff\r\n"
-                          "Content-Disposition: inline\r\n");
+   return serve_image_file(wsi, filepath, mime_type, "private, max-age=31536000");
+}
 
-   /* Zero-copy file serving via kernel sendfile */
-   int n = lws_serve_http_file(wsi, filepath, mime_type, extra_headers, hdr_len);
-   if (n < 0) {
-      return send_json_error(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Failed to serve image");
+int webui_music_art_handle_download(struct lws *wsi, const char *name) {
+   char path[PATH_MAX];
+   struct stat st;
+   if (music_art_path(name, path, sizeof(path)) != SUCCESS) {
+      return send_json_error(wsi, HTTP_STATUS_BAD_REQUEST, "Invalid art name");
    }
-
-   /* n == 0 means file is being served asynchronously (completion via LWS_CALLBACK) */
-   return 0;
+   if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+      return send_json_error(wsi, HTTP_STATUS_NOT_FOUND, "Art not found");
+   }
+   /* The name is its bytes' hash: it never changes, so the browser never asks again */
+   return serve_image_file(wsi, path, image_ext_mime(strrchr(name, '.') + 1),
+                           "private, max-age=31536000, immutable");
 }

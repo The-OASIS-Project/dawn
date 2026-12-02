@@ -608,6 +608,7 @@ set(DAWN_SOURCES
     src/core/hash_util.c
     src/core/ocp_helpers.c
     src/core/path_utils.c
+    src/core/image_sniff.c
     src/core/strbuf.c
     src/core/wake_word.c
     src/core/utterance_dedup.c
@@ -708,6 +709,8 @@ set(DAWN_SOURCES
     src/audio/audio_converter.c
     src/audio/music_db.c
     src/audio/music_db_query.c
+    src/audio/music_art.c
+    src/audio/music_db_art.c
     src/tools/music_search.c
     src/audio/music_scanner.c
     src/audio/music_open.c

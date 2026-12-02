@@ -699,6 +699,10 @@ Per-module locks (scoped to a single subsystem):
                                                                      from music.db; taken under s_music_teardown_mutex, never the reverse)
   music_queue_db::s_db_mutex (src/audio/music_queue_db.c)      — the one music_queue.db connection queues are saved through (LEAF: held
                                                                      across a save, load or delete, under a queue_mutex or s_user_queues_mutex)
+  music_db_art::s_reader_mutex (src/audio/music_db_art.c)      — the read-only music.db connection album covers are looked up on (LEAF:
+                                                                     held across those reads only; a music frame built under
+                                                                     s_conn_registry_mutex takes it, and in WAL mode it never waits for a
+                                                                     scan's write transaction)
   tool_result_store::s_cache_mutex (src/core/tool_result_store.c) — the parsed-tree cache's slots (LEAF: may be taken under
                                                                      history_mutex; held only to find, pin, insert and release a slot, never across a render)
   tool_result_store::s_big_parse_mutex (src/core/tool_result_store.c) — one uncacheable tree parsed and used at a time (held across that
