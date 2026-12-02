@@ -58,6 +58,7 @@ const char **audio_decoder_get_extensions(void) {
  * "PIC:" carries the rest of the file as its embedded picture */
 #define STUB_PIC_PREFIX "PIC:"
 #define STUB_FAIL "FAIL"
+#define STUB_TITLE "TITLE:"
 int audio_decoder_get_metadata(const char *path,
                                audio_metadata_t *metadata,
                                audio_picture_t *picture) {
@@ -74,6 +75,15 @@ int audio_decoder_get_metadata(const char *path,
    fclose(f);
    if (n >= sizeof(STUB_FAIL) - 1 && memcmp(buf, STUB_FAIL, sizeof(STUB_FAIL) - 1) == 0) {
       return AUDIO_DECODER_ERR_OPEN; /* a file that can't be read now */
+   }
+   if (n > sizeof(STUB_TITLE) - 1 && memcmp(buf, STUB_TITLE, sizeof(STUB_TITLE) - 1) == 0) {
+      size_t len = n - (sizeof(STUB_TITLE) - 1);
+      if (len >= sizeof(metadata->title)) {
+         len = sizeof(metadata->title) - 1;
+      }
+      memcpy(metadata->title, buf + sizeof(STUB_TITLE) - 1, len);
+      metadata->title[len] = '\0';
+      metadata->has_metadata = true;
    }
    size_t pre = sizeof(STUB_PIC_PREFIX) - 1;
    if (picture && n > pre && memcmp(buf, STUB_PIC_PREFIX, pre) == 0) {
@@ -1827,6 +1837,37 @@ static void test_scan_keeps_row_it_cannot_read(void) {
    test_rm_tree(s_lib);
 }
 
+/* A file retagged by a tagger that keeps its mtime still gets its new tags:
+ * its folder's signature sees the size change, and the tags differ */
+static void test_scan_sees_retag_that_kept_mtime(void) {
+   snprintf(s_lib, sizeof(s_lib), "/tmp/test_music_scan_XXXXXX");
+   TEST_ASSERT_NOT_NULL(mkdtemp(s_lib));
+   char cache[96], root[96], path[PATH_MAX];
+   snprintf(cache, sizeof(cache), "%s/cache", s_lib);
+   snprintf(root, sizeof(root), "%s/m", s_lib);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_init(cache));
+   lib_put("m/A/01.flac", STUB_TITLE "Old", sizeof(STUB_TITLE) - 1 + 3);
+   snprintf(path, sizeof(path), "%s/m/A/01.flac", s_lib);
+
+   music_db_scan_stats_t stats;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   struct stat before;
+   TEST_ASSERT_EQUAL_INT(0, stat(path, &before));
+
+   lib_put("m/A/01.flac", STUB_TITLE "Newer", sizeof(STUB_TITLE) - 1 + 5);
+   struct timespec keep[2] = { before.st_atim, before.st_mtim };
+   TEST_ASSERT_EQUAL_INT(0, utimensat(AT_FDCWD, path, keep, 0));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+
+   music_search_result_t r;
+   bool found = false;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_get_by_path(path, &r, &found));
+   TEST_ASSERT_TRUE(found);
+   TEST_ASSERT_EQUAL_STRING("Newer", r.title);
+
+   test_rm_tree(s_lib);
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_source_names);
@@ -1884,5 +1925,6 @@ int main(void) {
    RUN_TEST(test_scan_album_art);
    RUN_TEST(test_scan_art_retried_after_write_failure);
    RUN_TEST(test_scan_keeps_row_it_cannot_read);
+   RUN_TEST(test_scan_sees_retag_that_kept_mtime);
    return UNITY_END();
 }

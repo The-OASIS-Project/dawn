@@ -433,6 +433,37 @@ int music_db_insert_track(const char *path,
    return SUCCESS;
 }
 
+/* Whether a track's row holds these tags, compared as music_db_insert_track()
+ * stores them: a retag that kept the file's mtime (a tagger set to preserve
+ * it) is otherwise invisible to the scan */
+static bool row_has_tags(const char *path, const audio_metadata_t *meta) {
+   sqlite3_stmt *stmt = NULL;
+   if (sqlite3_prepare_v2(g_music_db,
+                          "SELECT 1 FROM music_metadata WHERE path = ?1 AND title IS ?2 "
+                          "AND artist IS ?3 AND album IS ?4 AND duration_sec IS ?5 "
+                          "AND genre IS ?6 AND year IS ?7 AND album_artist IS ?8 "
+                          "AND track_no IS ?9 AND disc_no IS ?10",
+                          -1, &stmt, NULL) != SQLITE_OK) {
+      return true; /* can't tell: leave the row as it is */
+   }
+   char album_id[MUSIC_DB_PATH_MAX];
+   uint32_t folder_disc_no = 0;
+   music_db_album_folder(path, album_id, sizeof(album_id), &folder_disc_no);
+   sqlite3_bind_text(stmt, 1, path, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 2, meta->title[0] ? meta->title : NULL, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 3, meta->artist[0] ? meta->artist : NULL, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 4, meta->album[0] ? meta->album : NULL, -1, SQLITE_STATIC);
+   sqlite3_bind_int(stmt, 5, (int)meta->duration_sec);
+   sqlite3_bind_text(stmt, 6, meta->genre[0] ? meta->genre : NULL, -1, SQLITE_STATIC);
+   bind_number(stmt, 7, meta->year);
+   sqlite3_bind_text(stmt, 8, meta->album_artist[0] ? meta->album_artist : NULL, -1, SQLITE_STATIC);
+   bind_number(stmt, 9, meta->track_no);
+   bind_number(stmt, 10, folder_disc_no ? folder_disc_no : meta->disc_no);
+   bool same = sqlite3_step(stmt) == SQLITE_ROW;
+   sqlite3_finalize(stmt);
+   return same;
+}
+
 int music_db_set_art(const char *path, const char *art) {
    sqlite3_stmt *stmt = NULL;
    if (sqlite3_prepare_v2(g_music_db, "UPDATE music_metadata SET art = ? WHERE path = ?", -1, &stmt,
@@ -623,6 +654,10 @@ static void scan_directory_recursive(const char *dir_path,
             char art[MUSIC_ART_NAME_MAX] = "";
             bool readable = audio_decoder_get_metadata(full_path, &meta, &pic) ==
                             AUDIO_DECODER_SUCCESS;
+            /* Its folder changed because it did (retagged, its mtime kept) */
+            if (!changed && readable && !row_has_tags(full_path, &meta)) {
+               changed = true;
+            }
             if (changed && (readable || db_mtime == 0)) {
                /* New or changed: its row from its tags (a new file that can't
                 * be read still gets one, found by its name) */
