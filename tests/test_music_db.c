@@ -24,7 +24,6 @@
 
 #define _GNU_SOURCE /* nftw */
 #include <fcntl.h>
-#include <ftw.h>
 #include <limits.h>
 #include <sodium.h>
 #include <sqlite3.h>
@@ -43,6 +42,7 @@
 #include "audio/music_source.h"
 #include "core/image_sniff.h"
 #include "dawn_error.h"
+#include "test_files.h"
 
 /* =============================================================================
  * Stubs for symbols referenced by music_db.c but not exercised in tests
@@ -57,6 +57,7 @@ const char **audio_decoder_get_extensions(void) {
 /* audio_decoder_get_metadata() for the scan test: a "track" whose file starts
  * "PIC:" carries the rest of the file as its embedded picture */
 #define STUB_PIC_PREFIX "PIC:"
+#define STUB_FAIL "FAIL"
 int audio_decoder_get_metadata(const char *path,
                                audio_metadata_t *metadata,
                                audio_picture_t *picture) {
@@ -71,6 +72,9 @@ int audio_decoder_get_metadata(const char *path,
    uint8_t buf[256];
    size_t n = fread(buf, 1, sizeof(buf), f);
    fclose(f);
+   if (n >= sizeof(STUB_FAIL) - 1 && memcmp(buf, STUB_FAIL, sizeof(STUB_FAIL) - 1) == 0) {
+      return AUDIO_DECODER_ERR_OPEN; /* a file that can't be read now */
+   }
    size_t pre = sizeof(STUB_PIC_PREFIX) - 1;
    if (picture && n > pre && memcmp(buf, STUB_PIC_PREFIX, pre) == 0) {
       audio_picture_offer(picture, "image/jpeg", 10, AUDIO_PICTURE_TYPE_FRONT, buf + pre, n - pre);
@@ -1602,13 +1606,6 @@ static void test_art_reaches_readers(void) {
 
 static char s_lib[64]; /* the scan test's scratch folder */
 
-static int rm_tree_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
-   (void)st;
-   (void)flag;
-   (void)ftw;
-   return remove(path);
-}
-
 /* Write bytes to <lib>/<rel>, making its folders */
 static void lib_put(const char *rel, const void *data, size_t size) {
    char path[PATH_MAX];
@@ -1661,22 +1658,10 @@ static void expect_art(const char *rel, const uint8_t *image, size_t size) {
    TEST_ASSERT_EQUAL_STRING_MESSAGE(want, got, rel);
 }
 
-static int s_cached; /* cached_images()'s count */
-
-static int count_file(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
-   (void)path;
-   (void)st;
-   (void)ftw;
-   s_cached += flag == FTW_F;
-   return 0;
-}
-
 static int cached_images(void) {
    char cache[96];
    snprintf(cache, sizeof(cache), "%s/cache", s_lib);
-   s_cached = 0;
-   nftw(cache, count_file, 16, FTW_PHYS);
-   return s_cached;
+   return test_count_files(cache);
 }
 
 /* Each track's cover: its own picture first, then one embedded in another
@@ -1739,6 +1724,20 @@ static void test_scan_album_art(void) {
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
    TEST_ASSERT_EQUAL_INT(0, stats.files_added + stats.files_updated);
 
+   /* An unchanged track whose folder's cover changes keeps its row (its id,
+    * which open album lists name, and its tags): only its art is set */
+   sqlite3_int64 d_id = 0;
+   {
+      char path[PATH_MAX];
+      snprintf(path, sizeof(path), "%s/m/D/01.flac", s_lib);
+      sqlite3_stmt *st = NULL;
+      sqlite3_prepare_v2(g_test_db, "SELECT id FROM music_metadata WHERE path = ?", -1, &st, NULL);
+      sqlite3_bind_text(st, 1, path, -1, SQLITE_TRANSIENT);
+      TEST_ASSERT_EQUAL_INT(SQLITE_ROW, sqlite3_step(st));
+      d_id = sqlite3_column_int64(st, 0);
+      sqlite3_finalize(st);
+   }
+
    /* A cover added (D); covers replaced in place, in an album folder above (C)
     * and beside (S) a disc folder; a picture embedded in one track in place (H) */
    lib_put("m/D/cover.jpg", late, sizeof(late));
@@ -1749,6 +1748,16 @@ static void test_scan_album_art(void) {
    TEST_ASSERT_EQUAL_INT(5, stats.files_updated);
    expect_art("m/D/01.flac", late, sizeof(late));
    expect_art("m/C/CD1/01.flac", late, sizeof(late));
+   {
+      char path[PATH_MAX];
+      snprintf(path, sizeof(path), "%s/m/D/01.flac", s_lib);
+      sqlite3_stmt *st = NULL;
+      sqlite3_prepare_v2(g_test_db, "SELECT id FROM music_metadata WHERE path = ?", -1, &st, NULL);
+      sqlite3_bind_text(st, 1, path, -1, SQLITE_TRANSIENT);
+      TEST_ASSERT_EQUAL_INT(SQLITE_ROW, sqlite3_step(st));
+      TEST_ASSERT_EQUAL_INT64(d_id, sqlite3_column_int64(st, 0));
+      sqlite3_finalize(st);
+   }
    expect_art("m/S/Album - Disc 2/01.flac", late, sizeof(late));
    expect_art("m/H/01.flac", emb, sizeof(emb));
    expect_art("m/H/02.flac", emb, sizeof(emb));
@@ -1758,7 +1767,7 @@ static void test_scan_album_art(void) {
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_art_sweep());
    TEST_ASSERT_EQUAL_INT(3, cached_images());
 
-   nftw(s_lib, rm_tree_entry, 16, FTW_DEPTH | FTW_PHYS);
+   test_rm_tree(s_lib);
 }
 
 /* A cover that can't be stored (the cache unwritable, as on a full disk)
@@ -1789,7 +1798,33 @@ static void test_scan_art_retried_after_write_failure(void) {
    art_name_of(cov, sizeof(cov), want);
    TEST_ASSERT_EQUAL_STRING(want, got);
 
-   nftw(s_lib, rm_tree_entry, 16, FTW_DEPTH | FTW_PHYS);
+   test_rm_tree(s_lib);
+}
+
+/* A track the scan can't read keeps the row it had (a disk hiccup must not
+ * write empty tags over a library) */
+static void test_scan_keeps_row_it_cannot_read(void) {
+   snprintf(s_lib, sizeof(s_lib), "/tmp/test_music_scan_XXXXXX");
+   TEST_ASSERT_NOT_NULL(mkdtemp(s_lib));
+   char cache[96], root[96], path[PATH_MAX];
+   snprintf(cache, sizeof(cache), "%s/cache", s_lib);
+   snprintf(root, sizeof(root), "%s/m", s_lib);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_init(cache));
+   lib_put("m/A/01.flac", STUB_FAIL, sizeof(STUB_FAIL) - 1);
+   snprintf(path, sizeof(path), "%s/m/A/01.flac", s_lib);
+   insert_track(path, "Kept", "Band", "Album", NULL, MUSIC_SOURCE_LOCAL, 200);
+
+   music_db_scan_stats_t stats;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats)); /* its folder is new: re-read */
+   TEST_ASSERT_EQUAL_INT(0, stats.files_updated);
+   music_search_result_t r;
+   bool found = false;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_get_by_path(path, &r, &found));
+   TEST_ASSERT_TRUE(found);
+   TEST_ASSERT_EQUAL_STRING("Kept", r.title);
+   TEST_ASSERT_EQUAL_INT(200, (int)r.duration_sec);
+
+   test_rm_tree(s_lib);
 }
 
 int main(void) {
@@ -1848,5 +1883,6 @@ int main(void) {
    RUN_TEST(test_art_reaches_readers);
    RUN_TEST(test_scan_album_art);
    RUN_TEST(test_scan_art_retried_after_write_failure);
+   RUN_TEST(test_scan_keeps_row_it_cannot_read);
    return UNITY_END();
 }

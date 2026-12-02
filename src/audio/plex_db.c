@@ -44,6 +44,7 @@
 #include "audio/audio_decoder.h"
 #include "audio/music_art.h"
 #include "audio/music_db.h"
+#include "audio/music_db_internal.h"
 #include "audio/music_source.h"
 #include "audio/plex_client.h"
 #include "core/path_utils.h"
@@ -246,11 +247,9 @@ static int bulk_insert_tracks(plex_track_t *tracks, int count, int *inserted_out
 
 /* The album thumbs Plex rows name but have no art for: new albums, a changed
  * thumb, or an earlier fetch that failed.  NULL (and *count_out 0) on none. */
-static char **thumbs_without_art(int *count_out) {
-   *count_out = 0;
+static char **thumbs_without_art(size_t *count_out) {
    char **thumbs = NULL;
-   int count = 0;
-   int cap = 0;
+   *count_out = 0;
    pthread_mutex_lock(&g_plex_db_mutex);
    sqlite3_stmt *stmt = NULL;
    if (g_plex_db && sqlite3_prepare_v2(g_plex_db,
@@ -258,26 +257,10 @@ static char **thumbs_without_art(int *count_out) {
                                        "WHERE source = ? AND art IS NULL AND art_src IS NOT NULL",
                                        -1, &stmt, NULL) == SQLITE_OK) {
       sqlite3_bind_int(stmt, 1, MUSIC_SOURCE_PLEX);
-      while (sqlite3_step(stmt) == SQLITE_ROW) {
-         if (count == cap) {
-            int grown_cap = cap ? cap * 2 : PLEX_SYNC_PAGE_SIZE;
-            char **grown = realloc(thumbs, (size_t)grown_cap * sizeof(*grown));
-            if (!grown) {
-               break;
-            }
-            thumbs = grown;
-            cap = grown_cap;
-         }
-         thumbs[count] = strdup((const char *)sqlite3_column_text(stmt, 0));
-         if (!thumbs[count]) {
-            break;
-         }
-         count++;
-      }
+      music_db_text_list(stmt, &thumbs, count_out);
    }
    sqlite3_finalize(stmt);
    pthread_mutex_unlock(&g_plex_db_mutex);
-   *count_out = count;
    return thumbs;
 }
 
@@ -307,14 +290,14 @@ static void set_thumb_art(const char *thumb, const char *art) {
  * left is tried at the next sync.  @p stopping may be NULL.
  */
 static void fetch_missing_art(const atomic_bool *stopping) {
-   int count = 0;
+   size_t count = 0;
    char **thumbs = thumbs_without_art(&count);
    int stored = 0;
-   for (int i = 0; i < count && !(stopping && atomic_load(stopping)); i++) {
+   for (size_t i = 0; i < count && !(stopping && atomic_load(stopping)); i++) {
       char tmp[MUSIC_DB_PATH_MAX];
       int rc = plex_client_fetch_art(thumbs[i], stopping, tmp, sizeof(tmp));
       if (rc == PLEX_DOWNLOAD_UNREACHABLE) {
-         OLOG_WARNING("Plex art: server unreachable; %d album%s left for the next sync", count - i,
+         OLOG_WARNING("Plex art: server unreachable; %zu album%s left for the next sync", count - i,
                       count - i == 1 ? "" : "s");
          break;
       }
@@ -329,10 +312,7 @@ static void fetch_missing_art(const atomic_bool *stopping) {
       }
       unlink(tmp);
    }
-   for (int i = 0; i < count; i++) {
-      free(thumbs[i]);
-   }
-   free(thumbs);
+   music_db_text_list_free(thumbs, count);
    if (stored > 0) {
       music_db_library_changed();
       OLOG_INFO("Plex art: %d album%s", stored, stored == 1 ? "" : "s");

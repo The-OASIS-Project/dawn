@@ -63,11 +63,12 @@ static uint64_t folder_art_signature(const char *dir_path) {
       return 0;
    }
    uint64_t sig = ART_SIG_MUL_A;
+   int dfd = dirfd(dir);
    struct dirent *e;
    while ((e = readdir(dir)) != NULL) {
       struct stat st;
-      if (!(music_db_is_audio_name(e->d_name) || music_art_is_cover_name(e->d_name)) ||
-          fstatat(dirfd(dir), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
+      if (!(music_db_is_audio_name(e->d_name) || music_art_is_cover_name(e->d_name)) || dfd < 0 ||
+          fstatat(dfd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
          continue;
       }
       uint64_t h = ART_SIG_MUL_A;
@@ -225,8 +226,49 @@ void music_folder_art_end(music_folder_art_t *fa) {
    }
 }
 
-/* Art names a sweep's list starts with room for (it doubles) */
-#define ART_SWEEP_LIST_INITIAL 256
+/* Strings a list starts with room for (it doubles) */
+#define TEXT_LIST_INITIAL 256
+
+int music_db_text_list(sqlite3_stmt *stmt, char ***list_out, size_t *count_out) {
+   char **list = NULL;
+   size_t count = 0;
+   size_t cap = 0;
+   int rc;
+   while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+      const char *text = (const char *)sqlite3_column_text(stmt, 0);
+      if (!text) {
+         continue;
+      }
+      if (count == cap) {
+         size_t grown_cap = cap ? cap * 2 : TEXT_LIST_INITIAL;
+         char **grown = realloc(list, grown_cap * sizeof(*grown));
+         if (!grown) {
+            break;
+         }
+         list = grown;
+         cap = grown_cap;
+      }
+      if (!(list[count] = strdup(text))) {
+         break;
+      }
+      count++;
+   }
+   if (rc != SQLITE_DONE) {
+      music_db_text_list_free(list, count);
+      list = NULL;
+      count = 0;
+   }
+   *list_out = list;
+   *count_out = count;
+   return rc == SQLITE_DONE ? SUCCESS : FAILURE;
+}
+
+void music_db_text_list_free(char **list, size_t count) {
+   for (size_t i = 0; i < count; i++) {
+      free(list[i]);
+   }
+   free(list);
+}
 
 int music_db_art_sweep(void) {
    pthread_mutex_lock(&g_music_db_mutex);
@@ -237,37 +279,19 @@ int music_db_art_sweep(void) {
    /* Every name in use, or no sweep: a partial list would remove art in use */
    char **names = NULL;
    size_t count = 0;
-   size_t cap = 0;
-   bool complete = false;
+   int listed = FAILURE;
    sqlite3_stmt *stmt = NULL;
    if (sqlite3_prepare_v2(g_music_db,
                           "SELECT DISTINCT art FROM music_metadata WHERE art IS NOT NULL "
                           "ORDER BY art",
                           -1, &stmt, NULL) == SQLITE_OK) {
-      int rc;
-      while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-         if (count == cap) {
-            size_t grown_cap = cap ? cap * 2 : ART_SWEEP_LIST_INITIAL;
-            char **grown = realloc(names, grown_cap * sizeof(*grown));
-            if (!grown) {
-               break;
-            }
-            names = grown;
-            cap = grown_cap;
-         }
-         names[count] = strdup((const char *)sqlite3_column_text(stmt, 0));
-         if (!names[count]) {
-            break;
-         }
-         count++;
-      }
-      complete = rc == SQLITE_DONE;
+      listed = music_db_text_list(stmt, &names, &count);
    }
    sqlite3_finalize(stmt);
    pthread_mutex_unlock(&g_music_db_mutex);
 
    int result = FAILURE;
-   if (complete) {
+   if (listed == SUCCESS) {
       int removed = 0;
       result = music_art_sweep((const char *const *)names, count, &removed);
       if (removed > 0) {
@@ -276,10 +300,7 @@ int music_db_art_sweep(void) {
    } else {
       OLOG_WARNING("Album art: couldn't list the art in use; nothing removed");
    }
-   for (size_t i = 0; i < count; i++) {
-      free(names[i]);
-   }
-   free(names);
+   music_db_text_list_free(names, count);
    return result;
 }
 

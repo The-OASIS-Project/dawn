@@ -1080,15 +1080,12 @@
             duration_sec: parseInt(item.dataset.duration) || 0,
          };
 
-         // Click on title/info area = play immediately
-         const infoArea = item.querySelector('.music-library-item-info');
-         if (infoArea) {
-            infoArea.addEventListener('click', (e) => {
-               e.stopPropagation();
-               DawnMusicPlayback.control('play', trackMeta);
-               switchTab('playing');
-            });
-         }
+         // Click anywhere on the row (its cover too) but "+" = play immediately
+         item.addEventListener('click', (e) => {
+            if (e.target.closest('.music-search-add-btn')) return;
+            DawnMusicPlayback.control('play', trackMeta);
+            switchTab('playing');
+         });
 
          // Click on "+" button = add to queue
          const addBtn = item.querySelector('.music-search-add-btn');
@@ -1501,15 +1498,12 @@
             duration_sec: parseInt(item.dataset.duration) || 0,
          };
 
-         // Click on info area = play immediately
-         const infoArea = item.querySelector('.music-library-item-info');
-         if (infoArea) {
-            infoArea.addEventListener('click', (e) => {
-               e.stopPropagation();
-               DawnMusicPlayback.control('play', trackMeta);
-               switchTab('playing');
-            });
-         }
+         // Click anywhere on the row (its cover too) but "+" = play immediately
+         item.addEventListener('click', (e) => {
+            if (e.target.closest('.music-search-add-btn')) return;
+            DawnMusicPlayback.control('play', trackMeta);
+            switchTab('playing');
+         });
 
          // + button = add to queue
          const addBtn = item.querySelector('.music-search-add-btn');

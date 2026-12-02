@@ -194,6 +194,9 @@ void music_db_art_reader_close(void);
  * @brief Start a folder's art: find its album folder and whether it changed
  *
  * Caller holds g_music_db_mutex (the scan's transaction).
+ *
+ * @param fa The folder's art state (filled in)
+ * @param dir_path The folder (kept by pointer: it must outlive @p fa)
  */
 void music_folder_art_begin(music_folder_art_t *fa, const char *dir_path);
 
@@ -202,6 +205,7 @@ void music_folder_art_begin(music_folder_art_t *fa, const char *dir_path);
  *        another track of its folder, its folder's cover file, and (in a disc
  *        folder) its album folder's
  *
+ * @param fa The folder's art state from music_folder_art_begin()
  * @param pic The track's own picture (may be empty)
  * @param art Its art name, "" when none
  * @return SUCCESS, or FAILURE if a cover couldn't be read or stored (the track
@@ -214,8 +218,35 @@ int music_folder_art_pick(music_folder_art_t *fa,
 /**
  * @brief Finish a folder: record what its art depended on, unless something
  *        couldn't be written (then the next scan picks it again)
+ *
+ * @param fa The folder's art state from music_folder_art_begin()
  */
 void music_folder_art_end(music_folder_art_t *fa);
+
+/**
+ * @brief Every row's first column of a prepared statement, as strings
+ *
+ * Steps @p stmt to its end (NULL values skipped).  All or nothing: a list
+ * missing rows would mislead a caller acting on what isn't in it.
+ *
+ * @param stmt A prepared, bound statement; the caller finalizes it
+ * @param list_out The strings (free with music_db_text_list_free()), NULL on FAILURE
+ * @param count_out How many
+ * @return SUCCESS, or FAILURE if a step or an allocation failed (nothing listed)
+ */
+int music_db_text_list(sqlite3_stmt *stmt, char ***list_out, size_t *count_out);
+
+/** Free a music_db_text_list() list (NULL is fine) */
+void music_db_text_list_free(char **list, size_t count);
+
+/**
+ * @brief Set a track's cover, leaving the rest of its row (and its id) as it is
+ *
+ * @param path Full path of the file
+ * @param art  Its cover's art name, or NULL / "" for none
+ * @return SUCCESS or FAILURE. Caller holds g_music_db_mutex.
+ */
+int music_db_set_art(const char *path, const char *art);
 
 /** How many times the library has changed (music_db_library_changed()) */
 unsigned music_db_library_generation(void);

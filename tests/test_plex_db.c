@@ -24,7 +24,6 @@
  */
 
 #define _GNU_SOURCE /* nftw */
-#include <ftw.h>
 #include <json-c/json.h>
 #include <limits.h>
 #include <sodium.h>
@@ -42,6 +41,7 @@
 #include "audio/plex_client.h"
 #include "audio/plex_db.h"
 #include "dawn_error.h"
+#include "test_files.h"
 #include "unity.h"
 
 /* =============================================================================
@@ -142,13 +142,6 @@ static char s_dir[64];
 static char s_db[96];
 static const music_source_provider_t *s_plex;
 
-static int rm_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
-   (void)st;
-   (void)flag;
-   (void)ftw;
-   return remove(path);
-}
-
 void setUp(void) {
    snprintf(s_dir, sizeof(s_dir), "/tmp/test_plex_db_XXXXXX");
    TEST_ASSERT_NOT_NULL(mkdtemp(s_dir));
@@ -167,7 +160,7 @@ void setUp(void) {
 void tearDown(void) {
    s_plex->cleanup();
    music_db_cleanup();
-   nftw(s_dir, rm_entry, 16, FTW_DEPTH | FTW_PHYS);
+   test_rm_tree(s_dir);
 }
 
 /* The art name for album @p a's current thumb */

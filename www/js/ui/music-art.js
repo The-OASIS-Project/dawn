@@ -46,7 +46,7 @@
    function show(img, art) {
       if (!img) return;
       const u = url(art);
-      if (u) {
+      if (u && img.dataset.failed !== u) {
          if (img.getAttribute('src') !== u) img.setAttribute('src', u);
          img.classList.add('visible');
       } else {
@@ -85,6 +85,8 @@
          if (el instanceof HTMLImageElement && el.classList.contains('music-thumb')) {
             el.outerHTML = thumb(null);
          } else if (el instanceof HTMLImageElement && el.classList.contains('music-artwork')) {
+            /* Not asked for again until the track's cover changes */
+            el.dataset.failed = el.getAttribute('src') || '';
             show(el, null);
          }
       },

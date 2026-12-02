@@ -23,7 +23,6 @@
  */
 
 #define _XOPEN_SOURCE 700
-#include <ftw.h>
 #include <limits.h>
 #include <sodium.h>
 #include <stdio.h>
@@ -36,6 +35,7 @@
 #include "audio/music_art.h"
 #include "core/image_sniff.h"
 #include "dawn_error.h"
+#include "test_files.h"
 #include "unity.h"
 
 static char s_root[64];   /* scratch for one test */
@@ -45,13 +45,6 @@ static const uint8_t k_jpg[] = { 0xFF, 0xD8, 0xFF, 0xE0, 'j', 'p', 'g', '1' };
 static const uint8_t k_jpg2[] = { 0xFF, 0xD8, 0xFF, 0xE0, 'j', 'p', 'g', '2' };
 static const uint8_t k_png[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 'p', 'n', 'g' };
 
-static int rm_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
-   (void)st;
-   (void)flag;
-   (void)ftw;
-   return remove(path);
-}
-
 void setUp(void) {
    snprintf(s_root, sizeof(s_root), "/tmp/test_music_art_XXXXXX");
    TEST_ASSERT_NOT_NULL(mkdtemp(s_root));
@@ -60,7 +53,7 @@ void setUp(void) {
 }
 
 void tearDown(void) {
-   nftw(s_root, rm_entry, 16, FTW_DEPTH | FTW_PHYS);
+   test_rm_tree(s_root);
 }
 
 /* Write bytes to <root>/<rel>, making its folder */
@@ -89,20 +82,8 @@ static int folder_cover(const char *rel, char out[MUSIC_ART_NAME_MAX]) {
    return music_art_from_folder(path, out);
 }
 
-static int s_files; /* files_in_cache()'s count */
-
-static int count_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
-   (void)path;
-   (void)st;
-   (void)ftw;
-   s_files += flag == FTW_F;
-   return 0;
-}
-
 static int files_in_cache(void) {
-   s_files = 0;
-   nftw(s_cache, count_entry, 16, FTW_PHYS);
-   return s_files;
+   return test_count_files(s_cache);
 }
 
 static void test_sniff(void) {

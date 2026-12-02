@@ -22,6 +22,7 @@
  * their signature only; nothing here decodes one.
  */
 
+#define _GNU_SOURCE /* strcasestr */
 #include "audio/music_art.h"
 
 #include <ctype.h>
@@ -135,38 +136,44 @@ int music_art_store(const uint8_t *data, size_t size, char name[MUSIC_ART_NAME_M
    snprintf(final, sizeof(final), "%s/%.*s/%s.%s", s_dir, ART_SUBDIR_CHARS, hex, hex, ext);
    snprintf(tmp, sizeof(tmp), "%s/%.*s/" ART_TMP_PREFIX "%s", s_dir, ART_SUBDIR_CHARS, hex, hex);
 
-   if (access(final, F_OK) != 0) {
-      if (ensure_dir(s_dir) != SUCCESS || ensure_dir(sub) != SUCCESS) {
-         return FAILURE;
-      }
-      int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, ART_FILE_MODE);
-      if (fd < 0) {
-         OLOG_WARNING("Album art: can't write %s: %s", tmp, strerror(errno));
-         return FAILURE;
-      }
-      int rc = write_all(fd, data, size);
-      if (close(fd) != 0) {
-         rc = FAILURE;
-      }
-      if (rc != SUCCESS || rename(tmp, final) != 0) {
-         OLOG_WARNING("Album art: can't store %s: %s", final, strerror(errno));
-         unlink(tmp);
-         return FAILURE;
-      }
+   /* Already stored: the name is the bytes' hash, so the file is these bytes */
+   int fd = open(final, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+   if (fd >= 0) {
+      close(fd);
+      snprintf(name, MUSIC_ART_NAME_MAX, "%s.%s", hex, ext);
+      return SUCCESS;
+   }
+   if (ensure_dir(s_dir) != SUCCESS || ensure_dir(sub) != SUCCESS) {
+      return FAILURE;
+   }
+   fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, ART_FILE_MODE);
+   if (fd < 0) {
+      OLOG_WARNING("Album art: can't write %s: %s", tmp, strerror(errno));
+      return FAILURE;
+   }
+   /* On disk before it gets its name: a power cut must not leave an empty
+    * file under a name that is served as these bytes for good */
+   int rc = write_all(fd, data, size);
+   if (rc == SUCCESS && fsync(fd) != 0) {
+      rc = FAILURE;
+   }
+   if (close(fd) != 0) {
+      rc = FAILURE;
+   }
+   /* Put in place only where nothing is (link() never replaces a file); one
+    * already there holds the same bytes */
+   if (rc == SUCCESS && link(tmp, final) != 0 && errno != EEXIST) {
+      rc = FAILURE;
+   }
+   if (rc != SUCCESS) {
+      OLOG_WARNING("Album art: can't store %s: %s", final, strerror(errno));
+   }
+   unlink(tmp);
+   if (rc != SUCCESS) {
+      return FAILURE;
    }
    snprintf(name, MUSIC_ART_NAME_MAX, "%s.%s", hex, ext);
    return SUCCESS;
-}
-
-/* Whether the stem (len bytes) contains word, ignoring case */
-static bool stem_has(const char *stem, size_t len, const char *word) {
-   size_t wl = strlen(word);
-   for (size_t i = 0; i + wl <= len; i++) {
-      if (strncasecmp(stem + i, word, wl) == 0) {
-         return true;
-      }
-   }
-   return false;
 }
 
 /* A file name's place in the cover order (lower is better); false if it isn't one */
@@ -197,8 +204,8 @@ static bool cover_rank(const char *fname, int *rank_out) {
       }
    }
    int next = (int)(sizeof(exact) / sizeof(exact[0]));
-   if ((stem_has(fname, len, "cover") || stem_has(fname, len, "front")) &&
-       !stem_has(fname, len, "back")) {
+   /* (No image extension holds these words, so the whole name can be searched) */
+   if ((strcasestr(fname, "cover") || strcasestr(fname, "front")) && !strcasestr(fname, "back")) {
       *rank_out = next;
       return true;
    }
@@ -237,7 +244,13 @@ static int candidate_cmp(const art_candidate_t *a, const art_candidate_t *b) {
 int music_art_store_file(const char *path, char name[MUSIC_ART_NAME_MAX]) {
    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
    if (fd < 0) {
-      return (errno == ENOENT || errno == ELOOP || errno == EACCES) ? MUSIC_ART_SKIPPED : FAILURE;
+      /* Gone or a link: never a cover.  Not readable (EACCES) is tried again:
+       * fixing its permissions changes neither its size nor its mtime */
+      if (errno == ENOENT || errno == ELOOP) {
+         return MUSIC_ART_SKIPPED;
+      }
+      OLOG_WARNING("Album art: can't read %s (%s); trying again next scan", path, strerror(errno));
+      return FAILURE;
    }
    struct stat st;
    int rc = MUSIC_ART_SKIPPED;
@@ -334,7 +347,11 @@ int music_art_sweep(const char *const *in_use, size_t count, int *removed_out) {
       char sub[ART_PATH_MAX];
       snprintf(sub, sizeof(sub), "%s/%.*s", s_dir, ART_SUBDIR_CHARS, sd->d_name);
       DIR *dir = opendir(sub);
-      if (!dir) {
+      int dfd = dir ? dirfd(dir) : -1;
+      if (dfd < 0) {
+         if (dir) {
+            closedir(dir);
+         }
          continue;
       }
       struct dirent *e;
@@ -347,7 +364,7 @@ int music_art_sweep(const char *const *in_use, size_t count, int *removed_out) {
                continue; /* not ours, or still used */
             }
          }
-         if (unlinkat(dirfd(dir), e->d_name, 0) == 0) {
+         if (unlinkat(dfd, e->d_name, 0) == 0) {
             removed++;
          } else {
             OLOG_WARNING("Album art: can't remove %s/%s: %s", sub, e->d_name, strerror(errno));

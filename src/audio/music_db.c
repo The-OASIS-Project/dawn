@@ -433,6 +433,24 @@ int music_db_insert_track(const char *path,
    return SUCCESS;
 }
 
+int music_db_set_art(const char *path, const char *art) {
+   sqlite3_stmt *stmt = NULL;
+   if (sqlite3_prepare_v2(g_music_db, "UPDATE music_metadata SET art = ? WHERE path = ?", -1, &stmt,
+                          NULL) != SQLITE_OK) {
+      return FAILURE;
+   }
+   sqlite3_bind_text(stmt, 1, art && art[0] ? art : NULL, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 2, path, -1, SQLITE_STATIC);
+   int rc = sqlite3_step(stmt);
+   sqlite3_finalize(stmt);
+   if (rc != SQLITE_DONE) {
+      OLOG_ERROR("Music scan: can't save art for %s: %s", path, sqlite3_errmsg(g_music_db));
+      return FAILURE;
+   }
+   music_db_library_changed();
+   return SUCCESS;
+}
+
 /* Every file a scan found.  Rows for local files not in it are deleted, so
  * it must be complete: a file it failed to record would lose its row. */
 typedef struct {
@@ -598,25 +616,46 @@ static void scan_directory_recursive(const char *dir_path,
          time_t file_mtime = get_file_mtime(full_path);
          time_t db_mtime = get_db_mtime(full_path);
 
-         if (db_mtime == 0 || file_mtime > db_mtime || folder_art.stale) {
-            /* New or changed file, or its folder changed: parse and insert */
+         bool changed = db_mtime == 0 || file_mtime > db_mtime;
+         if (changed || folder_art.stale) {
             audio_metadata_t meta = { 0 };
             audio_picture_t pic = { 0 };
             char art[MUSIC_ART_NAME_MAX] = "";
-            audio_decoder_get_metadata(full_path, &meta, &pic);
-            if (music_folder_art_pick(&folder_art, &pic, art) != SUCCESS) {
-               folder_art.incomplete = true;
-            }
-            audio_picture_free(&pic);
-            if (music_db_insert_track(full_path, file_mtime, &meta, art) == SUCCESS) {
-               if (db_mtime == 0) {
-                  stats->files_added++;
+            bool readable = audio_decoder_get_metadata(full_path, &meta, &pic) ==
+                            AUDIO_DECODER_SUCCESS;
+            if (changed && (readable || db_mtime == 0)) {
+               /* New or changed: its row from its tags (a new file that can't
+                * be read still gets one, found by its name) */
+               if (music_folder_art_pick(&folder_art, &pic, art) != SUCCESS) {
+                  folder_art.incomplete = true;
+               }
+               if (music_db_insert_track(full_path, file_mtime, &meta, art) == SUCCESS) {
+                  if (db_mtime == 0) {
+                     stats->files_added++;
+                  } else {
+                     stats->files_updated++;
+                  }
+               } else {
+                  folder_art.incomplete = true;
+               }
+            } else if (changed) {
+               /* Changed but can't be read now (a disk hiccup): keep its row
+                * rather than write empty tags over it; its stored mtime brings
+                * it back next scan */
+               OLOG_WARNING("Music scan: can't read %s; keeping its tags", full_path);
+               stats->files_skipped++;
+            } else {
+               /* Unchanged, but its folder's covers changed: only its art (its
+                * tags and its row stay as they are).  One that can't be parsed
+                * (a damaged file, a macOS "._" file) takes its folder's. */
+               if (music_folder_art_pick(&folder_art, &pic, art) != SUCCESS ||
+                   music_db_set_art(full_path, art) != SUCCESS) {
+                  folder_art.incomplete = true;
                } else {
                   stats->files_updated++;
                }
-            } else {
-               folder_art.incomplete = true;
             }
+            audio_picture_free(&pic);
          } else {
             /* File unchanged */
             stats->files_skipped++;

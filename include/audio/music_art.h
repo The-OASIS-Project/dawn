@@ -93,8 +93,9 @@ int music_art_store(const uint8_t *data, size_t size, char name[MUSIC_ART_NAME_M
  *
  * @param path The file
  * @param name Its art name on SUCCESS
- * @return As music_art_store(); a file that is gone, a link or not ours to read
- *         is MUSIC_ART_SKIPPED, and a read that fails (a disk hiccup) FAILURE
+ * @return As music_art_store(); a file that is gone or a link is
+ *         MUSIC_ART_SKIPPED, and one that can't be read now (permissions, a
+ *         disk hiccup) FAILURE, so its folder is tried again
  */
 int music_art_store_file(const char *path, char name[MUSIC_ART_NAME_MAX]);
 
