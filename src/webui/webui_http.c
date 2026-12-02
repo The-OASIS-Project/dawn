@@ -457,14 +457,9 @@ static bool extract_session_cookie(struct lws *wsi, char *token_out) {
           extract_named_cookie(wsi, name, token_out);
 }
 
-/**
- * @brief Check a request's login cookie
- * @param wsi WebSocket/HTTP connection
- * @param session_out If not NULL, filled with session info when valid
- * @return WEBUI_LOGIN_VALID, WEBUI_LOGIN_NONE (no cookie, or the login ended),
- *         or WEBUI_LOGIN_UNAVAILABLE (the database couldn't answer)
- */
-webui_login_t request_login(struct lws *wsi, auth_session_t *session_out) {
+/* request_login(); @p record_use false leaves the session's last activity as it
+ * is (a burst of requests that are part of one view, such as its pictures) */
+static webui_login_t check_login(struct lws *wsi, auth_session_t *session_out, bool record_use) {
    char token[AUTH_TOKEN_LEN];
    if (!extract_session_cookie(wsi, token)) {
       return WEBUI_LOGIN_NONE;
@@ -478,13 +473,25 @@ webui_login_t request_login(struct lws *wsi, auth_session_t *session_out) {
                                                               : WEBUI_LOGIN_UNAVAILABLE;
    }
 
-   /* Update session activity */
-   auth_db_update_session_activity(token);
+   if (record_use) {
+      auth_db_update_session_activity(token);
+   }
 
    if (session_out) {
       *session_out = session;
    }
    return WEBUI_LOGIN_VALID;
+}
+
+/**
+ * @brief Check a request's login cookie
+ * @param wsi WebSocket/HTTP connection
+ * @param session_out If not NULL, filled with session info when valid
+ * @return WEBUI_LOGIN_VALID, WEBUI_LOGIN_NONE (no cookie, or the login ended),
+ *         or WEBUI_LOGIN_UNAVAILABLE (the database couldn't answer)
+ */
+webui_login_t request_login(struct lws *wsi, auth_session_t *session_out) {
+   return check_login(wsi, session_out, true);
 }
 
 /**
@@ -495,7 +502,6 @@ webui_login_t request_login(struct lws *wsi, auth_session_t *session_out) {
 bool is_request_authenticated(struct lws *wsi, auth_session_t *session_out) {
    return request_login(wsi, session_out) == WEBUI_LOGIN_VALID;
 }
-
 
 /**
  * @brief Check if request has a valid service Bearer token.
@@ -1563,6 +1569,23 @@ int callback_http(struct lws *wsi,
             }
 
             /* Fall through to auth redirect */
+         }
+
+         /* GET /api/music/art/:name - an album cover.  Any logged-in user (the
+          * music library is shared); a browse page asks for dozens at once, so
+          * they don't each count as the session's activity */
+         if (strncmp(path, "/api/music/art/", 15) == 0 && pss && !pss->is_post) {
+            webui_login_t login = check_login(wsi, NULL, false);
+            if (login == WEBUI_LOGIN_UNAVAILABLE) {
+               return send_login_unavailable(wsi);
+            }
+            if (login != WEBUI_LOGIN_VALID) {
+               /* An <img> can't follow the login redirect */
+               send_auth_response(wsi, HTTP_STATUS_UNAUTHORIZED,
+                                  "{\"success\":false,\"error\":\"unauthenticated\"}", NULL, 0);
+               return LWS_CLOSE_CONNECTION;
+            }
+            return webui_music_art_handle_download(wsi, path + 15);
          }
 
          /* GET /api/documents/original/:id - download a stored original file.

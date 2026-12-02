@@ -33,6 +33,7 @@
 
       // Now Playing
       artworkContainer: null,
+      artwork: null,
       visualizer: null,
       trackTitle: null,
       trackArtist: null,
@@ -174,6 +175,7 @@
 
       // Now Playing
       elements.artworkContainer = document.querySelector('.music-artwork-container');
+      elements.artwork = document.querySelector('.music-artwork');
       elements.visualizer = document.querySelector('.music-visualizer');
       elements.trackTitle = document.querySelector('.music-track-title');
       elements.trackArtist = document.querySelector('.music-track-artist');
@@ -731,6 +733,8 @@
     * @param {object} state - Playback state
     */
    function handleStateChange(state) {
+      window.DawnMusicArt?.show(elements.artwork, state.track ? state.track.art : null);
+
       // Update track info
       if (state.track) {
          if (elements.trackTitle) {
@@ -758,14 +762,8 @@
        *  3. No track (queue cleared, unsubscribed, never-played)
        *     → clearMetadata.
        *
-       * Artwork omitted intentionally — DAWN's music DB doesn't yet
-       * store per-track cover art.  Live-tested on Chrome+Windows:
-       * the Chrome toolbar media icon, Win+A Action Center widget,
-       * and lock-screen panel ALL surface DAWN cleanly with no
-       * artwork — they fall back to a neutral generic-media glyph.
-       * Adding artwork is a future feature once the music DB grows
-       * a cover_art column (local file scan / Plex passthrough);
-       * the setMetadata API accepts an artwork:[] array for that. */
+       * Artwork: the track's album cover when it has one; without it the
+       * OS shows its generic media glyph. */
       if (window.DawnMediaSession) {
          const isStopped = state.track && !state.playing && !state.paused;
          if (state.track && !isStopped) {
@@ -773,6 +771,7 @@
                title: state.track.title || 'Unknown Track',
                artist: state.track.artist || 'Unknown Artist',
                album: state.track.album || '',
+               artwork: window.DawnMusicArt ? DawnMusicArt.mediaArtwork(state.track.art) : [],
                duration:
                   typeof state.durationSec === 'number' && state.durationSec > 0
                      ? state.durationSec
@@ -1054,6 +1053,7 @@
             data-artist="${escapeAttr(track.artist || '')}"
             data-album="${escapeAttr(track.album || '')}"
             data-duration="${track.duration_sec || 0}">
+            ${thumbHtml(track.art)}
             <div class="music-library-item-info">
                <div class="music-library-item-title">${escapeHtml(track.title || track.display_name || 'Unknown')}</div>
                <div class="music-library-item-artist">${escapeHtml(track.artist || '')}</div>
@@ -1251,7 +1251,8 @@
          localState.browseLoading = false;
          if (sectionHeader)
             sectionHeader.textContent = `${payload.album} (${payload.count || 0} tracks)`;
-         renderTrackList(browseList, payload.tracks || [], true);
+         /* One album: its cover would repeat on every row */
+         renderTrackList(browseList, payload.tracks || [], true, false, true);
       }
    }
 
@@ -1261,8 +1262,9 @@
     * @param {Array} tracks - Track data array
     * @param {boolean} [isSubList=false] - Whether this is a sub-list (artist/album tracks)
     * @param {boolean} [append=false] - Append to existing list instead of replacing
+    * @param {boolean} [noArt=false] - Leave out each row's cover (one album's tracks)
     */
-   function renderTrackList(container, tracks, isSubList, append) {
+   function renderTrackList(container, tracks, isSubList, append, noArt) {
       if (tracks.length === 0 && !append) {
          container.innerHTML =
             '<li class="music-library-item"><span class="music-library-item-title">No tracks found</span></li>';
@@ -1277,6 +1279,7 @@
             data-artist="${escapeAttr(track.artist || '')}"
             data-album="${escapeAttr(track.album || '')}"
             data-duration="${track.duration_sec || 0}">
+            ${noArt ? '' : thumbHtml(track.art)}
             <div class="music-library-item-info">
                <div class="music-library-item-title">${escapeHtml(track.title || 'Unknown')}</div>
                <div class="music-library-item-artist">${escapeHtml(track.artist || '')}${track.album ? ' \u2022 ' + escapeHtml(track.album) : ''}</div>
@@ -1402,6 +1405,7 @@
          .map(
             (album) => `
          <li class="music-library-item" data-album="${escapeAttr(album.name)}" data-album-key="${escapeAttr(album.key || '')}" data-album-artist="${escapeAttr(album.artist || '')}">
+            ${thumbHtml(album.art)}
             <div class="music-library-item-info">
                <div class="music-library-item-title">${escapeHtml(album.name)}</div>
                <div class="music-library-item-artist">${escapeHtml(album.artist || 'Unknown')} \u2022 ${album.track_count} track${album.track_count !== 1 ? 's' : ''}</div>
@@ -1570,6 +1574,7 @@
             (track, i) => `
          <li class="music-queue-item${i === payload.current_index ? ' playing' : ''}" data-index="${i}">
             <span class="music-queue-item-number">${i + 1}</span>
+            ${thumbHtml(track.art)}
             <div class="music-queue-item-info">
                <div class="music-queue-item-title">${escapeHtml(track.title || 'Unknown')}</div>
                <div class="music-queue-item-artist">${escapeHtml(track.artist || '')}</div>
@@ -1747,6 +1752,11 @@
       const div = document.createElement('div');
       div.textContent = str;
       return div.innerHTML;
+   }
+
+   /* A row's album cover (music-art.js), or nothing if that module isn't loaded */
+   function thumbHtml(art) {
+      return window.DawnMusicArt ? DawnMusicArt.thumb(art) : '';
    }
 
    /** Escape a string for use inside a double-quoted HTML attribute */

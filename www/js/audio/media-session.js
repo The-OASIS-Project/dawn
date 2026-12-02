@@ -62,7 +62,7 @@
     * haven't actually changed.  Cache the tuple and skip the
     * MediaMetadata assignment when unchanged — still call
     * setPositionState (cheap, browser expects frequent updates). */
-   let lastMeta = { title: '', artist: '', album: '' };
+   let lastMeta = { title: '', artist: '', album: '', art: '' };
    /* List of MediaSession action names we register, so shutdown can
     * unregister them by name.  Single source of truth — adding a new
     * action means adding the name here. */
@@ -321,8 +321,9 @@
       const nextTitle = info.title || '';
       const nextArtist = info.artist || '';
       const nextAlbum = info.album || '';
-      /* Skip the MediaMetadata assignment when title/artist/album
-       * haven't changed.  Saves an OS-surface repaint on the
+      const nextArt = (info.artwork && info.artwork[0] && info.artwork[0].src) || '';
+      /* Skip the MediaMetadata assignment when title/artist/album/cover
+       * haven't changed (a cover can arrive after its track started).  Saves an OS-surface repaint on the
        * many-times-per-second position updates that arrive while
        * a track is playing.  setPositionState below still runs —
        * that's what powers the seek scrubber and the OS expects it
@@ -330,7 +331,8 @@
       if (
          nextTitle !== lastMeta.title ||
          nextArtist !== lastMeta.artist ||
-         nextAlbum !== lastMeta.album
+         nextAlbum !== lastMeta.album ||
+         nextArt !== lastMeta.art
       ) {
          navigator.mediaSession.metadata = new MediaMetadata({
             title: nextTitle,
@@ -338,7 +340,7 @@
             album: nextAlbum,
             artwork: info.artwork || [],
          });
-         lastMeta = { title: nextTitle, artist: nextArtist, album: nextAlbum };
+         lastMeta = { title: nextTitle, artist: nextArtist, album: nextAlbum, art: nextArt };
          debug('setMetadata:', nextTitle, '—', nextArtist);
       }
       /* Position state powers the OS seek scrubber when the host
@@ -371,7 +373,7 @@
       if (!isSupported()) return;
       navigator.mediaSession.metadata = null;
       navigator.mediaSession.playbackState = 'none';
-      lastMeta = { title: '', artist: '', album: '' };
+      lastMeta = { title: '', artist: '', album: '', art: '' };
       if (silentAudio) {
          silentAudio.pause();
          silentAudio.currentTime = 0;
@@ -426,7 +428,7 @@
          }
          silentAudioUrl = null;
       }
-      lastMeta = { title: '', artist: '', album: '' };
+      lastMeta = { title: '', artist: '', album: '', art: '' };
       primedOnGesture = false;
       initialized = false;
       actionCallbacks = null;

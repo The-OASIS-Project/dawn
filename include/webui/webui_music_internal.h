@@ -215,6 +215,27 @@ void webui_music_send_state_impl(ws_connection_t *conn,
 void webui_music_send_error(ws_connection_t *conn, const char *code, const char *message);
 
 /**
+ * @brief A track as music frames carry it: path, title, artist, album,
+ *        duration_sec, and art (its cover's art name) when it has one
+ *
+ * @param art The cover's art name, or NULL / "" for none (no member then)
+ */
+struct json_object *webui_music_track_json(const char *path,
+                                           const char *title,
+                                           const char *artist,
+                                           const char *album,
+                                           uint32_t duration_sec,
+                                           const char *art);
+
+/**
+ * @brief Add each track's "art" to an array of webui_music_track_json()
+ *        objects built without it (queue entries carry no art), by path
+ *
+ * Reads the library (music_db_get_arts(): a leaf lock, never a scan's).
+ */
+void webui_music_tracks_add_art(struct json_object *tracks);
+
+/**
  * @brief A connection's music state, created on first use
  *
  * Creation happens under the same lock the music server's lazy init uses, so

@@ -28,11 +28,15 @@
 #include "webui/webui_images.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
+#include "audio/music_art.h"
 #include "config/dawn_config.h"
 #include "core/image_sniff.h"
+#include "dawn_error.h"
 #include "image_store.h"
 #include "logging.h"
 #include "utils/string_utils.h"
@@ -484,4 +488,18 @@ int webui_images_handle_download(struct lws *wsi, const char *image_id, int user
    }
 
    return serve_image_file(wsi, filepath, mime_type, "private, max-age=31536000");
+}
+
+int webui_music_art_handle_download(struct lws *wsi, const char *name) {
+   char path[PATH_MAX];
+   struct stat st;
+   if (music_art_path(name, path, sizeof(path)) != SUCCESS) {
+      return send_json_error(wsi, HTTP_STATUS_BAD_REQUEST, "Invalid art name");
+   }
+   if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+      return send_json_error(wsi, HTTP_STATUS_NOT_FOUND, "Art not found");
+   }
+   /* The name is its bytes' hash: it never changes, so the browser never asks again */
+   return serve_image_file(wsi, path, image_ext_mime(strrchr(name, '.') + 1),
+                           "private, max-age=31536000, immutable");
 }

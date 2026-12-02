@@ -1536,6 +1536,66 @@ static void test_pick_best_artist_punctuation(void) {
    TEST_ASSERT_EQUAL_INT(1, music_rank_pick_best(r, 2, "Back in Black", "AC DC"));
 }
 
+/* Album art reaches every reader: search rows, album items (the copy that
+ * plays, else another copy's), and the by-path lookup the queue uses */
+static void set_art(const char *path, const char *art) {
+   sqlite3_stmt *st = NULL;
+   sqlite3_prepare_v2(g_test_db, "UPDATE music_metadata SET art = ? WHERE path = ?", -1, &st, NULL);
+   sqlite3_bind_text(st, 1, art, -1, SQLITE_STATIC);
+   sqlite3_bind_text(st, 2, path, -1, SQLITE_STATIC);
+   TEST_ASSERT_EQUAL_INT(SQLITE_DONE, sqlite3_step(st));
+   sqlite3_finalize(st);
+   music_db_library_changed();
+}
+
+static void test_art_reaches_readers(void) {
+   clear_tracks();
+   static const char a1[] = "0123456789abcdef0123456789abcdef.jpg";
+   static const char a2[] = "fedcba9876543210fedcba9876543210.png";
+   /* The local copy plays (more tracks) but has no art; the Plex copy has */
+   add_album_track("/m/Band/Rock/01.flac", "Alpha", "Band", "Rock", "/m/Band/Rock", "Band", 1, 0,
+                   MUSIC_SOURCE_LOCAL);
+   add_album_track("/m/Band/Rock/02.flac", "Beta", "Band", "Rock", "/m/Band/Rock", "Band", 2, 0,
+                   MUSIC_SOURCE_LOCAL);
+   add_album_track("plex:/library/parts/1/a.flac", "Alpha", "Band", "Rock", "plex:7", "Band", 1, 0,
+                   MUSIC_SOURCE_PLEX);
+   set_art("plex:/library/parts/1/a.flac", a2);
+   /* Another album: its first track has no art, its second does */
+   add_album_track("/m/Band/Pop/01.flac", "Gamma", "Band", "Pop", "/m/Band/Pop", "Band", 1, 0,
+                   MUSIC_SOURCE_LOCAL);
+   add_album_track("/m/Band/Pop/02.flac", "Delta", "Band", "Pop", "/m/Band/Pop", "Band", 2, 0,
+                   MUSIC_SOURCE_LOCAL);
+   set_art("/m/Band/Pop/02.flac", a1);
+
+   music_album_choice_t albums[4];
+   int count = 0;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_album_find(NULL, NULL, albums, 4, 0, &count, NULL));
+   TEST_ASSERT_EQUAL_INT(2, count);
+   for (int i = 0; i < count; i++) {
+      bool rock = strcmp(albums[i].name, "Rock") == 0;
+      TEST_ASSERT_EQUAL_INT(MUSIC_SOURCE_LOCAL, albums[i].source); /* the copy that plays */
+      TEST_ASSERT_EQUAL_STRING(rock ? a2 : a1, albums[i].art);
+   }
+
+   music_search_result_t r[4];
+   search_text("Delta", r, 4, &count);
+   TEST_ASSERT_EQUAL_INT(1, count);
+   TEST_ASSERT_EQUAL_STRING(a1, r[0].art);
+   search_text("Gamma", r, 4, &count);
+   TEST_ASSERT_EQUAL_INT(1, count);
+   TEST_ASSERT_EQUAL_STRING("", r[0].art);
+
+   const char *paths[] = { "/m/Band/Pop/02.flac", "/m/gone.flac", NULL,
+                           "plex:/library/parts/1/a.flac" };
+   char arts[4][MUSIC_ART_NAME_MAX];
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_get_arts(paths, 4, arts));
+   TEST_ASSERT_EQUAL_STRING(a1, arts[0]);
+   TEST_ASSERT_EQUAL_STRING("", arts[1]);
+   TEST_ASSERT_EQUAL_STRING("", arts[2]);
+   TEST_ASSERT_EQUAL_STRING(a2, arts[3]);
+   clear_tracks();
+}
+
 /* ============================================================================
  * Album art in the scan
  * ============================================================================ */
@@ -1785,6 +1845,7 @@ int main(void) {
    RUN_TEST(test_albums_by_artist);
    RUN_TEST(test_query_review_regressions);
    RUN_TEST(test_pick_best_artist_punctuation);
+   RUN_TEST(test_art_reaches_readers);
    RUN_TEST(test_scan_album_art);
    RUN_TEST(test_scan_art_retried_after_write_failure);
    return UNITY_END();

@@ -44,10 +44,11 @@ extern pthread_mutex_t g_music_db_mutex;
 extern bool g_music_db_initialized;
 
 /** The single result-row projection shared by every row-returning query. Column
- *  order MUST match music_db_populate_row()'s reads (0 path … 7 year); keeping it
+ *  order MUST match music_db_populate_row()'s reads (0 path … 8 art); keeping it
  *  in one macro is what stops a future column from drifting one query out of
- *  contract. */
-#define MUSIC_ROW_COLS "path, title, artist, album, genre, duration_sec, source, year"
+ *  contract.  A query appending its own columns reads them from MUSIC_ROW_NCOLS. */
+#define MUSIC_ROW_COLS "path, title, artist, album, genre, duration_sec, source, year, art"
+#define MUSIC_ROW_NCOLS 9
 
 /** Same-source rows count as one track only when their durations are known and
  *  agree this closely, so a Plex item indexed twice collapses but two distinct
@@ -183,6 +184,11 @@ typedef struct {
    bool stale;                        /* its covers or tracks changed: pick every track's art */
    bool incomplete;                   /* a cover or row couldn't be written: don't record it */
 } music_folder_art_t;
+
+/** Open (at init) and close (at cleanup) music_db_get_arts()'s own read-only
+ *  connection to the database at @p db_path */
+void music_db_art_reader_open(const char *db_path);
+void music_db_art_reader_close(void);
 
 /**
  * @brief Start a folder's art: find its album folder and whether it changed

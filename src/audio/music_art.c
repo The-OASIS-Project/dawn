@@ -84,6 +84,15 @@ bool music_art_name_valid(const char *name) {
    return image_ext_mime(name + MUSIC_ART_HASH_HEX + 1) != NULL;
 }
 
+int music_art_path(const char *name, char *out, size_t out_size) {
+   if (!music_art_name_valid(name) || !s_dir[0] || !out ||
+       (size_t)snprintf(out, out_size, "%s/%.*s/%s", s_dir, ART_SUBDIR_CHARS, name, name) >=
+           out_size) {
+      return FAILURE;
+   }
+   return SUCCESS;
+}
+
 /* mkdir that's fine when it exists */
 static int ensure_dir(const char *path) {
    if (mkdir(path, ART_DIR_MODE) == 0 || errno == EEXIST) {

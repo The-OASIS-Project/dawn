@@ -118,6 +118,19 @@ int webui_images_handle_upload_complete(struct lws *wsi, http_image_session_t *s
 int webui_images_handle_download(struct lws *wsi, const char *image_id, int user_id);
 
 /**
+ * @brief Serve an album cover from the music art cache
+ *
+ * The music library is shared, so the caller only checks that someone is
+ * logged in.  Sent with the file's own MIME type and cached for good (the
+ * name is the image's hash).
+ *
+ * @param wsi HTTP connection
+ * @param name An art name ("<hash>.<ext>", as music frames carry it)
+ * @return As webui_images_handle_download()
+ */
+int webui_music_art_handle_download(struct lws *wsi, const char *name);
+
+/**
  * @brief Free image session resources
  *
  * Safe to call with NULL.

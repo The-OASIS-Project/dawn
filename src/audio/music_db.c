@@ -187,8 +187,8 @@ static void build_display_name(music_search_result_t *result) {
 /**
  * @brief Populate a result row from a prepared statement
  *
- * Assumes the standard 8-column projection shared by all row-returning queries:
- * 0 path, 1 title, 2 artist, 3 album, 4 genre, 5 duration_sec, 6 source, 7 year.
+ * Assumes the standard projection shared by all row-returning queries (MUSIC_ROW_COLS):
+ * 0 path, 1 title, 2 artist, 3 album, 4 genre, 5 duration_sec, 6 source, 7 year, 8 art.
  * Keeps every read site on one column contract so a schema change touches one place.
  */
 void music_db_populate_row(sqlite3_stmt *stmt, music_search_result_t *r) {
@@ -213,6 +213,10 @@ void music_db_populate_row(sqlite3_stmt *stmt, music_search_result_t *r) {
    r->duration_sec = (uint32_t)sqlite3_column_int(stmt, 5);
    r->source = (music_source_t)sqlite3_column_int(stmt, 6);
    r->year = (uint32_t)sqlite3_column_int(stmt, 7);
+   const char *art = (const char *)sqlite3_column_text(stmt, 8);
+   if (art) {
+      safe_strncpy(r->art, art, sizeof(r->art));
+   }
 
    build_display_name(r);
 }
@@ -819,6 +823,7 @@ int music_db_init(const char *db_path) {
       }
    }
 
+   music_db_art_reader_open(expanded_path);
    g_music_db_initialized = true;
    OLOG_INFO("Music database initialized: %s", expanded_path);
 
@@ -829,6 +834,9 @@ int music_db_init(const char *db_path) {
 void music_db_cleanup(void) {
    pthread_mutex_lock(&g_music_db_mutex);
 
+   /* The reader first: SQLite checkpoints and removes the WAL only when the
+    * last connection closes, and the reader can't (it is read-only) */
+   music_db_art_reader_close();
    if (g_music_db) {
       sqlite3_close(g_music_db);
       g_music_db = NULL;

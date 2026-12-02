@@ -5477,7 +5477,8 @@ Current music playback state (sent on subscribe, control actions, track changes)
          "title": "Bohemian Rhapsody",
          "artist": "Queen",
          "album": "A Night at the Opera",
-         "duration_sec": 355
+         "duration_sec": 355,
+         "art": "0b3f9c2e7d1a4f6b8c5e2d9a7f1b3c4e.jpg"
       },
       "position_sec": 42.5,
       "queue_length": 12,
@@ -5494,6 +5495,25 @@ Current music playback state (sent on subscribe, control actions, track changes)
 - `queue_rev`: the queue's revision, changed by every edit. Fetch the list again
   when it changes, even when `queue_length` and `queue_index` don't (a replace can
   keep both)
+- `art` (on any track, and on album items): the album cover, absent when it has none.
+  Show it from `GET /api/music/art/<art>` (see Album art)
+
+#### Album art
+
+Every track a music frame carries (`music_state`'s `track`, the queue, search results,
+library tracks) and every album item of a library browse may carry `art`: the name of
+its cover in the daemon's art cache, 32 lower-case hex digits, a dot and the format
+(`jpg`, `png`, `webp`, `gif`, `bmp`). The name is a hash of the image's bytes, so it
+changes whenever the picture does.
+
+- `GET /api/music/art/<art>` returns the image with its own `Content-Type` and
+  `Cache-Control: private, max-age=31536000, immutable`: cache it for good.
+- Any logged-in user may fetch any cover (the music library is shared). The login is
+  the app's cookie (`?app=` as on every other request); without one the reply is
+  `401` (not the login redirect), and `503` when the login can't be checked.
+- `400` for a name that isn't one, `404` for a cover the library no longer uses (it
+  was replaced or its tracks removed); show no cover then.
+- An album item's cover is its playing copy's, else another copy's of the same album.
 
 #### `music_position`
 Periodic playback position update.
@@ -5520,7 +5540,8 @@ Music playback error.
 ```
 
 #### `music_search_response`
-Results from music library search.
+Results from music library search. Each result is a track (`path`, `title`, `artist`,
+`album`, `duration_sec`, `art` when it has a cover) plus `display_name`.
 
 #### `music_library_response`
 Music library browse results (artists, albums, tracks).

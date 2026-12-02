@@ -283,10 +283,29 @@ static void test_vorbis_picture(void) {
    TEST_ASSERT_NULL(pic.data);
 }
 
+/* Each format's MIME type, and an art name's cache file */
+static void test_mime_and_path(void) {
+   TEST_ASSERT_EQUAL_STRING("image/jpeg", image_ext_mime("jpg"));
+   TEST_ASSERT_EQUAL_STRING("image/webp", image_ext_mime("webp"));
+   TEST_ASSERT_NULL(image_ext_mime("jpeg"));
+   TEST_ASSERT_NULL(image_ext_mime("svg"));
+   TEST_ASSERT_NULL(image_ext_mime(NULL));
+
+   char path[PATH_MAX];
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_path("0123456789abcdef0123456789abcdef.png", path,
+                                                 sizeof(path)));
+   char want[PATH_MAX];
+   snprintf(want, sizeof(want), "%s/01/0123456789abcdef0123456789abcdef.png", s_cache);
+   TEST_ASSERT_EQUAL_STRING(want, path);
+   TEST_ASSERT_EQUAL_INT(FAILURE, music_art_path("../etc/passwd", path, sizeof(path)));
+   TEST_ASSERT_EQUAL_INT(FAILURE, music_art_path("0123456789abcdef0123456789abcdef.png", path, 8));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_sniff);
    RUN_TEST(test_name_valid);
+   RUN_TEST(test_mime_and_path);
    RUN_TEST(test_store);
    RUN_TEST(test_folder_order);
    RUN_TEST(test_folder_skips_bad_candidates);

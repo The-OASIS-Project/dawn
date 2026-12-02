@@ -25,6 +25,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +38,7 @@
 #include "audio/music_db_internal.h"
 #include "dawn_error.h"
 #include "logging.h"
+#include "utils/string_utils.h"
 
 /* Mixing constants for a folder's art signature (splitmix64's) */
 #define ART_SIG_MUL_A 0x9E3779B97F4A7C15ULL
@@ -279,4 +281,68 @@ int music_db_art_sweep(void) {
    }
    free(names);
    return result;
+}
+
+/* =============================================================================
+ * Covers by path, for music frames
+ * ============================================================================= */
+
+/* A read-only connection of its own: in WAL mode a reader never waits for the
+ * scan's write transaction, so a frame built under the WebUI's connection
+ * registry lock never waits behind a scan.  s_reader_mutex is a leaf: held
+ * only across these reads. */
+static sqlite3 *s_reader;
+static pthread_mutex_t s_reader_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+void music_db_art_reader_open(const char *db_path) {
+   pthread_mutex_lock(&s_reader_mutex);
+   if (!s_reader && sqlite3_open_v2(db_path, &s_reader, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+      OLOG_WARNING("Album art: can't open %s to read covers: %s", db_path,
+                   s_reader ? sqlite3_errmsg(s_reader) : "out of memory");
+      sqlite3_close(s_reader);
+      s_reader = NULL;
+   }
+   pthread_mutex_unlock(&s_reader_mutex);
+}
+
+void music_db_art_reader_close(void) {
+   pthread_mutex_lock(&s_reader_mutex);
+   sqlite3_close(s_reader);
+   s_reader = NULL;
+   pthread_mutex_unlock(&s_reader_mutex);
+}
+
+int music_db_get_arts(const char *const *paths, int count, char (*arts)[MUSIC_ART_NAME_MAX]) {
+   if ((!paths || !arts) && count > 0) {
+      return FAILURE;
+   }
+   for (int i = 0; i < count; i++) {
+      arts[i][0] = '\0';
+   }
+   if (count <= 0) {
+      return SUCCESS;
+   }
+   pthread_mutex_lock(&s_reader_mutex);
+   sqlite3_stmt *stmt = NULL;
+   if (!s_reader || sqlite3_prepare_v2(s_reader, "SELECT art FROM music_metadata WHERE path = ?",
+                                       -1, &stmt, NULL) != SQLITE_OK) {
+      pthread_mutex_unlock(&s_reader_mutex);
+      return FAILURE;
+   }
+   for (int i = 0; i < count; i++) {
+      if (!paths[i]) {
+         continue;
+      }
+      sqlite3_bind_text(stmt, 1, paths[i], -1, SQLITE_STATIC);
+      if (sqlite3_step(stmt) == SQLITE_ROW) {
+         const char *art = (const char *)sqlite3_column_text(stmt, 0);
+         if (art) {
+            safe_strncpy(arts[i], art, MUSIC_ART_NAME_MAX);
+         }
+      }
+      sqlite3_reset(stmt);
+   }
+   sqlite3_finalize(stmt);
+   pthread_mutex_unlock(&s_reader_mutex);
+   return SUCCESS;
 }
