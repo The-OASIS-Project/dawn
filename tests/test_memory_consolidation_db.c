@@ -2236,6 +2236,79 @@ void test_undoing_an_add_takes_back_the_replace_by_it(void) {
    TEST_ASSERT_EQUAL_STRING("undone", status_of(op_of(batch, "replaced")));
 }
 
+#define REPLACE_BLUE \
+   "{\"ops\": [{\"op\": \"replace\", \"old\": \"S1\", \"by\": \"C1\"}], \"finish\": true}"
+
+/* A value with a one-at-a-time relation replaced by an added value with its
+ * own: the old relation closed by the new fact.  *blue: the old relation. */
+static int64_t green_replaces_blue(int64_t *blue) {
+   *blue = blue_relation();
+   script(REPLACE_BLUE);
+   const int64_t batch = run(GREEN_REPLY, 0);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NOT NULL FROM memory_relations WHERE id = ?1",
+                              *blue, NULL));
+   return batch;
+}
+
+/* Blue current again with its relation open; green and its relation gone. */
+static void assert_blue_back(int64_t blue) {
+   TEST_ASSERT_TRUE(current("Jonathan Smith's favorite color is blue") > 0);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NULL AND closed_by_fact_id IS NULL FROM "
+                              "memory_relations WHERE id = ?1",
+                              blue, NULL));
+   TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith's favorite color is green"));
+   TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_relations WHERE object_value = "
+                              "'green'",
+                              0, NULL));
+}
+
+/* Undo on the add takes the replace with it: the old value's relation, kept
+ * closed while the new one was open, opens once that is gone. */
+void test_undoing_an_add_reopens_the_relation_its_replace_closed(void) {
+   int64_t blue = 0;
+   const int64_t batch = green_replaces_blue(&blue);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "added")));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(op_of(batch, "replaced")));
+   assert_blue_back(blue);
+}
+
+void test_undo_all_reopens_the_relation_a_replace_closed(void) {
+   int64_t blue = 0;
+   const int64_t batch = green_replaces_blue(&blue);
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_OK, io.status);
+   assert_blue_back(blue);
+}
+
+/* An add and the close it made, all undone at once: the add leaves the close
+ * to its own op, which reopens the relation and reads undone. */
+void test_undo_all_of_an_add_and_its_close_reopens_through_the_close(void) {
+   const int64_t blue = blue_relation();
+   script(CLOSE_PLAN);
+   const int64_t batch = run(GREEN_REPLY, 0);
+   const int64_t closed = op_of(batch, "closed");
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_OK, io.status);
+   TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith's favorite color is green"));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NULL FROM memory_relations WHERE id = ?1", blue,
+                              NULL));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(closed));
+}
+
+/* The replace undone alone first: the relation stays closed beside the new
+ * value's, and opens when the add is undone later. */
+void test_undoing_the_replace_then_the_add_reopens_the_relation(void) {
+   int64_t blue = 0;
+   const int64_t batch = green_replaces_blue(&blue);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "replaced")));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NOT NULL FROM memory_relations WHERE id = ?1",
+                              blue, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "added")));
+   assert_blue_back(blue);
+}
+
 /* The same for a restatement with a stored duplicate merged into it. */
 void test_undoing_a_reinforce_takes_back_the_merge_into_it(void) {
    const int64_t fact = stored(ACME, "inferred");
@@ -2727,6 +2800,10 @@ int main(void) {
    RUN_TEST(test_forget_keeps_the_subject_a_pre_image_holds);
    RUN_TEST(test_undoing_an_add_takes_back_the_merge_into_it);
    RUN_TEST(test_undoing_an_add_takes_back_the_replace_by_it);
+   RUN_TEST(test_undoing_an_add_reopens_the_relation_its_replace_closed);
+   RUN_TEST(test_undo_all_reopens_the_relation_a_replace_closed);
+   RUN_TEST(test_undo_all_of_an_add_and_its_close_reopens_through_the_close);
+   RUN_TEST(test_undoing_the_replace_then_the_add_reopens_the_relation);
    RUN_TEST(test_undoing_a_reinforce_takes_back_the_merge_into_it);
    RUN_TEST(test_restoring_the_merged_fact_frees_the_add);
    RUN_TEST(test_restoring_a_merge_a_later_batch_built_on_keeps_the_source);

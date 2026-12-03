@@ -279,6 +279,26 @@ static int undo_added(int user_id,
    if (stale) {
       return MEMORY_CONSOLIDATION_STALE;
    }
+   /* What its arrival closed on facts current again (a replace by it undone,
+    * the old value's relation kept closed beside its own): reopened once its
+    * own relations are gone, unless another value is open.  A close a
+    * close_relation op still holds is that op's to undo. */
+   int ok = exec_ok("CREATE TEMP TABLE IF NOT EXISTS undo_reopen(id INTEGER PRIMARY KEY)", 0, 0, 0);
+   if (ok == MEMORY_DB_SUCCESS) {
+      ok = exec_ok("DELETE FROM undo_reopen", 0, 0, 0);
+   }
+   if (ok == MEMORY_DB_SUCCESS) {
+      ok = exec_ok("INSERT INTO undo_reopen SELECT r.id FROM memory_relations r JOIN memory_facts "
+                   "f ON f.id = r.fact_id AND f.user_id = r.user_id WHERE r.user_id = ?1 AND "
+                   "r.closed_by_fact_id = ?2 AND r.valid_to IS NOT NULL AND f.superseded_by IS "
+                   "NULL AND NOT EXISTS (SELECT 1 FROM memory_consolidation_ops o WHERE o.user_id "
+                   "= ?1 AND o.op = 'closed' AND o.relation_id = r.id AND o.status IN "
+                   "(" MEMORY_CONSOLIDATION_OPEN_SQL "))",
+                   user_id, r->row.fact_id, 0);
+   }
+   if (ok != MEMORY_DB_SUCCESS) {
+      return MEMORY_DB_FAILURE;
+   }
    int entities_gone = 0;
    bool deleted = false;
    if (memory_db_internal_fact_delete_locked(user_id, r->row.fact_id, stems, &entities_gone,
@@ -287,7 +307,17 @@ static int undo_added(int user_id,
    }
    eff->facts = eff->facts || deleted;
    eff->entities = eff->entities || entities_gone > 0;
-   return deleted ? MEMORY_DB_SUCCESS : MEMORY_CONSOLIDATION_STALE;
+   if (!deleted) {
+      return MEMORY_CONSOLIDATION_STALE;
+   }
+   sqlite3_stmt *sel = NULL;
+   if (sqlite3_prepare_v2(s_db.db, MEMORY_REOPEN_SELECT "AND id IN (SELECT id FROM undo_reopen)",
+                          -1, &sel, NULL) == SQLITE_OK) {
+      sqlite3_bind_int(sel, 1, user_id);
+   }
+   int reopened = 0;
+   int kept_closed = 0;
+   return memory_db_internal_reopen_rows_locked(user_id, sel, &reopened, &kept_closed);
 }
 
 /* The relations a restatement created, still as it left them: none closed
