@@ -332,6 +332,17 @@ int memory_db_consolidation_scrub_pref_locked(int user_id,
 #define MEMORY_CONSOLIDATION_UNDOABLE_SQL \
    "'added', 'reinforced', 'merged', 'replaced', 'closed', 'linked', 'pref_set'"
 
+/** Statuses of an op still in effect as the record knows: applied, or found
+ *  changed by an earlier undo (each undo checks again).  The same rule as
+ *  is_open() in memory_db_consolidation_undo.c. */
+#define MEMORY_CONSOLIDATION_OPEN_SQL "'applied', 'stale'"
+
+/** Whether the merge or replace op aliased @p alias still stands: its fact
+ *  still retired into the other. */
+#define MEMORY_CONSOLIDATION_STANDS_SQL(alias)                                  \
+   "EXISTS (SELECT 1 FROM memory_facts mf WHERE mf.id = " alias ".fact_id AND " \
+   "mf.superseded_by = " alias ".other_fact_id)"
+
 /**
  * @brief Lock held: op @p op_id's status, and its batch undone once nothing of
  *        it stays applied or stale
@@ -348,22 +359,16 @@ int memory_db_consolidation_mark_locked(int user_id,
  *        outside any conversation when the merge made it so (and it still
  *        reads as the merge left it).  Nothing for any other op, or one
  *        recorded without them.
- * @param keep Conversations whose source stays (may be NULL): at most
- *        MEMORY_CONSOLIDATION_BLOCKERS_MAX are read
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
  */
-int memory_db_consolidation_merge_back_locked(int user_id,
-                                              int64_t op_id,
-                                              int64_t keeper,
-                                              const int64_t *keep,
-                                              int n_keep);
+int memory_db_consolidation_merge_back_locked(int user_id, int64_t op_id, int64_t keeper);
 
 /**
  * @brief In a restore's transaction (lock held), before fact @p fact_id is made
  *        current again: the batch ops whose merge or replace retired it, as it
- *        is retired now, marked undone (their effect goes with the restore,
- *        and what a merge gave the fact kept with it, less the sources of
- *        conversations whose later batches still stand on that fact)
+ *        is retired now, marked undone (their effect goes with the restore).
+ *        What a merge gave the fact kept is taken back as its undo does, or,
+ *        while later work stands on that fact, left as it is
  * @param touched The batches whose rows changed, added to (may be NULL)
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
  */
@@ -499,7 +504,8 @@ int memory_db_consolidation_later_work_locked(int user_id,
  * and nothing is done or marked.  Records no forgotten row.  The caller holds
  * the user's extraction and marks the removal (memory_consolidation_undo.c).
  *
- * @param undone What was undone, or the op found changed (may be NULL)
+ * @param undone What was undone, or the op found changed, and the later batches
+ *        blocking it (may be NULL)
  * @return MEMORY_DB_SUCCESS (undone, now or before), MEMORY_CONSOLIDATION_STALE,
  *         MEMORY_CONSOLIDATION_BLOCKED, MEMORY_CONSOLIDATION_BLOCKED_LATER,
  *         MEMORY_CONSOLIDATION_NOTHING, MEMORY_DB_NOT_FOUND (no such op of that

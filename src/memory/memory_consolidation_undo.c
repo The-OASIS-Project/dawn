@@ -50,7 +50,7 @@ static int s_inflight[UNDO_MAX_INFLIGHT];
 #define ERR_STALE "This memory changed since; nothing was undone."
 #define ERR_BLOCKED_LATER "A later conversation built on this. Undo that one first."
 #define ERR_BLOCKED \
-   "Something learned after this in the same conversation depends on it. Undo that first."
+   "Something else learned in the same conversation depends on it. Undo that first."
 #define ERR_BUSY "Couldn't undo this right now. Try again in a moment."
 #define ERR_NO_UNDO "This one can't be undone."
 #define ERR_KEEP_BUSY "Couldn't keep this right now. Try again in a moment."
@@ -64,7 +64,7 @@ const char *memory_consolidation_status_name(memory_consolidation_status_t statu
          return "ok";
       case MEMORY_CONSOLIDATION_PARTIAL:
          return "partial";
-      case MEMORY_CONSOLIDATION_ALL_STALE:
+      case MEMORY_CONSOLIDATION_NONE_UNDONE:
          return "stale";
       case MEMORY_CONSOLIDATION_ERROR:
          break;
@@ -216,7 +216,7 @@ static void run_undo(memory_consolidation_outcome_t *io) {
    if (stayed && io->n_undone > 0) {
       io->status = MEMORY_CONSOLIDATION_PARTIAL;
    } else if (stayed) {
-      io->status = MEMORY_CONSOLIDATION_ALL_STALE;
+      io->status = MEMORY_CONSOLIDATION_NONE_UNDONE;
       io->error = io->n_stale > 0        ? ERR_STALE
                   : io->n_blocked_by > 0 ? ERR_BLOCKED_LATER
                                          : ERR_BLOCKED;

@@ -76,7 +76,8 @@ static bool is_op(const char *op, const char *name) {
 }
 
 /* Still in effect as the record knows: applied, or found changed by an
- * earlier undo (each undo checks again). */
+ * earlier undo (each undo checks again).  The same rule as
+ * MEMORY_CONSOLIDATION_OPEN_SQL. */
 static bool is_open(const char *status) {
    return is_op(status, "applied") || is_op(status, "stale");
 }
@@ -222,6 +223,23 @@ static int exec_ok(const char *sql, int user_id, int64_t a, int64_t b) {
                                                                             : MEMORY_DB_FAILURE;
 }
 
+/* A source of fact f its batch (?5) explains: a merge of that batch into f
+ * recorded copying it, whatever became of the merge since (a restore with
+ * later work standing on f leaves it there). */
+#define NOT_OWN_MERGE_SOURCE                                                                   \
+   "s.conversation_id NOT IN (SELECT j.value FROM memory_consolidation_ops m, "                \
+   "json_each(m.pre_image, '$.added_sources') j WHERE m.batch_id = ?5 AND m.user_id = ?1 AND " \
+   "m.op = 'merged' AND m.other_fact_id = f.id)"
+
+/* Fact f's origin_unsourced its batch (?5) doesn't explain: no merge of that
+ * batch into f recorded setting it (a fact with no live source merged in),
+ * whatever became of the merge since. */
+#define NOT_OWN_MERGE_UNSOURCED                                                      \
+   "NOT EXISTS (SELECT 1 FROM memory_consolidation_ops m WHERE m.batch_id = ?5 AND " \
+   "m.user_id = ?1 AND m.op = 'merged' AND m.other_fact_id = f.id AND "              \
+   "COALESCE(json_extract(m.pre_image, '$.keeper_origin_unsourced'), 0) = 0 AND "    \
+   "json_extract(m.post_image, '$.keeper_origin_unsourced') = 1)"
+
 /* added: the fact deleted, unless anything but this batch has a hand in it
  * since (a merge or replace landed on it, another conversation taught it, the
  * user remembered it on request). */
@@ -232,16 +250,17 @@ static int undo_added(int user_id,
    sqlite3_stmt *st = NULL;
    int rc = sqlite3_prepare_v2(
        s_db.db,
-       "SELECT fact_text, superseded_by IS NOT NULL, origin_unsourced, "
-       "COALESCE(source_conversation_id, 0), EXISTS (SELECT 1 FROM "
+       "SELECT fact_text, superseded_by IS NOT NULL, origin_unsourced AND " NOT_OWN_MERGE_UNSOURCED
+       ", COALESCE(source_conversation_id, 0), EXISTS (SELECT 1 FROM "
        "memory_facts m WHERE m.superseded_by = f.id), EXISTS (SELECT 1 FROM "
-       "memory_fact_sources s WHERE s.fact_id = f.id AND s.conversation_id "
-       "!= ?3) FROM memory_facts f WHERE user_id = ?1 AND id = ?2",
+       "memory_fact_sources s WHERE s.fact_id = f.id AND s.conversation_id != ?3 "
+       "AND " NOT_OWN_MERGE_SOURCE ") FROM memory_facts f WHERE user_id = ?1 AND id = ?2",
        -1, &st, NULL);
    if (rc == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);
       sqlite3_bind_int64(st, 2, r->row.fact_id);
       sqlite3_bind_int64(st, 3, r->conversation_id);
+      sqlite3_bind_int64(st, 5, r->row.batch_id);
       rc = sqlite3_step(st);
    }
    bool stale = rc != SQLITE_ROW;
@@ -398,10 +417,11 @@ static int undo_reinforced(int user_id,
    int rc = sqlite3_prepare_v2(
        s_db.db,
        "SELECT confidence, source, COALESCE(expires_at, 0), COALESCE(subject_entity_id, 0), "
-       "superseded_by IS NOT NULL, COALESCE(source_conversation_id, 0), origin_unsourced, "
-       "EXISTS (SELECT 1 FROM memory_fact_sources s WHERE s.fact_id = f.id AND s.conversation_id "
-       "!= ?3 AND s.conversation_id NOT IN (SELECT value FROM json_each(?4))) FROM memory_facts "
-       "f WHERE user_id = ?1 AND id = ?2",
+       "superseded_by IS NOT NULL, COALESCE(source_conversation_id, 0), "
+       "origin_unsourced AND " NOT_OWN_MERGE_UNSOURCED
+       ", EXISTS (SELECT 1 FROM memory_fact_sources s WHERE s.fact_id = f.id AND s.conversation_id "
+       "!= ?3 AND s.conversation_id NOT IN (SELECT value FROM json_each(?4)) "
+       "AND " NOT_OWN_MERGE_SOURCE ") FROM memory_facts f WHERE user_id = ?1 AND id = ?2",
        -1, &st, NULL);
    if (rc == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);
@@ -412,6 +432,7 @@ static int undo_reinforced(int user_id,
                             ? json_object_to_json_string_ext(post_sources, JSON_C_TO_STRING_PLAIN)
                             : "[]",
                         -1, SQLITE_TRANSIENT);
+      sqlite3_bind_int64(st, 5, r->row.batch_id);
       rc = sqlite3_step(st);
    }
    if (rc != SQLITE_ROW) {
@@ -520,7 +541,7 @@ static int undo_retired(int user_id, const undo_row_t *r, memory_consolidation_u
    }
    /* A merge also gave the fact kept the duplicate's sources: taken back. */
    if (restored == MEMORY_DB_SUCCESS) {
-      restored = memory_db_consolidation_merge_back_locked(user_id, r->row.id, keeper, NULL, 0);
+      restored = memory_db_consolidation_merge_back_locked(user_id, r->row.id, keeper);
    }
    eff->facts = eff->facts || restored == MEMORY_DB_SUCCESS;
    return restored;
@@ -542,7 +563,7 @@ static bool batch_add_stands_locked(int user_id, int64_t batch_id, int64_t fact_
                                "SELECT 1 FROM memory_facts f JOIN memory_consolidation_ops o ON "
                                "o.fact_id = f.id AND o.user_id = f.user_id WHERE f.user_id = ?1 "
                                "AND f.id = ?2 AND f.superseded_by IS NULL AND o.batch_id = ?3 AND "
-                               "o.op = 'added' AND o.status IN ('applied', 'stale')",
+                               "o.op = 'added' AND o.status IN (" MEMORY_CONSOLIDATION_OPEN_SQL ")",
                                -1, &st, NULL);
    if (rc == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);
@@ -788,10 +809,10 @@ static int landed_next_locked(int user_id, const undo_row_t *r, int64_t *next) {
    int rc = sqlite3_prepare_v2(
        s_db.db,
        "SELECT o.id FROM memory_consolidation_ops o WHERE o.user_id = ?1 AND o.other_fact_id = ?3 "
-       "AND o.batch_id = ?2 AND o.op IN ('merged', 'replaced') AND o.status IN ('applied', "
-       "'stale') AND (o.seq > ?4 OR (o.seq = ?4 AND o.id > ?5)) AND EXISTS (SELECT 1 FROM "
-       "memory_facts mf WHERE mf.id = o.fact_id AND mf.superseded_by = o.other_fact_id) ORDER BY "
-       "o.seq DESC, o.id DESC LIMIT 1",
+       "AND o.batch_id = ?2 AND o.op IN ('merged', 'replaced') AND o.status IN "
+       "(" MEMORY_CONSOLIDATION_OPEN_SQL
+       ") AND (o.seq > ?4 OR (o.seq = ?4 AND o.id > ?5)) AND " MEMORY_CONSOLIDATION_STANDS_SQL(
+           "o") " ORDER BY o.seq DESC, o.id DESC LIMIT 1",
        -1, &st, NULL);
    if (rc == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);
@@ -981,15 +1002,14 @@ int memory_db_consolidation_undo_ids(int user_id,
     * value that closed it (often this batch's own) is gone before it reopens. */
    AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
    sqlite3_stmt *st = NULL;
-   rc = sqlite3_prepare_v2(
-       s_db.db,
-       "SELECT id, op, COALESCE(fact_id, 0), COALESCE(relation_id, 0), "
-       "COALESCE(link_id, 0), pre_image, post_image FROM "
-       "memory_consolidation_ops WHERE user_id = ?1 AND batch_id = ?2 AND "
-       "status IN ('applied', 'stale') AND op IN (" MEMORY_CONSOLIDATION_UNDOABLE_SQL
-       ") ORDER BY op = "
-       "'closed', seq DESC, id DESC LIMIT ?3",
-       -1, &st, NULL);
+   rc = sqlite3_prepare_v2(s_db.db,
+                           "SELECT id, op, COALESCE(fact_id, 0), COALESCE(relation_id, 0), "
+                           "COALESCE(link_id, 0), pre_image, post_image FROM "
+                           "memory_consolidation_ops WHERE user_id = ?1 AND batch_id = ?2 AND "
+                           "status IN (" MEMORY_CONSOLIDATION_OPEN_SQL
+                           ") AND op IN (" MEMORY_CONSOLIDATION_UNDOABLE_SQL ") ORDER BY op = "
+                           "'closed', seq DESC, id DESC LIMIT ?3",
+                           -1, &st, NULL);
    int k = 0;
    if (rc == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);

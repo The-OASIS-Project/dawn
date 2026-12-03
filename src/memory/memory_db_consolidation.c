@@ -1132,37 +1132,28 @@ int memory_db_consolidation_mark_locked(int user_id,
               "UPDATE memory_consolidation_batches SET undone_at = strftime('%s', 'now') WHERE id "
               "= "
               "?2 AND user_id = ?1 AND undone_at IS NULL AND NOT EXISTS (SELECT 1 FROM "
-              "memory_consolidation_ops o WHERE o.batch_id = ?2 AND o.status IN ('applied', "
-              "'stale') AND o.op IN (" MEMORY_CONSOLIDATION_UNDOABLE_SQL ")) AND EXISTS (SELECT 1 "
+              "memory_consolidation_ops o WHERE o.batch_id = ?2 AND o.status IN "
+              "(" MEMORY_CONSOLIDATION_OPEN_SQL ") AND o.op IN "
+              "(" MEMORY_CONSOLIDATION_UNDOABLE_SQL ")) AND EXISTS (SELECT 1 "
               "FROM memory_consolidation_ops o WHERE o.batch_id = ?2 AND o.status = 'undone')",
               user_id, batch_id, 0) == SQLITE_DONE
               ? MEMORY_DB_SUCCESS
               : MEMORY_DB_FAILURE;
 }
 
-int memory_db_consolidation_merge_back_locked(int user_id,
-                                              int64_t op_id,
-                                              int64_t keeper,
-                                              const int64_t *keep,
-                                              int n_keep) {
-   /* The sources first, less @p keep (0 binds match no conversation). */
-   _Static_assert(MEMORY_CONSOLIDATION_BLOCKERS_MAX == 4, "one ?4..?7 bind per kept conversation");
+int memory_db_consolidation_merge_back_locked(int user_id, int64_t op_id, int64_t keeper) {
    sqlite3_stmt *st = NULL;
    int rc = sqlite3_prepare_v2(
        s_db.db,
        "DELETE FROM memory_fact_sources WHERE fact_id = ?2 AND fact_id IN (SELECT id FROM "
        "memory_facts WHERE id = ?2 AND user_id = ?1) AND conversation_id IN (SELECT j.value "
        "FROM memory_consolidation_ops o, json_each(o.pre_image, '$.added_sources') j WHERE "
-       "o.id = ?3 AND o.user_id = ?1 AND o.op = 'merged') AND conversation_id NOT IN (?4, ?5, "
-       "?6, ?7)",
+       "o.id = ?3 AND o.user_id = ?1 AND o.op = 'merged')",
        -1, &st, NULL);
    if (rc == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);
       sqlite3_bind_int64(st, 2, keeper);
       sqlite3_bind_int64(st, 3, op_id);
-      for (int i = 0; i < MEMORY_CONSOLIDATION_BLOCKERS_MAX; i++) {
-         sqlite3_bind_int64(st, 4 + i, keep && i < n_keep ? keep[i] : 0);
-      }
       rc = sqlite3_step(st);
    }
    sqlite3_finalize(st);
@@ -1192,11 +1183,10 @@ int memory_db_consolidation_merge_back_locked(int user_id,
  * changed; a merge or replace only while its fact is still retired into the
  * other (restored since, nothing of it stands). */
 #define LATER_OP                                                                               \
-   "l.status IN ('applied', 'stale') AND l.op != 'suggested_forget' AND ((l.id > ?2 AND "      \
-   "l.batch_id != ?3) OR (l.batch_id = ?3 AND l.op != 'closed' AND l.op IN "                   \
+   "l.status IN (" MEMORY_CONSOLIDATION_OPEN_SQL ") AND l.op != 'suggested_forget' AND "       \
+   "((l.id > ?2 AND l.batch_id != ?3) OR (l.batch_id = ?3 AND l.op != 'closed' AND l.op IN "   \
    "(" MEMORY_CONSOLIDATION_UNDOABLE_SQL ") AND (l.seq > ?9 OR (l.seq = ?9 AND l.id > ?2)))) " \
-   "AND (l.op NOT IN ('merged', 'replaced') OR EXISTS (SELECT 1 FROM memory_facts mf WHERE "   \
-   "mf.id = l.fact_id AND mf.superseded_by = l.other_fact_id))"
+   "AND (l.op NOT IN ('merged', 'replaced') OR " MEMORY_CONSOLIDATION_STANDS_SQL("l") ")"
 
 /* The batch of an op LATER_OP finds. */
 #define LATER_BATCH "SELECT l.batch_id AS b FROM memory_consolidation_ops l WHERE "
@@ -1262,9 +1252,8 @@ int memory_db_consolidation_later_work_locked(int user_id,
 int memory_db_consolidation_restored_locked(int user_id,
                                             int64_t fact_id,
                                             memory_consolidation_touched_t *touched) {
-   /* The ops whose retirement of the fact is the one in place: one, or a
-    * few recorded over each other; the newest first, so an older one's probe
-    * doesn't count a newer one marked here. */
+   /* The ops whose retirement of the fact is the one in place, the newest
+    * first, so an older one's probe doesn't count a newer one marked here. */
    struct {
       int64_t id;
       int64_t batch_id;
@@ -1279,8 +1268,8 @@ int memory_db_consolidation_restored_locked(int user_id,
        "SELECT o.id, o.batch_id, o.other_fact_id, o.op = 'merged', o.seq FROM "
        "memory_consolidation_ops o JOIN memory_facts f ON f.id = o.fact_id "
        "AND f.user_id = o.user_id WHERE o.user_id = ?1 AND o.fact_id = ?2 "
-       "AND o.op IN ('merged', 'replaced') AND o.status IN ('applied', "
-       "'stale') AND f.superseded_by = o.other_fact_id ORDER BY o.id "
+       "AND o.op IN ('merged', 'replaced') AND o.status IN (" MEMORY_CONSOLIDATION_OPEN_SQL
+       ") AND f.superseded_by = o.other_fact_id ORDER BY o.id "
        "DESC",
        -1, &st, NULL);
    if (rc == SQLITE_OK) {
@@ -1302,27 +1291,21 @@ int memory_db_consolidation_restored_locked(int user_id,
    }
    int ok = rc == SQLITE_DONE || rc == SQLITE_ROW ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
    for (int i = 0; ok == MEMORY_DB_SUCCESS && i < n; i++) {
-      /* What the merge gave the fact kept is taken back, less the
-       * conversations of later batches whose work still stands on it: the
-       * fact was said again there, so that source is its own.  A later op of
-       * the merge's own batch keeps none. */
+      /* What the merge gave the fact kept is taken back, as its undo does,
+       * unless later work stands on that fact: then it is left as it is (the
+       * undo of a batch's add or restatement accepts a source its own merge
+       * recorded). */
       if (found[i].merge) {
          int stands = 0;
-         memory_consolidation_undone_t later = { 0 };
          memory_consolidation_op_row_t o = { .id = found[i].id,
                                              .batch_id = found[i].batch_id,
                                              .seq = found[i].seq,
                                              .op = "merged",
                                              .fact_id = fact_id,
                                              .other_fact_id = found[i].keeper };
-         ok = memory_db_consolidation_later_work_locked(user_id, &o, NULL, &stands, &later);
-         int64_t keep[MEMORY_CONSOLIDATION_BLOCKERS_MAX];
-         for (int k = 0; k < later.n_blocked_by; k++) {
-            keep[k] = later.blocked_by[k].conversation_id;
-         }
-         if (ok == MEMORY_DB_SUCCESS) {
-            ok = memory_db_consolidation_merge_back_locked(user_id, found[i].id, found[i].keeper,
-                                                           keep, later.n_blocked_by);
+         ok = memory_db_consolidation_later_work_locked(user_id, &o, NULL, &stands, NULL);
+         if (ok == MEMORY_DB_SUCCESS && !stands) {
+            ok = memory_db_consolidation_merge_back_locked(user_id, found[i].id, found[i].keeper);
          }
       }
       if (ok == MEMORY_DB_SUCCESS) {

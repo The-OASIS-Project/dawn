@@ -42,10 +42,10 @@ typedef enum {
 } memory_consolidation_action_t;
 
 typedef enum {
-   MEMORY_CONSOLIDATION_OK,        /* everything asked for was done */
-   MEMORY_CONSOLIDATION_PARTIAL,   /* a whole-batch undo: some ops stayed (stale or blocked) */
-   MEMORY_CONSOLIDATION_ALL_STALE, /* nothing could be undone (error says why) */
-   MEMORY_CONSOLIDATION_ERROR,     /* nothing done (error says why) */
+   MEMORY_CONSOLIDATION_OK,          /* everything asked for was done */
+   MEMORY_CONSOLIDATION_PARTIAL,     /* a whole-batch undo: some ops stayed (stale or blocked) */
+   MEMORY_CONSOLIDATION_NONE_UNDONE, /* nothing could be undone (error says why) */
+   MEMORY_CONSOLIDATION_ERROR,       /* nothing done (error says why) */
 } memory_consolidation_status_t;
 
 /** An action and what came of it. */

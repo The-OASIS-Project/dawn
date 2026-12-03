@@ -2184,8 +2184,9 @@ A closed relation stays closed while another value of it is open; while the fact
 one the same batch added and that add stands, its undo is `blocked` (undo the add first: a
 whole-batch undo takes closes back last, so the batch's own value goes before them).  Restoring a
 merged or replaced fact (the Merged dialog, the memory tool) marks the batch op that retired it
-`undone`, takes back what the merge gave the fact kept (less the sources of conversations whose
-later batches still stand on it), and pushes `memory_batch`.
+`undone`, takes back what the merge gave the fact kept unless later work stands on that fact
+(then left as it is; undoing the batch's add or restatement of it accepts a source its own merge
+copied), and pushes `memory_batch`.
 What an undo removes is withdrawn from the conversations it was sent into, like a forget, but no
 forgotten record is made: memory may learn it again.  It waits for the user's running memory
 extraction, on a worker; the reply comes when it ends:
@@ -2216,7 +2217,7 @@ has no `blocked_by`.
 `status`: `ok` (everything asked for was undone; undoing again is `ok` too) · `partial` (a whole
 batch with some ops left: `undone`, `stale` and `blocked` list them) · `stale` (nothing could be
 undone; `error` says why: "This memory changed since; nothing was undone.", "A later
-conversation built on this. Undo that one first.", or "Something learned after this in the same
+conversation built on this. Undo that one first.", or "Something else learned in the same
 conversation depends on it. Undo that first.") · `error` ("Not found"; "This one can't be
 undone."; "Couldn't undo this right now. Try again in a moment." when the extraction wait or the
 database refused, or an undo or keep of the user's is already running).  A batch or op that

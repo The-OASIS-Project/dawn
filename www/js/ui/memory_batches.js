@@ -716,7 +716,7 @@
             payload.blocked_by.length
          ) {
             toast(
-               'A later conversation built on this. Undo that one first.',
+               payload.error || 'A later conversation built on this. Undo that one first.',
                'warning',
                showBlocker(payload.blocked_by)
             );
