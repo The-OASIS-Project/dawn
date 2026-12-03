@@ -81,7 +81,7 @@ static void test_automatic_messages_dont(void) {
                                "list_memory_batches",
                                "coding_pending",
                                "save_message",
-                               "update_context" };
+                               "get_memory_graph" };
    for (size_t i = 0; i < sizeof(automatic) / sizeof(automatic[0]); i++) {
       TEST_ASSERT_FALSE_MESSAGE(webui_is_user_action(automatic[i]), automatic[i]);
    }

@@ -252,7 +252,7 @@
  * Now Playing Tab
  * ============================================================================= */
 
-/* Album Art / Visualizer Container */
+/* Visualizer Container */
 .music-artwork-container {
    position: relative;
    width: 100%;
@@ -265,10 +265,41 @@
    margin-bottom: 0.75rem;
 }
 
+/* Track info, with the album cover at its left: a note while there is none,
+ * so nothing moves between tracks with and without one */
+.music-now-playing {
+   display: flex;
+   align-items: center;
+   gap: 0.75rem;
+   margin-bottom: 0.75rem;
+}
+
+.music-artwork-slot {
+   position: relative;
+   flex: 0 0 auto;
+   display: flex;
+   align-items: center;
+   justify-content: center;
+   width: 56px;
+   height: 56px;
+   border-radius: var(--border-radius-sm);
+   overflow: hidden;
+   background: var(--bg-tertiary);
+}
+
+.music-artwork-slot::before {
+   content: '\266A';
+   font-size: 22px;
+   color: var(--text-secondary);
+}
+
 .music-artwork {
+   position: absolute;
+   inset: 0;
    width: 100%;
    height: 100%;
    object-fit: cover;
+   background: var(--bg-tertiary); /* while it loads */
    display: none;
 }
 
@@ -301,8 +332,8 @@
 
 /* Track Info */
 .music-track-info {
-   text-align: center;
-   margin-bottom: 0.75rem;
+   flex: 1 1 auto;
+   min-width: 0;
 }
 
 .music-track-title {
@@ -319,6 +350,9 @@
    font-size: 0.85rem;
    color: var(--text-secondary);
    margin: 0 0 2px 0;
+   white-space: nowrap;
+   overflow: hidden;
+   text-overflow: ellipsis;
 }
 
 .music-track-album {
@@ -326,6 +360,9 @@
    color: var(--text-tertiary, var(--text-secondary));
    margin: 0;
    opacity: 0.7;
+   white-space: nowrap;
+   overflow: hidden;
+   text-overflow: ellipsis;
 }
 
 /* Progress Bar */
@@ -1073,4 +1110,31 @@
    .music-popover-arrow {
       display: none;
    }
+}
+
+/* =============================================================================
+ * Album covers in list rows (queue, search, library, albums)
+ * ============================================================================= */
+
+.music-thumb {
+   flex: 0 0 auto;
+   width: 32px;
+   height: 32px;
+   border-radius: var(--border-radius-sm);
+   object-fit: cover;
+   background: var(--bg-tertiary);
+}
+
+/* No cover: an empty box keeps the rows' text aligned */
+.music-thumb-none {
+   display: inline-flex;
+   align-items: center;
+   justify-content: center;
+}
+
+/* A note, so a row without a cover doesn't read as one still loading */
+.music-thumb-none::before {
+   content: '\266A';
+   font-size: 14px;
+   color: var(--text-secondary);
 }

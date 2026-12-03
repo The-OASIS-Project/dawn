@@ -35,6 +35,7 @@
 #include "memory/memory_db_consolidation.h"
 #include "memory/memory_db_entities.h"
 #include "memory/memory_extraction.h"
+#include "memory/memory_graph.h"
 
 /* Maximum users to process in one run */
 #define MAX_USERS 64
@@ -102,6 +103,15 @@ static void sweep_orphan_entities(time_t now) {
    }
 }
 
+/* Each user's memory graph may have changed overnight: told once per user, to
+ * the users who had memory before the run (one whose last memory it removed
+ * is no longer listed after it). */
+static void tell_graphs_changed(const int *user_ids, int user_count) {
+   for (int i = 0; i < user_count; i++) {
+      memory_graph_changed_notify(user_ids[i]);
+   }
+}
+
 void memory_run_nightly_decay(void) {
    /* Check if current hour matches configured decay hour */
    time_t now = time(NULL);
@@ -118,6 +128,9 @@ void memory_run_nightly_decay(void) {
    if (last_run > 0 && (now - last_run) < MIN_RUN_GAP_SECONDS) {
       return;
    }
+   int told_ids[MAX_USERS];
+   int told_count = 0;
+   memory_db_get_all_user_ids(told_ids, MAX_USERS, &told_count);
    prune_consolidation_record(now);
    if (g_config.memory.enabled) {
       sweep_orphan_entities(now);
@@ -126,6 +139,9 @@ void memory_run_nightly_decay(void) {
    /* Check if memory and decay are enabled */
    if (!g_config.memory.enabled || !g_config.memory.decay_enabled) {
       last_run = now;
+      if (g_config.memory.enabled) {
+         tell_graphs_changed(told_ids, told_count); /* the entity sweep's */
+      }
       return;
    }
 
@@ -135,6 +151,7 @@ void memory_run_nightly_decay(void) {
    memory_db_get_all_user_ids(user_ids, MAX_USERS, &user_count);
    if (user_count <= 0) {
       last_run = now;
+      tell_graphs_changed(told_ids, told_count); /* the entity sweep's */
       return;
    }
 
@@ -191,6 +208,7 @@ void memory_run_nightly_decay(void) {
    }
 
    last_run = now;
+   tell_graphs_changed(told_ids, told_count);
 
    OLOG_INFO("memory_decay: completed — %d users, %d facts decayed, %d pruned, %d expired, "
              "%d summaries cleaned",

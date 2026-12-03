@@ -767,16 +767,52 @@ dawn_add_unit_test(test_music_db
    SOURCES test_music_db.c
            ${SRC_ROOT}/src/audio/music_db.c
            ${SRC_ROOT}/src/audio/music_db_query.c
+           ${SRC_ROOT}/src/audio/music_db_art.c
+           ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
+           ${SRC_ROOT}/src/audio/audio_metadata_util.c
            ${SRC_ROOT}/src/audio/music_rank.c
            ${SRC_ROOT}/src/audio/music_source.c
            ${SRC_ROOT}/src/core/path_utils.c
-   LIBS    dawn_common unity sqlite3 pthread
+   LIBS    dawn_common unity sqlite3 pthread sodium
+   LABEL   ci)
+
+# The Plex sync's album art, against a stubbed Plex client
+dawn_add_unit_test(test_plex_db
+   SOURCES test_plex_db.c
+           ${SRC_ROOT}/src/audio/plex_db.c
+           ${SRC_ROOT}/src/audio/music_db.c
+           ${SRC_ROOT}/src/audio/music_db_query.c
+           ${SRC_ROOT}/src/audio/music_db_art.c
+           ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
+           ${SRC_ROOT}/src/audio/audio_metadata_util.c
+           ${SRC_ROOT}/src/audio/music_rank.c
+           ${SRC_ROOT}/src/audio/music_source.c
+           ${SRC_ROOT}/src/core/path_utils.c
+   LIBS    dawn_common unity sqlite3 pthread sodium ${JSONC_LIBRARIES} ${CURL_LIBRARIES}
+   LABEL   ci)
+
+# The album art cache (signatures, names, folder covers, the sweep) and tag pictures
+dawn_add_unit_test(test_music_art
+   SOURCES test_music_art.c
+           ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
+           ${SRC_ROOT}/src/audio/audio_metadata_util.c
+   LIBS    dawn_common unity sodium
+   LABEL   ci)
+
+# Thumbnail scaling (pure)
+dawn_add_unit_test(test_music_art_scale
+   SOURCES test_music_art_scale.c
+           ${SRC_ROOT}/src/audio/music_art_scale.c
+   LIBS    unity
    LABEL   ci)
 
 dawn_add_unit_test(test_audio_metadata
    SOURCES test_audio_metadata.c
            ${SRC_ROOT}/src/audio/audio_metadata_util.c
-   LIBS    unity
+   LIBS    unity sodium
    INCLUDES ${SRC_ROOT}/common/include
    LABEL   ci)
 
@@ -794,7 +830,7 @@ set(DECODER_TEST_SOURCES
    ${SRC_ROOT}/src/audio/audio_downmix.c
    ${SRC_ROOT}/src/audio/audio_metadata_util.c
    ${SRC_ROOT}/src/core/path_utils.c)
-set(DECODER_TEST_LIBS dawn_common unity FLAC)
+set(DECODER_TEST_LIBS dawn_common unity FLAC sodium)
 if(DAWN_ENABLE_MP3)
    list(APPEND DECODER_TEST_SOURCES ${SRC_ROOT}/src/audio/mp3_decoder.c)
    list(APPEND DECODER_TEST_LIBS ${MPG123_LIBRARIES})
@@ -816,11 +852,15 @@ dawn_add_unit_test(test_music_search
            ${SRC_ROOT}/src/tools/music_search.c
            ${SRC_ROOT}/src/audio/music_db.c
            ${SRC_ROOT}/src/audio/music_db_query.c
+           ${SRC_ROOT}/src/audio/music_db_art.c
+           ${SRC_ROOT}/src/audio/music_art.c
+           ${SRC_ROOT}/src/core/image_sniff.c
+           ${SRC_ROOT}/src/audio/audio_metadata_util.c
            ${SRC_ROOT}/src/audio/music_rank.c
            ${SRC_ROOT}/src/audio/music_source.c
            ${SRC_ROOT}/src/core/path_utils.c
            ${SRC_ROOT}/src/core/strbuf.c
-   LIBS    dawn_common unity sqlite3 pthread
+   LIBS    dawn_common unity sqlite3 pthread sodium
    LABEL   ci)
 
 dawn_add_unit_test(test_music_rank
@@ -1114,10 +1154,25 @@ if(MUPDF_FOUND)
 else()
    target_link_libraries(test_document_extract PRIVATE m)
 endif()
+
 if(LIBZIP_FOUND AND LIBXML2_FOUND)
    target_link_libraries(test_document_extract PRIVATE
        ${LIBZIP_LIBRARIES} ${LIBXML2_LIBRARIES})
    target_compile_definitions(test_document_extract PRIVATE HAVE_LIBZIP HAVE_LIBXML2)
+endif()
+
+if(ART_THUMBS_FOUND)
+   # The album art thumbnail pass: MuPDF decodes, libjpeg writes
+   dawn_add_unit_test(test_music_art_thumb
+      SOURCES test_music_art_thumb.c
+              ${SRC_ROOT}/src/audio/music_art_thumb.c
+              ${SRC_ROOT}/src/audio/music_art_scale.c
+              ${SRC_ROOT}/src/audio/music_art.c
+              ${SRC_ROOT}/src/core/image_sniff.c
+              ${SRC_ROOT}/src/audio/audio_metadata_util.c
+      LIBS    dawn_common unity sodium
+      LABEL   ci)
+   target_link_libraries(test_music_art_thumb PRIVATE ${MUPDF_LIBRARIES} JPEG::JPEG z m)
 endif()
 
 dawn_add_unit_test(test_document_chunker
@@ -3493,6 +3548,16 @@ dawn_add_unit_test(test_memory_consolidation_db
            ${MEMORY_CONSOLIDATE_TEST_SOURCES}
            ${SRC_ROOT}/src/memory/memory_db_consolidation_undo.c
            ${SRC_ROOT}/src/memory/memory_consolidation_undo.c
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# The memory graph on a real schema: what is live, the selection, the
+# version, nearest neighbours, and requests sharing a build.
+dawn_add_unit_test(test_memory_graph
+   SOURCES test_memory_graph.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+           ${SRC_ROOT}/src/memory/memory_graph.c
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)

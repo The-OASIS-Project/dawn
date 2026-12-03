@@ -304,8 +304,19 @@ if(MUPDF_LIBRARIES)
     message(STATUS "MuPDF: Found (PDF document extraction enabled): ${MUPDF_LIB}")
 else()
     set(MUPDF_FOUND FALSE)
-    message(WARNING "MuPDF not found - PDF document extraction disabled")
+    message(WARNING "MuPDF not found - PDF document extraction and album art thumbnails disabled")
     message(WARNING "Install with: sudo apt install libmupdf-dev")
+endif()
+
+# Album art thumbnails: MuPDF decodes covers, libjpeg writes the thumbnails
+find_package(JPEG)
+if(MUPDF_FOUND AND JPEG_FOUND)
+    set(ART_THUMBS_FOUND TRUE)
+    add_definitions(-DHAVE_ART_THUMBS)
+    message(STATUS "Album art thumbnails: enabled (MuPDF + libjpeg)")
+else()
+    set(ART_THUMBS_FOUND FALSE)
+    message(WARNING "Album art thumbnails disabled (needs MuPDF and libjpeg: sudo apt install libjpeg-dev)")
 endif()
 
 # libzip: DOCX archive extraction (BSD-3-Clause)
@@ -608,6 +619,7 @@ set(DAWN_SOURCES
     src/core/hash_util.c
     src/core/ocp_helpers.c
     src/core/path_utils.c
+    src/core/image_sniff.c
     src/core/strbuf.c
     src/core/wake_word.c
     src/core/utterance_dedup.c
@@ -708,6 +720,10 @@ set(DAWN_SOURCES
     src/audio/audio_converter.c
     src/audio/music_db.c
     src/audio/music_db_query.c
+    src/audio/music_art.c
+    src/audio/music_art_scale.c
+    src/audio/music_art_thumb.c
+    src/audio/music_db_art.c
     src/tools/music_search.c
     src/audio/music_scanner.c
     src/audio/music_open.c
@@ -798,6 +814,7 @@ if(ENABLE_WEBUI)
         src/webui/webui_restore.c
         src/webui/webui_memory.c
         src/webui/webui_memory_merged.c
+        src/webui/webui_memory_graph.c
         src/webui/webui_memory_batches.c
         src/webui/webui_config.c
         src/webui/webui_reasoning.c
@@ -1096,6 +1113,7 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_source_dedup.c
     src/memory/memory_score_floor.c
     src/memory/memory_graph_retrieval.c
+    src/memory/memory_graph.c
     src/memory/memory_predicate_dedup.c
     src/memory/memory_bm25.c
     src/memory/memory_stem.c
@@ -1381,6 +1399,9 @@ if(LIBZIP_FOUND AND LIBXML2_FOUND)
 endif()
 
 target_link_libraries(dawn ${LIBICAL_LIBRARIES})
+if(ART_THUMBS_FOUND)
+    target_link_libraries(dawn JPEG::JPEG)
+endif()
 
 # Conditionally link CalDAV dependencies (libxml2)
 if(DAWN_ENABLE_CALENDAR_TOOL)

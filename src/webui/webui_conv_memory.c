@@ -41,6 +41,7 @@
 #include "memory/memory_db_consolidation.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_forget.h"
+#include "memory/memory_graph.h"
 #include "webui/webui_internal.h"
 #include "webui/webui_server.h"
 
@@ -214,6 +215,7 @@ static void forget_fact(const conv_memory_job_t *job, json_object *payload) {
    }
    if (rc == SUCCESS) {
       (void)session_withdraw_forgotten(job->user_id, false);
+      memory_graph_changed_notify(job->user_id);
    }
    OLOG_INFO("WebUI: User %d deleted memory fact %lld: %s (%d merged, %d brought back)",
              job->user_id, (long long)job->conv_id, rc == SUCCESS ? "done" : "not done", fr.merged,
@@ -234,6 +236,7 @@ static void *conv_memory_worker(void *arg) {
          /* All of it leaves the conversations it was sent into, the USER
           * MEMORY blocks too. */
          (void)session_withdraw_forgotten(job->user_id, true);
+         memory_graph_changed_notify(job->user_id);
          json_object_object_add(payload, "message", json_object_new_string("All memories deleted"));
       } else {
          json_object_object_add(payload, "error",
@@ -262,6 +265,7 @@ static void *conv_memory_worker(void *arg) {
             /* What's gone leaves the conversations it was sent into; the next
              * turn's memory is built without it. */
             (void)session_withdraw_forgotten(job->user_id, true);
+            memory_graph_changed_notify(job->user_id);
             add_counts(payload, &c);
          } else {
             json_object_object_add(payload, "error",
@@ -437,8 +441,10 @@ void handle_set_private(ws_connection_t *conn, struct json_object *payload) {
 
    /* Its batches (and its continuations') went from the record: every tab drops them. */
    for (int i = 0; i < batches.n; i++) {
-      memory_consolidation_batch_notify(conn->auth_user_id, 0, batches.ids[i]);
+      memory_consolidation_batch_notify(conn->auth_user_id, 0, batches.ids[i],
+                                        MEMORY_CONSOLIDATION_FORGOTTEN);
    }
+   memory_graph_changed_notify(conn->auth_user_id);
 
    /* Going private stops future extraction (for its continuations too).  Report
     * what was already learned, once any extraction in flight has finished, so the

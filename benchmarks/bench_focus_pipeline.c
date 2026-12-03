@@ -531,12 +531,10 @@ int64_t session_turn_conversation(struct session *session) {
    return 0;
 }
 
-void webui_broadcast_context_injection(int user_id,
-                                       int64_t conv_id,
-                                       int64_t turn_id,
-                                       const focus_compose_result_t *result,
-                                       const char *const *states) {
-   (void)states;
+static void capture_context_injection(int user_id,
+                                      int64_t conv_id,
+                                      int64_t turn_id,
+                                      const focus_compose_result_t *result) {
    captured_release(); /* idempotent if first call */
    s_captured.fired = true;
    s_captured.user_id = user_id;
@@ -602,6 +600,22 @@ void webui_broadcast_context_injection(int user_id,
    for (int i = 0; i < result->rejection_count && i < MAX_FOCUS_SOURCES; i++) {
       s_captured.rejections[i] = result->rejections[i];
    }
+}
+
+bool webui_broadcast_context_injection(int user_id,
+                                       int64_t conv_id,
+                                       int64_t turn_id,
+                                       const focus_compose_result_t *result,
+                                       const char *const *states,
+                                       int memory_tokens,
+                                       const struct session *turn_session,
+                                       struct json_object *context_items) {
+   (void)states;
+   (void)memory_tokens;
+   (void)turn_session;
+   (void)context_items;
+   capture_context_injection(user_id, conv_id, turn_id, result);
+   return false;
 }
 
 /* =============================================================================
@@ -1189,7 +1203,7 @@ int main(int argc, char *argv[]) {
          block = focus_incremental_render(cp.focus_items, &sel, false);
       }
       focus_selection_free(&sel);
-      session_focus_client_notice(s_dispatch, &cp, NULL, 0);
+      session_focus_client_notice(s_dispatch, &cp, NULL, 0, 0, NULL);
    }
    composed_prompt_free(&cp);
 

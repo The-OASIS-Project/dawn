@@ -469,9 +469,10 @@ static const auth_db_stmt_def_t s_stmts[] = {
      &s_db.stmt_memory_fact_get },
    { "memory_fact_list",
      "SELECT " MEMORY_FACT_COLS " FROM memory_facts "
-     "WHERE user_id = ?1 AND superseded_by IS NULL "
-     "  AND (expires_at IS NULL OR expires_at >= ?4) "
-     "ORDER BY confidence DESC LIMIT ?2 OFFSET ?3",
+     "WHERE user_id = ?1 AND " MEMORY_FACT_LISTED_SQL(
+         "",
+         "?4") " "
+               "ORDER BY confidence DESC LIMIT ?2 OFFSET ?3",
      &s_db.stmt_memory_fact_list },
 
    /* WebUI sort variants: identical projection + ?1..?4 numbering as
@@ -479,15 +480,17 @@ static const auth_db_stmt_def_t s_stmts[] = {
     * all three.  The id tiebreak keeps OFFSET paging stable across same-second rows. */
    { "memory_fact_list_created_desc",
      "SELECT " MEMORY_FACT_COLS " FROM memory_facts "
-     "WHERE user_id = ?1 AND superseded_by IS NULL "
-     "  AND (expires_at IS NULL OR expires_at >= ?4) "
-     "ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3",
+     "WHERE user_id = ?1 AND " MEMORY_FACT_LISTED_SQL(
+         "",
+         "?4") " "
+               "ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3",
      &s_db.stmt_memory_fact_list_created_desc },
    { "memory_fact_list_created_asc",
      "SELECT " MEMORY_FACT_COLS " FROM memory_facts "
-     "WHERE user_id = ?1 AND superseded_by IS NULL "
-     "  AND (expires_at IS NULL OR expires_at >= ?4) "
-     "ORDER BY created_at ASC, id ASC LIMIT ?2 OFFSET ?3",
+     "WHERE user_id = ?1 AND " MEMORY_FACT_LISTED_SQL(
+         "",
+         "?4") " "
+               "ORDER BY created_at ASC, id ASC LIMIT ?2 OFFSET ?3",
      &s_db.stmt_memory_fact_list_created_asc },
    { "memory_fact_search",
      "SELECT " MEMORY_FACT_COLS " FROM memory_facts "

@@ -694,6 +694,100 @@ int memory_embeddings_band_neighbors(int user_id,
    return rc;
 }
 
+/* A wanted id and its place in the caller's list, sorted by id for the
+ * lookups memory_embeddings_gather makes. */
+typedef struct {
+   int64_t id;
+   int idx;
+} gather_key_t;
+
+static int gather_key_cmp(const void *a, const void *b) {
+   const int64_t x = ((const gather_key_t *)a)->id;
+   const int64_t y = ((const gather_key_t *)b)->id;
+   return (x > y) - (x < y);
+}
+
+int memory_embeddings_gather(const int64_t *src_ids,
+                             const float *src_embs,
+                             const float *src_norms,
+                             int src_n,
+                             int dims,
+                             const int64_t *ids,
+                             int n,
+                             float *out_embs,
+                             float *out_norms) {
+   if (n <= 0) {
+      return SUCCESS;
+   }
+   if (!ids || !out_embs || !out_norms || dims <= 0 ||
+       (src_n > 0 && (!src_ids || !src_embs || !src_norms))) {
+      return FAILURE;
+   }
+   for (int i = 0; i < n; i++) {
+      out_norms[i] = 0.0f;
+   }
+   gather_key_t *keys = malloc((size_t)n * sizeof(*keys));
+   if (!keys) {
+      return FAILURE;
+   }
+   for (int i = 0; i < n; i++) {
+      keys[i].id = ids[i];
+      keys[i].idx = i;
+   }
+   qsort(keys, (size_t)n, sizeof(*keys), gather_key_cmp);
+   for (int s = 0; s < src_n; s++) {
+      const gather_key_t probe = { .id = src_ids[s], .idx = 0 };
+      const gather_key_t *hit = bsearch(&probe, keys, (size_t)n, sizeof(*keys), gather_key_cmp);
+      if (!hit) {
+         continue;
+      }
+      /* Every place the id is wanted (a list may name one twice). */
+      while (hit > keys && (hit - 1)->id == probe.id) {
+         hit--;
+      }
+      for (; hit < keys + n && hit->id == probe.id; hit++) {
+         memcpy(out_embs + (size_t)hit->idx * (size_t)dims, src_embs + (size_t)s * (size_t)dims,
+                (size_t)dims * sizeof(float));
+         out_norms[hit->idx] = src_norms[s];
+      }
+   }
+   free(keys);
+   return SUCCESS;
+}
+
+int memory_embeddings_fact_vectors(int user_id,
+                                   const int64_t *ids,
+                                   int n,
+                                   int dims,
+                                   float *out_embs,
+                                   float *out_norms) {
+   if (n <= 0) {
+      return SUCCESS;
+   }
+   if (!ids || !out_embs || !out_norms || dims <= 0) {
+      return FAILURE;
+   }
+   pthread_mutex_lock(&s_cache.mutex);
+   if (cache_load(user_id) != 0) {
+      pthread_mutex_unlock(&s_cache.mutex);
+      return FAILURE;
+   }
+   int rc;
+   if (s_cache.dims != dims) {
+      /* Another model's vectors (a provider change the recompute worker hasn't
+       * reached): none of them compare with @p dims. */
+      for (int i = 0; i < n; i++) {
+         out_norms[i] = 0.0f;
+      }
+      rc = SUCCESS;
+   } else {
+      rc = memory_embeddings_gather(s_cache.ids, s_cache.embeddings, s_cache.norms, s_cache.count,
+                                    dims, ids, n, out_embs, out_norms);
+   }
+   pthread_mutex_unlock(&s_cache.mutex);
+   return rc;
+}
+
 /* =============================================================================
  * Duplicate-fact clustering
  * ============================================================================= */

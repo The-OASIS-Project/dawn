@@ -109,6 +109,9 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `music_art_sizes` | 2026-12-02 | `GET /api/music/art/<art>` takes `?size=64` or `?size=128`: that thumbnail (longest edge at most that size, never upscaled), or the cover itself where its file is smaller, once the daemon has made it (see Music, Album art). Without it, a daemon ignores `size` and serves the full cover. |
+| `context_items` | 2026-12-01 | `context_injection` and `load_conversation_response` carry `context_items`, every memory item the model's context holds for the conversation, and the daemon pushes `context_items_changed` when that set changes without a turn (see Server Messages, `context_items_changed`). Without it, only the items of the latest `context_injection` are known. |
+| `memory_graph` | 2026-11-30 | The daemon answers `get_memory_graph` (the user's memory as ids and links; `MEMORY_DISABLED` while memory is off) and pushes `memory_graph_changed` and `memory_learned` (see Memory Management, Memory graph); `memory_batch` carries `change`, and its ops with a fact carry `subject_entity_id`. Without it, read the panel's lists and treat a `memory_batch` as "something changed". |
 | `login_expiry` | 2026-11-25 | A login ends about a week (6 to 7 days) after its last use (a message the user's own action sent; heartbeats, reconnects and automatic requests don't count), never more than 30 days after sign-in; `expires_at` (epoch seconds) is on the `session` frame, every `pong`, `GET /api/auth/status` and a `login_expiry` frame when use moves it. See How long a login lasts. |
 | `stopped_replies_saved` | 2026-11-18 | A reply the user stops (`cancel`, or `stop_other_reply` from another of their clients when the stopped turn is a WebUI client's) while it streams is saved as far as it had streamed: its `stream_end` has `reason` `"stopped"`, with `will_persist: true` when the row is saved (nothing is saved when nothing of the reply was left), and the row comes back with `stopped: true` on `message_appended`, `load_conversation_response` rows, `get_memory_fact_source_response` messages and exports. Show the saved text (it can differ from what was drawn: tags removed) and mark it stopped. Only the user's Stop does this; any other end of a turn is as before. Without it, a Stop mid-stream ends with `reason` `"error"` and saves nothing. |
 | `memory_batches` | 2026-11-03 | The daemon records what memory learned per batch and answers `list_memory_batches`, `undo_memory_batch` and `keep_memory_op`, and pushes `memory_batch` (see Memory Management, Consolidation). Advertised while memory is enabled; a build without the WebUI never advertises it. Without it, offer no marker, Learned tab or undo. |
@@ -1393,10 +1396,21 @@ Response: `load_conversation_response`
 The response's `llm_settings.model` is `""` when the conversation stores no model and is
 not on the default type and provider: it runs that type's or provider's own default.
 
+`context_tokens` and `context_max`: the conversation's context use as its last turn ended
+(the session's own prompt against its model's window), stored by the daemon at the end of
+every WebUI and messaging-channel turn, and when a voice conversation is saved; both are left out when the conversation was never measured.  A client
+can no longer set them (`update_context` was removed on 2026-11-30; a daemon from before
+needs it sent from the `context` frame).
+
 A user row that asked about an attached email carries `email_ref` (an object:
 `account_id`, `message_id`, `from`, `subject`; see Email, Email in chat). Rows without one
 have no such field.  An assistant row the user stopped before it finished carries
 `stopped: true` (flag `stopped_replies_saved`); other rows have no such field.
+
+`context_items` (flag `context_items`): an array of item ids (`fact:8502`, in the
+vocabulary of `context_injection`'s `items[].item_id`), every memory item the restored
+history shows the model, each once; `[]` when it shows none (or the conversation is
+archived, so no history is restored).  Left out when it couldn't be read.
 
 #### `set_active_conversation`
 Re-anchor the connection's active conversation **without** replaying history — a
@@ -1614,20 +1628,6 @@ persist the **assistant's final answer** (role `assistant`).
   double-write. `system`/`tool` roles are rejected outright (daemon-owned).
 
 Response: `save_message_response`
-
-#### `update_context`
-Update context token counts for a conversation in the database.
-```json
-{
-   "type": "update_context",
-   "payload": {
-      "conversation_id": 42,
-      "context_tokens": 1500,
-      "context_max": 8192
-   }
-}
-```
-No response (fire-and-forget).
 
 #### `lock_conversation_llm`
 Store a new conversation's LLM settings with its first message (only while it has none).
@@ -2114,6 +2114,9 @@ merged into it:
   Tag a row only when they differ from the batch's.  A stored fact's own taint is read from the
   fact.
 - `fact_id`: the op's own fact; absent or `null` for `closed`, `linked` and `pref_set`.
+- `subject_entity_id`: with `memory_graph`, the canonical entity the op's fact is about as it
+  is now (`null` when the op has no fact, the fact has no subject, or it is gone).  `entity_id`
+  keeps its meaning: the entity the op itself named.
 - `text`: the op's item when it was recorded: fact text, a relation as "subject predicate
   object", an entity name, a preference as "category: value"; `null` for a candidate dropped
   because the user forgot it.
@@ -2256,9 +2259,94 @@ suggestion removes that row).  Replace a batch already shown by `batch_id`.
 
 A batch a forget removed (its conversation forgotten) comes as its id alone:
 ```json
-{"type": "memory_batch", "payload": {"batch_id": 412, "removed": true}}
+{"type": "memory_batch", "payload": {"batch_id": 412, "removed": true, "change": "removed"}}
 ```
 Drop it (its row and its conversation marker) wherever it is shown.
+
+With `memory_graph`, the payload carries `change`, what happened: `recorded` (a batch was
+recorded) · `undone` (an undo, or a restore of a fact one of its merges retired) · `kept` (a Keep) · `forgotten` (a forget, a conversation made
+private or deleted, removed rows of it) · `deleted` (a preference or entity delete removed rows
+of it) · `removed` (the batch is gone: always with `removed: true`, whatever removed it).
+
+#### Memory graph
+
+With `memory_graph` advertised.  The shape of the user's memory, ids and links only (no text),
+for a client to draw; it reads the text it shows through the other memory requests.
+
+##### `get_memory_graph`
+```json
+{"type": "get_memory_graph", "payload": {"limit": 2100, "facts_per_entity": 24, "req": "g1"}}
+```
+- `limit`: nodes (entities, facts and summaries) at most; default 2100, clamped to 100–10000.
+- `facts_per_entity`: facts sent per entity at most, best first; default 24, `0` for all.
+
+Built off the socket thread; the reply comes when it is done.  A request that arrives while a
+build for the same user runs waits for the next build (which starts after it), and every
+request gets its own reply with its own `req`.
+
+```json
+{
+   "type": "get_memory_graph_response",
+   "payload": {
+      "success": true,
+      "req": "g1",
+      "version": "<opaque>",
+      "truncated": true,
+      "entities":  [{"item_id": "entity:1", "self": true, "fact_count": 3709,
+                     "fact_ids": ["fact:8502"]}],
+      "facts":     [{"item_id": "fact:8502", "conversation_id": 2162}],
+      "relations": [{"item_id": "relation:77", "a": "entity:412", "b": "entity:90",
+                     "fact_id": "fact:9004", "conversation_id": 2162}],
+      "summaries": [{"item_id": "summary:31", "conversation_id": 2162}],
+      "similar":   [{"a": "fact:9120", "b": "fact:7714"}]
+   }
+}
+```
+- What is live: the facts the Memory panel lists (current, not expired), canonical entities
+  (a fact or relation on an alias is reported on its canonical entity), every summary, and the
+  open relations whose two ends are distinct entities in `entities` (a relation to a value, not
+  an entity, is left out).
+- `entities`: the user's own entity first (`self: true`, only on it), then by rank.
+  `fact_count` is the entity's true number of live facts, not how many are sent; `fact_ids`
+  are its facts in `facts`.
+- `conversation_id` (facts, relations, summaries) and `fact_id` (relations) are left out when
+  there is none; a relation's `fact_id` only names a fact in `facts`.
+- `similar`: for each node nothing else links (no entity, no other node from its conversation,
+  no relation), its nearest neighbour by embedding among the nodes sent: facts and summaries
+  with each other, entities with entities.  One pair per such node; none for a node with no
+  embedding.  A hint for layout, not a relation.
+- `truncated`: some live node was left out.  Past `limit`, the selection is: the user's own
+  entity; entities by live facts and open relations, up to 30% of the budget; their facts in
+  turn, one each per round, up to 45%; summaries, newest first, up to 15%; facts with no entity,
+  newest first, up to 10%; a share a kind doesn't use passes to the next; what is left goes to
+  more entities with links, more facts, more summaries, then entities nothing names.
+- `version`: opaque.  It changes with every memory change the daemon pushes, and a new one
+  after a restart; equal to a push's means nothing changed since the read.  Not a hash of the
+  content: compare for equality only.
+- An empty memory is `success: true` with empty arrays.
+
+Errors: `{success: false, error_code, error, req?}` with `error_code` `MEMORY_DISABLED`
+(`[memory] enabled` is off: never an empty graph), `BUSY` (too many requests wait for this
+user's build already, or too many users' builds run: ask again shortly) or `FAILED`.
+
+##### `memory_graph_changed` (push)
+```json
+{"type": "memory_graph_changed", "payload": {"version": "<opaque>"}}
+```
+To every browser tab of the user, once per operation that changed memory: a batch recorded,
+undone or kept; a forget, restore, merge or contact change by the model; a delete, merge,
+restore, link, unlink, approved proposal, import or delete-all in the Memory panel; a
+conversation deleted or made private; a note's memory link written or removed; a contact
+creating an entity; the nightly maintenance.  Each push carries a new `version`; read the graph
+again when it differs from the one your read returned.  A request sent after a push is answered
+by a build that starts after it.
+
+##### `memory_learned` (push)
+```json
+{"type": "memory_learned", "payload": {"item_ids": ["fact:9201"], "version": "<opaque>"}}
+```
+A `remember` stored new facts (not a fact it already knew): the facts, and the version after
+them.  Sent instead of `memory_graph_changed` for that change.  The facts have no entity yet.
 
 #### `export_memories`
 The user's memories, for a backup or for another assistant.
@@ -5043,12 +5131,19 @@ Context window token usage update.
       "current": 1500,
       "max": 8192,
       "usage": 18.3,
-      "threshold": 80.0
+      "threshold": 80.0,
+      "conversation_id": 2166
    }
 }
 ```
 - `usage`: Percentage of context used
 - `threshold`: Compaction threshold percentage
+- `conversation_id`: the conversation these numbers are for; omitted when not known. A turn can
+  end after the tab switched conversations: ignore a frame naming a conversation you aren't showing.
+
+Sent at the end of a turn with that session's own numbers (its last prompt and its model's
+window), which the daemon also stores on the turn's conversation for
+`load_conversation_response`.  None follows a `load_conversation`: read the response.
 
 #### `context_compacted`
 Notification after automatic context compaction.
@@ -5233,9 +5328,12 @@ only to the user's session(s) currently viewing `conversation_id`.
    "user_id": 3,
    "conversation_id": 1006,
    "turn_id": 42,
+   "memory_tokens": 310,
    "items": [
       {
-         "source_id": "mem:918",
+         "source_id": "memory_fact",
+         "item_id": "fact:918",
+         "entity_id": "entity:412",
          "source_type": "internal",
          "text": "...",
          "score": 0.82,
@@ -5245,13 +5343,49 @@ only to the user's session(s) currently viewing `conversation_id`.
          "provenance": { "conversation_id": 1000, "msg_id_start": 12, "msg_id_end": 14 }
       }
    ],
-   "filter_rejections": [ { "source_id": "mem:77", "count": 2 } ]
+   "filter_rejections": [ { "source_id": "mem:77", "count": 2 } ],
+   "context_items": ["fact:918", "entity:412"]
 }
 ```
+- `state`: the item's place in the turn: `new` (the conversation didn't show it: sent this
+  turn), `changed` (the conversation showed an older text under its handle: sent again),
+  `in_context` (shown as it is now by an earlier turn; not named this turn), `referenced`
+  (shown as it is now; named again on the turn's reference line), `left_out` (due to be
+  sent, but its line didn't go in: the size bound, a forget since it was retrieved, or a
+  context that couldn't be attached)
+- `context_items` (flag `context_items`): every memory item this client's own session
+  context holds for the conversation after this turn (what earlier turns still show, plus
+  what this turn sent), as item ids, each once, in the `item_id` vocabulary; an item there
+  can be absent from `items` (shown by an earlier turn, not retrieved this one).  Present
+  only on the `context_injection` of a turn this client's session ran: another client on
+  the same conversation holds its own context, and learns its set from its own turns,
+  `load_conversation_response` or `context_items_changed`.  Left out when it couldn't be
+  read
+- `memory_tokens`: an estimate (bytes / 4) of the tokens the items this turn sent the model
+  take; `0` when it sent none (all already in context, or none found)
+- `item_id`: the row the item is, `<prefix>:<id>` with prefix `fact`, `entity`, `relation`,
+  `summary`, `calendar_occ` or `document_chunk` (the same vocabulary as `context_citations` and
+  `get_memory_graph`); `""` for an item that is not citeable (external text without a row id)
+- `entity_id`: on a `fact` or `relation` item, the canonical entity it is about (its
+  subject), as `entity:<id>`; omitted when it has none.  An `entity` item is its own `item_id`
 - `source_type`: `internal`, `external`, or `user-content`
 - `item_timestamp`: unix seconds the item was learned, saved or happens (the date the model
   sees after the item's source); omitted when it has none
 - `provenance`: omitted entirely when unavailable (never a zero-stub)
+
+#### `context_items_changed`
+With `context_items`.  The memory items the model's context holds for `conversation_id`
+changed without a `context_injection`: a forget withdrew them from the session's history,
+or a turn retrieved nothing while its history changed (a compaction summarized contexts
+away, a forget it applied, rows another client added).  **Fields are at the root.**  Sent
+to the session whose history changed, only when the set differs from what it was last
+told; ignore it for a conversation not on screen.  A `conversation_reset` empties the set.
+Nothing is sent while the client is disconnected: a client that reconnects reads the set
+again with `load_conversation`.
+```json
+{ "type": "context_items_changed", "conversation_id": 1006, "context_items": ["fact:918"] }
+```
+- `context_items`: as on `context_injection` (`[]`: none)
 
 #### `memory_extraction_notice`
 DAWN stored or updated a memory during a turn.
@@ -5279,9 +5413,17 @@ The conversation isn't named (it may be another user's, or private); the daemon 
 `LLM binding` line names it.
 
 #### `memory_batch`
-A consolidation batch recorded, undone, kept from, or changed by a forget: the batch object, to every
-browser tab of the user; one a forget removed: `{"batch_id", "removed": true}`. See Memory
-Management, Consolidation.
+A consolidation batch recorded, undone, kept from, or changed by a forget or a delete: the batch
+object, to every browser tab of the user; one a forget removed: `{"batch_id", "removed": true}`.
+Both carry `change` (with `memory_graph`). See Memory Management, Consolidation.
+
+#### `memory_graph_changed`
+The user's memory changed (one push per operation, however many batches it touched).  See
+Memory Management, Memory graph.
+
+#### `memory_learned`
+A `remember` stored new facts, in place of `memory_graph_changed` for that change.  See Memory
+Management, Memory graph.
 
 #### `memory_proposals_changed`
 The count of pending memory proposals changed (signal to refresh a proposals view).
@@ -5372,7 +5514,8 @@ Current music playback state (sent on subscribe, control actions, track changes)
          "title": "Bohemian Rhapsody",
          "artist": "Queen",
          "album": "A Night at the Opera",
-         "duration_sec": 355
+         "duration_sec": 355,
+         "art": "0b3f9c2e7d1a4f6b8c5e2d9a7f1b3c4e.jpg"
       },
       "position_sec": 42.5,
       "queue_length": 12,
@@ -5389,6 +5532,41 @@ Current music playback state (sent on subscribe, control actions, track changes)
 - `queue_rev`: the queue's revision, changed by every edit. Fetch the list again
   when it changes, even when `queue_length` and `queue_index` don't (a replace can
   keep both)
+- `art` (on any track, and on album items): the album cover, absent when it has none.
+  Show it from `GET /api/music/art/<art>` (see Album art)
+
+#### Album art
+
+Every track a music frame carries (`music_state`'s `track`, the queue, search results,
+library tracks) and every album item of a library browse may carry `art`: the name of
+its cover in the daemon's art cache, 32 lower-case hex digits, a dot and the format
+(`jpg`, `png`, `webp`, `gif`, `bmp`). The name is a hash of the image's bytes, so it
+changes whenever the picture does.
+
+- `GET /api/music/art/<art>` returns the image with its own `Content-Type` and
+  `Cache-Control: private, max-age=31536000, immutable`: cache it for good.
+- Any logged-in user may fetch any cover (the music library is shared). The login is
+  the app's cookie (`?app=` as on every other request); without one the reply is
+  `401` (not the login redirect), and `503` when the login can't be checked.
+- `400` for a name that isn't one, `404` for a cover the library no longer uses (it
+  was replaced or its tracks removed); show no cover then.
+- An album item's cover is its playing copy's, else another copy's of the same album.
+- **Thumbnails** (feature `music_art_sizes`): add `?size=64` (list rows) or `?size=128`
+  (a small now-playing slot), alongside `app=` as `&size=`. The reply is the thumbnail,
+  cached for good: at most that size on its longest edge, aspect kept, never upscaled, a
+  JPEG, or a PNG where the cover has transparency. Where the cover's own file is smaller
+  than its thumbnail, the reply is the cover itself (also for good), which can be larger
+  than that size in pixels: scale every reply to the slot. **Take the reply's type from
+  its `Content-Type`**, not from the name's extension.
+- Only JPEG and PNG covers get thumbnails; any other (WebP, GIF, BMP) is always the full
+  cover, for good. The daemon makes thumbnails in its music scan, so for a cover it
+  hasn't reached yet, one it can't decode, or any other `size`, the reply is the full
+  cover with `Cache-Control: private, max-age=3600`: ask again later and the thumbnail
+  replaces it. Without the flag, the daemon ignores `size` and every reply is the full
+  cover.
+- A client that also gives the cover to the OS media controls (MediaSession) should show
+  the full cover in its now-playing slot too: one download serves both, as the WebUI
+  does.
 
 #### `music_position`
 Periodic playback position update.
@@ -5415,7 +5593,8 @@ Music playback error.
 ```
 
 #### `music_search_response`
-Results from music library search.
+Results from music library search. Each result is a track (`path`, `title`, `artist`,
+`album`, `duration_sec`, `art` when it has a cover) plus `display_name`.
 
 #### `music_library_response`
 Music library browse results (artists, albums, tracks).
@@ -5668,7 +5847,6 @@ Satellites also receive the same streaming messages as WebUI clients:
 | `export_conversation` | `export_conversation_response` |
 | `search_conversations` | `search_conversations_response` |
 | `save_message` | `save_message_response` |
-| `update_context` | *(no response)* |
 | `lock_conversation_llm` | `lock_conversation_llm_response` |
 | `continue_conversation` | `continue_conversation_response` |
 | `clear_session` | `clear_session_response` |
@@ -5690,6 +5868,7 @@ Satellites also receive the same streaming messages as WebUI clients:
 | `delete_all_memories` | `delete_all_memories_response` |
 | `list_memory_superseded` | `list_memory_superseded_response` |
 | `restore_memory_fact` | `restore_memory_fact_response` |
+| `get_memory_graph` | `get_memory_graph_response` (when the build ends) |
 | `list_memory_batches` | `list_memory_batches_response` |
 | `undo_memory_batch` | `undo_memory_batch_response` (when the worker ends) |
 | `keep_memory_op` | `keep_memory_op_response` (when the worker ends) |
@@ -5809,6 +5988,7 @@ All `*_response` messages follow a common pattern:
 | `src/webui/webui_messaging.c` | Messaging channels |
 | `src/webui/webui_always_on.c` | Always-on voice (server-side VAD and wake word) |
 | `src/webui/webui_memory_batches.c` | What memory learned per batch: list, undo, keep (the Learned tab, the marker) |
+| `src/webui/webui_memory_graph.c` | The memory graph read and its pushes (`memory_graph_changed`, `memory_learned`) |
 | `src/webui/webui_admin.c` | User management (CRUD, unlock) |
 | `src/webui/webui_session.c` | Session list and revocation |
 | `src/webui/webui_settings.c` | Personal user settings |

@@ -57,6 +57,7 @@
 #include "memory/memory_extraction_input.h"
 #include "memory/memory_fact_search.h"
 #include "memory/memory_forget.h" /* MEMORY_FORGET_WAIT_SEC */
+#include "memory/memory_graph.h"
 #include "utils/string_utils.h"
 /* SOURCE_DEDUP_CAP / source_dedup_set_t / source_dedup_{seen,add} live in
  * memory_callback_internal.h so the unit tests can exercise them directly. */
@@ -863,9 +864,12 @@ int memory_turn_outside(int user_id) {
    return outside_combine(read, floor);
 }
 
+/* @p created_out (may be NULL): the new fact's id, left as it was when none
+ * was stored (a duplicate reinforced, a refusal). */
 static char *memory_action_remember_single(int user_id,
                                            const char *fact_text,
-                                           int64_t expires_ref) {
+                                           int64_t expires_ref,
+                                           int64_t *created_out) {
    if (!fact_text || strlen(fact_text) == 0) {
       return strdup("Please provide the fact to remember.");
    }
@@ -1006,6 +1010,10 @@ static char *memory_action_remember_single(int user_id,
       memory_embeddings_embed_and_store(user_id, fact_id, fact_text);
    }
 
+   if (created_out) {
+      *created_out = fact_id;
+   }
+
    /* Build the response: confirmation line + (only when present) an advisory
     * block listing the semantically-similar existing facts the model may want to
     * supersede.  Advisory only — 'forget' is a hard delete, so never auto-act. */
@@ -1053,7 +1061,13 @@ static char *memory_action_remember_single(int user_id,
  * failure or any non-array type) falls through to the single-fact path, so existing
  * callers — and any ordinary fact text — are unaffected; a single object (not in
  * a list) is taken as a list of one.  Capped at MAX_REMEMBER_FACTS per call. */
-static char *memory_action_remember(int user_id, const char *value) {
+/* The facts one remember call stored, for the memory_learned push. */
+typedef struct {
+   int64_t ids[MAX_REMEMBER_FACTS];
+   int n;
+} remember_created_t;
+
+static char *memory_action_remember(int user_id, const char *value, remember_created_t *created) {
    if (!value || !*value) {
       return strdup("Please provide the fact to remember.");
    }
@@ -1098,7 +1112,11 @@ static char *memory_action_remember(int user_id, const char *value) {
          if (!fact || !*fact) {
             continue; /* skip empty / unrecognized elements */
          }
-         char *one = memory_action_remember_single(user_id, fact, expires_ref);
+         int64_t id = 0;
+         char *one = memory_action_remember_single(user_id, fact, expires_ref, &id);
+         if (id > 0 && created->n < MAX_REMEMBER_FACTS) {
+            created->ids[created->n++] = id;
+         }
          if (one) {
             if (stored > 0) {
                strbuf_append(&sb, "\n\n");
@@ -1134,7 +1152,12 @@ static char *memory_action_remember(int user_id, const char *value) {
 
    /* Single fact (backward-compatible default).  No expiry on the bare-string
     * form — transient facts use the array-of-objects form above. */
-   return memory_action_remember_single(user_id, value, 0);
+   int64_t id = 0;
+   char *res = memory_action_remember_single(user_id, value, 0, &id);
+   if (id > 0) {
+      created->ids[created->n++] = id;
+   }
+   return res;
 }
 
 /* =============================================================================
@@ -1787,6 +1810,15 @@ static char *memory_private_confirm_gate(int user_id, const char *value) {
 #endif
 }
 
+/* @p result of an action that may change memory: unless it is an error, the
+ * user's surfaces are told the graph may have changed (one push per call). */
+static char *graph_changed_after(int user_id, char *result) {
+   if (result && strncmp(result, TOOL_RESULT_ERROR_MARK, strlen(TOOL_RESULT_ERROR_MARK)) != 0) {
+      memory_graph_changed_notify(user_id);
+   }
+   return result;
+}
+
 char *memoryCallback(const char *actionName, char *value, int *should_respond) {
    if (should_respond) {
       *should_respond = 1;
@@ -1894,11 +1926,19 @@ char *memoryCallback(const char *actionName, char *value, int *should_respond) {
          /* A normal remember carries no params: worth a breadcrumb. */
          OLOG_WARNING("memory remember: params sent with the fact were not stored with it");
       }
-      char *res = memory_action_remember(user_id, fact);
+      remember_created_t created = { .n = 0 };
+      char *res = memory_action_remember(user_id, fact, &created);
       free(fact);
+      /* New facts are told as learned (that push alone).  A restated one can
+       * move its source to this conversation, which the graph draws. */
+      if (created.n > 0) {
+         memory_learned_notify(user_id, created.ids, created.n);
+      } else {
+         memory_graph_changed_notify(user_id);
+      }
       return res;
    } else if (strcmp(actionName, "forget") == 0) {
-      return memory_action_forget(user_id, value);
+      return graph_changed_after(user_id, memory_action_forget(user_id, value));
    } else if (strcmp(actionName, "list_merged") == 0) {
       char q[MEMORY_FACT_TEXT_MAX] = "";
       tool_param_extract_base(value, q, sizeof(q));
@@ -1906,7 +1946,7 @@ char *memoryCallback(const char *actionName, char *value, int *should_respond) {
    } else if (strcmp(actionName, "restore") == 0) {
       char id[32] = "";
       tool_param_extract_base(value, id, sizeof(id));
-      return memory_action_restore(user_id, id);
+      return graph_changed_after(user_id, memory_action_restore(user_id, id));
    } else if (strcmp(actionName, "get") == 0) {
       /* Deterministic exact-fetch by numeric ID(s); base-extract so the parser
        * ignores any encoded suffix. */
@@ -1965,15 +2005,15 @@ char *memoryCallback(const char *actionName, char *value, int *should_respond) {
                                   sort_asc, limit, with_source,
                                   g_config.memory.source_budget_chars);
    } else if (strcmp(actionName, "save_contact") == 0) {
-      return memory_action_save_contact(user_id, value);
+      return graph_changed_after(user_id, memory_action_save_contact(user_id, value));
    } else if (strcmp(actionName, "find_contact") == 0) {
       return memory_action_find_contact(user_id, value);
    } else if (strcmp(actionName, "list_contacts") == 0) {
       return memory_action_list_contacts(user_id, value);
    } else if (strcmp(actionName, "merge_entities") == 0) {
-      return memory_action_merge_entities(user_id, value);
+      return graph_changed_after(user_id, memory_action_merge_entities(user_id, value));
    } else if (strcmp(actionName, "delete_contact") == 0) {
-      return memory_action_delete_contact(user_id, value);
+      return graph_changed_after(user_id, memory_action_delete_contact(user_id, value));
    } else {
       char *msg = malloc(128);
       if (msg) {

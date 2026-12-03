@@ -603,9 +603,10 @@ static uint32_t mp3_extract_year_v2(mpg123_id3v2 *v2) {
  *
  * @param path Path to MP3 file
  * @param metadata Output structure
+ * @param picture The cover (ID3v2 APIC), or NULL
  * @return AUDIO_DECODER_SUCCESS on success, or error code
  */
-int mp3_get_metadata(const char *path, audio_metadata_t *metadata) {
+int mp3_get_metadata(const char *path, audio_metadata_t *metadata, audio_picture_t *picture) {
    if (!path || !metadata) {
       return AUDIO_DECODER_ERR_INVALID;
    }
@@ -618,6 +619,10 @@ int mp3_get_metadata(const char *path, audio_metadata_t *metadata) {
       return AUDIO_DECODER_ERR_MEMORY;
    }
    quiet_mpg123(mpg);
+   if (picture) {
+      /* mpg123 keeps APIC frames only when asked */
+      mpg123_param(mpg, MPG123_ADD_FLAGS, MPG123_PICTURE, 0.0);
+   }
 
    /* We need to scan the file for ID3 tags */
    if (mpg123_open(mpg, path) != MPG123_OK) {
@@ -667,6 +672,13 @@ int mp3_get_metadata(const char *path, audio_metadata_t *metadata) {
                metadata->track_no = audio_metadata_parse_number(t->p);
             if ((t = mp3_v2_text(v2, "TPOS")) != NULL)
                metadata->disc_no = audio_metadata_parse_number(t->p);
+            for (size_t i = 0; picture && v2->picture && i < v2->pictures; i++) {
+               const mpg123_picture *pic = &v2->picture[i];
+               size_t mime_len = pic->mime_type.p ? strnlen(pic->mime_type.p, pic->mime_type.fill)
+                                                  : 0;
+               audio_picture_offer(picture, pic->mime_type.p, mime_len, (unsigned char)pic->type,
+                                   pic->data, pic->size);
+            }
          }
 
          /* Fall back to ID3v1 for any missing fields.

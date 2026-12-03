@@ -22,19 +22,27 @@
  * Uses a temp-file SQLite database with direct SQL inserts for test data.
  */
 
+#define _GNU_SOURCE /* nftw */
+#include <fcntl.h>
+#include <limits.h>
+#include <sodium.h>
 #include <sqlite3.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "audio/audio_decoder.h"
+#include "audio/music_art.h"
 #include "audio/music_db.h"
 #include "audio/music_db_internal.h"
 #include "audio/music_rank.h"
 #include "audio/music_source.h"
+#include "core/image_sniff.h"
 #include "dawn_error.h"
+#include "test_files.h"
 
 /* =============================================================================
  * Stubs for symbols referenced by music_db.c but not exercised in tests
@@ -46,10 +54,41 @@ const char **audio_decoder_get_extensions(void) {
    return (const char **)stub_extensions;
 }
 
-/* audio_decoder_get_metadata() — called during scan, which we never invoke */
-int audio_decoder_get_metadata(const char *path, audio_metadata_t *metadata) {
-   (void)path;
-   (void)metadata;
+/* audio_decoder_get_metadata() for the scan test: a "track" whose file starts
+ * "PIC:" carries the rest of the file as its embedded picture */
+#define STUB_PIC_PREFIX "PIC:"
+#define STUB_FAIL "FAIL"
+#define STUB_TITLE "TITLE:"
+int audio_decoder_get_metadata(const char *path,
+                               audio_metadata_t *metadata,
+                               audio_picture_t *picture) {
+   memset(metadata, 0, sizeof(*metadata));
+   if (picture) {
+      memset(picture, 0, sizeof(*picture));
+   }
+   FILE *f = fopen(path, "rb");
+   if (!f) {
+      return 0;
+   }
+   uint8_t buf[256];
+   size_t n = fread(buf, 1, sizeof(buf), f);
+   fclose(f);
+   if (n >= sizeof(STUB_FAIL) - 1 && memcmp(buf, STUB_FAIL, sizeof(STUB_FAIL) - 1) == 0) {
+      return AUDIO_DECODER_ERR_OPEN; /* a file that can't be read now */
+   }
+   if (n > sizeof(STUB_TITLE) - 1 && memcmp(buf, STUB_TITLE, sizeof(STUB_TITLE) - 1) == 0) {
+      size_t len = n - (sizeof(STUB_TITLE) - 1);
+      if (len >= sizeof(metadata->title)) {
+         len = sizeof(metadata->title) - 1;
+      }
+      memcpy(metadata->title, buf + sizeof(STUB_TITLE) - 1, len);
+      metadata->title[len] = '\0';
+      metadata->has_metadata = true;
+   }
+   size_t pre = sizeof(STUB_PIC_PREFIX) - 1;
+   if (picture && n > pre && memcmp(buf, STUB_PIC_PREFIX, pre) == 0) {
+      audio_picture_offer(picture, "image/jpeg", 10, AUDIO_PICTURE_TYPE_FRONT, buf + pre, n - pre);
+   }
    return 0;
 }
 
@@ -244,11 +283,12 @@ static void test_insert_stores_album_identity(void) {
    meta.track_no = 3;
    meta.disc_no = 1;
    pthread_mutex_lock(&g_music_db_mutex);
-   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_insert_track("/m/Band/Album/Disc 2/03.flac", 1, &meta));
+   TEST_ASSERT_EQUAL_INT(SUCCESS,
+                         music_db_insert_track("/m/Band/Album/Disc 2/03.flac", 1, &meta, NULL));
    meta.track_no = 0;
    meta.disc_no = 0;
    meta.album_artist[0] = '\0';
-   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_insert_track("/m/Band/Other/01.flac", 1, &meta));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_insert_track("/m/Band/Other/01.flac", 1, &meta, NULL));
    pthread_mutex_unlock(&g_music_db_mutex);
 
    sqlite3_stmt *st = NULL;
@@ -532,7 +572,7 @@ static void test_album_browse_cache(void) {
    strcpy(meta.title, "Three");
    strcpy(meta.album, "Gamma");
    pthread_mutex_lock(&g_music_db_mutex);
-   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_insert_track("/m/C/01.flac", 1, &meta));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_insert_track("/m/C/01.flac", 1, &meta, NULL));
    pthread_mutex_unlock(&g_music_db_mutex);
    int count = -1;
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_album_find(NULL, NULL, a, 1, 2, &count, &total));
@@ -1510,6 +1550,352 @@ static void test_pick_best_artist_punctuation(void) {
    TEST_ASSERT_EQUAL_INT(1, music_rank_pick_best(r, 2, "Back in Black", "AC DC"));
 }
 
+/* Album art reaches every reader: search rows, album items (the copy that
+ * plays, else another copy's), and the by-path lookup the queue uses */
+static void set_art(const char *path, const char *art) {
+   sqlite3_stmt *st = NULL;
+   sqlite3_prepare_v2(g_test_db, "UPDATE music_metadata SET art = ? WHERE path = ?", -1, &st, NULL);
+   sqlite3_bind_text(st, 1, art, -1, SQLITE_STATIC);
+   sqlite3_bind_text(st, 2, path, -1, SQLITE_STATIC);
+   TEST_ASSERT_EQUAL_INT(SQLITE_DONE, sqlite3_step(st));
+   sqlite3_finalize(st);
+   music_db_library_changed();
+}
+
+static void test_art_reaches_readers(void) {
+   clear_tracks();
+   static const char a1[] = "0123456789abcdef0123456789abcdef.jpg";
+   static const char a2[] = "fedcba9876543210fedcba9876543210.png";
+   /* The local copy plays (more tracks) but has no art; the Plex copy has */
+   add_album_track("/m/Band/Rock/01.flac", "Alpha", "Band", "Rock", "/m/Band/Rock", "Band", 1, 0,
+                   MUSIC_SOURCE_LOCAL);
+   add_album_track("/m/Band/Rock/02.flac", "Beta", "Band", "Rock", "/m/Band/Rock", "Band", 2, 0,
+                   MUSIC_SOURCE_LOCAL);
+   add_album_track("plex:/library/parts/1/a.flac", "Alpha", "Band", "Rock", "plex:7", "Band", 1, 0,
+                   MUSIC_SOURCE_PLEX);
+   set_art("plex:/library/parts/1/a.flac", a2);
+   /* Another album: its first track has no art, its second does */
+   add_album_track("/m/Band/Pop/01.flac", "Gamma", "Band", "Pop", "/m/Band/Pop", "Band", 1, 0,
+                   MUSIC_SOURCE_LOCAL);
+   add_album_track("/m/Band/Pop/02.flac", "Delta", "Band", "Pop", "/m/Band/Pop", "Band", 2, 0,
+                   MUSIC_SOURCE_LOCAL);
+   set_art("/m/Band/Pop/02.flac", a1);
+
+   music_album_choice_t albums[4];
+   int count = 0;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_album_find(NULL, NULL, albums, 4, 0, &count, NULL));
+   TEST_ASSERT_EQUAL_INT(2, count);
+   for (int i = 0; i < count; i++) {
+      bool rock = strcmp(albums[i].name, "Rock") == 0;
+      TEST_ASSERT_EQUAL_INT(MUSIC_SOURCE_LOCAL, albums[i].source); /* the copy that plays */
+      TEST_ASSERT_EQUAL_STRING(rock ? a2 : a1, albums[i].art);
+   }
+
+   music_search_result_t r[4];
+   search_text("Delta", r, 4, &count);
+   TEST_ASSERT_EQUAL_INT(1, count);
+   TEST_ASSERT_EQUAL_STRING(a1, r[0].art);
+   search_text("Gamma", r, 4, &count);
+   TEST_ASSERT_EQUAL_INT(1, count);
+   TEST_ASSERT_EQUAL_STRING("", r[0].art);
+
+   const char *paths[] = { "/m/Band/Pop/02.flac", "/m/gone.flac", NULL,
+                           "plex:/library/parts/1/a.flac" };
+   char arts[4][MUSIC_ART_NAME_MAX];
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_get_arts(paths, 4, arts));
+   TEST_ASSERT_EQUAL_STRING(a1, arts[0]);
+   TEST_ASSERT_EQUAL_STRING("", arts[1]);
+   TEST_ASSERT_EQUAL_STRING("", arts[2]);
+   TEST_ASSERT_EQUAL_STRING(a2, arts[3]);
+   clear_tracks();
+}
+
+/* ============================================================================
+ * Album art in the scan
+ * ============================================================================ */
+
+static char s_lib[64]; /* the scan test's scratch folder */
+
+/* Write bytes to <lib>/<rel>, making its folders */
+static void lib_put(const char *rel, const void *data, size_t size) {
+   char path[PATH_MAX];
+   snprintf(path, sizeof(path), "%s/%s", s_lib, rel);
+   for (char *p = path + strlen(s_lib) + 1; (p = strchr(p, '/')) != NULL; p++) {
+      *p = '\0';
+      mkdir(path, 0700);
+      *p = '/';
+   }
+   FILE *f = fopen(path, "wb");
+   TEST_ASSERT_NOT_NULL(f);
+   fwrite(data, 1, size, f);
+   fclose(f);
+}
+
+/* The art stored for a track, "" when none */
+static void art_of(const char *rel, char *out, size_t cap) {
+   char path[PATH_MAX];
+   snprintf(path, sizeof(path), "%s/%s", s_lib, rel);
+   out[0] = '\0';
+   sqlite3_stmt *st = NULL;
+   sqlite3_prepare_v2(g_test_db, "SELECT art FROM music_metadata WHERE path = ?", -1, &st, NULL);
+   sqlite3_bind_text(st, 1, path, -1, SQLITE_STATIC);
+   TEST_ASSERT_EQUAL_INT_MESSAGE(SQLITE_ROW, sqlite3_step(st), rel);
+   const unsigned char *art = sqlite3_column_text(st, 0);
+   snprintf(out, cap, "%s", art ? (const char *)art : "");
+   sqlite3_finalize(st);
+}
+
+/* The art name an image gets: its 128-bit BLAKE2b hash and its format */
+static void art_name_of(const uint8_t *image, size_t size, char out[MUSIC_ART_NAME_MAX]) {
+   unsigned char hash[MUSIC_ART_HASH_HEX / 2];
+   char hex[MUSIC_ART_HASH_HEX + 1];
+   crypto_generichash(hash, sizeof(hash), image, size, NULL, 0);
+   sodium_bin2hex(hex, sizeof(hex), hash, sizeof(hash));
+   snprintf(out, MUSIC_ART_NAME_MAX, "%s.%s", hex, image_sniff(image, size));
+}
+
+/* A track's art is this image (NULL: none), and the scan stored it */
+static void expect_art(const char *rel, const uint8_t *image, size_t size) {
+   char want[MUSIC_ART_NAME_MAX] = "";
+   if (image) {
+      art_name_of(image, size, want);
+      char path[PATH_MAX];
+      snprintf(path, sizeof(path), "%s/cache/%.2s/%s", s_lib, want, want);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(0, access(path, F_OK), rel);
+   }
+   char got[MUSIC_ART_NAME_MAX];
+   art_of(rel, got, sizeof(got));
+   TEST_ASSERT_EQUAL_STRING_MESSAGE(want, got, rel);
+}
+
+static int cached_images(void) {
+   char cache[96];
+   snprintf(cache, sizeof(cache), "%s/cache", s_lib);
+   return test_count_files(cache);
+}
+
+/* Each track's cover: its own picture first, then one embedded in another
+ * track of its folder, then its folder's named cover, then (in a disc folder)
+ * its album folder's; never the artist folder's or an unnamed picture.  A cover
+ * added, replaced in place or embedded later reaches every track it should;
+ * unused art is swept. */
+static void test_scan_album_art(void) {
+   static const uint8_t emb[] = { 0xFF, 0xD8, 0xFF, 'e', 'm', 'b' };
+   static const uint8_t fold[] = { 0xFF, 0xD8, 0xFF, 'f', 'o', 'l', 'd' };
+   static const uint8_t cov[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 'c' };
+   static const uint8_t disc[] = { 0xFF, 0xD8, 0xFF, 'd', 'i', 's', 'c' };
+   static const uint8_t late[] = { 0xFF, 0xD8, 0xFF, 'l', 'a', 't', 'e' };
+   uint8_t track_emb[sizeof(STUB_PIC_PREFIX) - 1 + sizeof(emb)];
+   memcpy(track_emb, STUB_PIC_PREFIX, sizeof(STUB_PIC_PREFIX) - 1);
+   memcpy(track_emb + sizeof(STUB_PIC_PREFIX) - 1, emb, sizeof(emb));
+
+   snprintf(s_lib, sizeof(s_lib), "/tmp/test_music_scan_XXXXXX");
+   TEST_ASSERT_NOT_NULL(mkdtemp(s_lib));
+   char cache[96];
+   snprintf(cache, sizeof(cache), "%s/cache", s_lib);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_init(cache));
+
+   lib_put("m/A/01.flac", track_emb, sizeof(track_emb)); /* embedded beats a folder.jpg */
+   lib_put("m/A/folder.jpg", fold, sizeof(fold));
+   lib_put("m/B/01.flac", "x", 1); /* cover.png beats folder.jpg */
+   lib_put("m/B/folder.jpg", fold, sizeof(fold));
+   lib_put("m/B/cover.png", cov, sizeof(cov));
+   lib_put("m/C/CD1/01.flac", "x", 1); /* a disc folder takes its album folder's */
+   lib_put("m/C/cover.jpg", disc, sizeof(disc));
+   lib_put("m/S/Album/cover.jpg", disc, sizeof(disc)); /* also beside it: "Album - Disc 2" */
+   lib_put("m/S/Album - Disc 2/01.flac", "x", 1);
+   lib_put("m/Artist/folder.jpg", fold, sizeof(fold)); /* artist art isn't album art */
+   lib_put("m/Artist/E/01.flac", "x", 1);
+   lib_put("m/D/01.flac", "x", 1); /* an unnamed picture isn't a cover */
+   lib_put("m/D/artist_-_album.jpg", fold, sizeof(fold));
+   lib_put("m/G/01.flac", "x", 1); /* a track without one takes a sibling's picture */
+   lib_put("m/G/02.flac", track_emb, sizeof(track_emb));
+   lib_put("m/G/folder.jpg", fold, sizeof(fold));
+   lib_put("m/H/01.flac", "x", 1); /* no art anywhere, until a track is tagged */
+   lib_put("m/H/02.flac", "x", 1);
+
+   char root[96];
+   snprintf(root, sizeof(root), "%s/m", s_lib);
+   music_db_scan_stats_t stats;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   TEST_ASSERT_EQUAL_INT(10, stats.files_added);
+   expect_art("m/A/01.flac", emb, sizeof(emb));
+   expect_art("m/B/01.flac", cov, sizeof(cov));
+   expect_art("m/C/CD1/01.flac", disc, sizeof(disc));
+   expect_art("m/S/Album - Disc 2/01.flac", disc, sizeof(disc));
+   expect_art("m/Artist/E/01.flac", NULL, 0);
+   expect_art("m/D/01.flac", NULL, 0);
+   expect_art("m/G/01.flac", emb, sizeof(emb));
+   expect_art("m/G/02.flac", emb, sizeof(emb));
+   expect_art("m/H/01.flac", NULL, 0);
+
+   /* Nothing changed: nothing re-read; another file in a folder changes nothing */
+   lib_put("m/A/Thumbs.db", "x", 1);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   TEST_ASSERT_EQUAL_INT(0, stats.files_added + stats.files_updated);
+
+   /* An unchanged track whose folder's cover changes keeps its row (its id,
+    * which open album lists name, and its tags): only its art is set */
+   sqlite3_int64 d_id = 0;
+   {
+      char path[PATH_MAX];
+      snprintf(path, sizeof(path), "%s/m/D/01.flac", s_lib);
+      sqlite3_stmt *st = NULL;
+      sqlite3_prepare_v2(g_test_db, "SELECT id FROM music_metadata WHERE path = ?", -1, &st, NULL);
+      sqlite3_bind_text(st, 1, path, -1, SQLITE_TRANSIENT);
+      TEST_ASSERT_EQUAL_INT(SQLITE_ROW, sqlite3_step(st));
+      d_id = sqlite3_column_int64(st, 0);
+      sqlite3_finalize(st);
+   }
+
+   /* A cover added (D); covers replaced in place, in an album folder above (C)
+    * and beside (S) a disc folder; a picture embedded in one track in place (H) */
+   lib_put("m/D/cover.jpg", late, sizeof(late));
+   lib_put("m/C/cover.jpg", late, sizeof(late));
+   lib_put("m/S/Album/cover.jpg", late, sizeof(late));
+   lib_put("m/H/02.flac", track_emb, sizeof(track_emb));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   TEST_ASSERT_EQUAL_INT(5, stats.files_updated);
+   expect_art("m/D/01.flac", late, sizeof(late));
+   expect_art("m/C/CD1/01.flac", late, sizeof(late));
+   {
+      char path[PATH_MAX];
+      snprintf(path, sizeof(path), "%s/m/D/01.flac", s_lib);
+      sqlite3_stmt *st = NULL;
+      sqlite3_prepare_v2(g_test_db, "SELECT id FROM music_metadata WHERE path = ?", -1, &st, NULL);
+      sqlite3_bind_text(st, 1, path, -1, SQLITE_TRANSIENT);
+      TEST_ASSERT_EQUAL_INT(SQLITE_ROW, sqlite3_step(st));
+      TEST_ASSERT_EQUAL_INT64(d_id, sqlite3_column_int64(st, 0));
+      sqlite3_finalize(st);
+   }
+   expect_art("m/S/Album - Disc 2/01.flac", late, sizeof(late));
+   expect_art("m/H/01.flac", emb, sizeof(emb));
+   expect_art("m/H/02.flac", emb, sizeof(emb));
+
+   /* The sweep keeps what tracks use (emb, cov, late) and drops the replaced cover */
+   TEST_ASSERT_EQUAL_INT(4, cached_images());
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_art_sweep());
+   TEST_ASSERT_EQUAL_INT(3, cached_images());
+
+   test_rm_tree(s_lib);
+}
+
+/* A cover that can't be stored (the cache unwritable, as on a full disk)
+ * leaves its folder to be tried again: the art arrives on a later scan even
+ * though nothing in the folder changed */
+static void test_scan_art_retried_after_write_failure(void) {
+   static const uint8_t cov[] = { 0xFF, 0xD8, 0xFF, 'r', 'e', 't', 'r', 'y' };
+   snprintf(s_lib, sizeof(s_lib), "/tmp/test_music_scan_XXXXXX");
+   TEST_ASSERT_NOT_NULL(mkdtemp(s_lib));
+   char locked[96], cache[128], root[96];
+   snprintf(locked, sizeof(locked), "%s/locked", s_lib);
+   snprintf(cache, sizeof(cache), "%s/cache", locked);
+   snprintf(root, sizeof(root), "%s/m", s_lib);
+   TEST_ASSERT_EQUAL_INT(0, mkdir(locked, 0500));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_init(cache));
+   lib_put("m/A/01.flac", "x", 1);
+   lib_put("m/A/cover.jpg", cov, sizeof(cov));
+
+   music_db_scan_stats_t stats;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   expect_art("m/A/01.flac", NULL, 0);
+
+   TEST_ASSERT_EQUAL_INT(0, chmod(locked, 0700));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   TEST_ASSERT_EQUAL_INT(1, stats.files_updated);
+   char got[MUSIC_ART_NAME_MAX], want[MUSIC_ART_NAME_MAX];
+   art_of("m/A/01.flac", got, sizeof(got));
+   art_name_of(cov, sizeof(cov), want);
+   TEST_ASSERT_EQUAL_STRING(want, got);
+
+   test_rm_tree(s_lib);
+}
+
+/* A track the scan can't read keeps the row it had (a disk hiccup must not
+ * write empty tags over a library) */
+static void test_scan_keeps_row_it_cannot_read(void) {
+   snprintf(s_lib, sizeof(s_lib), "/tmp/test_music_scan_XXXXXX");
+   TEST_ASSERT_NOT_NULL(mkdtemp(s_lib));
+   char cache[96], root[96], path[PATH_MAX];
+   snprintf(cache, sizeof(cache), "%s/cache", s_lib);
+   snprintf(root, sizeof(root), "%s/m", s_lib);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_init(cache));
+   lib_put("m/A/01.flac", STUB_FAIL, sizeof(STUB_FAIL) - 1);
+   snprintf(path, sizeof(path), "%s/m/A/01.flac", s_lib);
+   insert_track(path, "Kept", "Band", "Album", NULL, MUSIC_SOURCE_LOCAL, 200);
+
+   music_db_scan_stats_t stats;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats)); /* its folder is new: re-read */
+   TEST_ASSERT_EQUAL_INT(0, stats.files_updated);
+   music_search_result_t r;
+   bool found = false;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_get_by_path(path, &r, &found));
+   TEST_ASSERT_TRUE(found);
+   TEST_ASSERT_EQUAL_STRING("Kept", r.title);
+   TEST_ASSERT_EQUAL_INT(200, (int)r.duration_sec);
+
+   test_rm_tree(s_lib);
+}
+
+/* A file retagged by a tagger that keeps its mtime still gets its new tags:
+ * its folder's signature sees the size change, and the tags differ */
+static void test_scan_sees_retag_that_kept_mtime(void) {
+   snprintf(s_lib, sizeof(s_lib), "/tmp/test_music_scan_XXXXXX");
+   TEST_ASSERT_NOT_NULL(mkdtemp(s_lib));
+   char cache[96], root[96], path[PATH_MAX];
+   snprintf(cache, sizeof(cache), "%s/cache", s_lib);
+   snprintf(root, sizeof(root), "%s/m", s_lib);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_init(cache));
+   lib_put("m/A/01.flac", STUB_TITLE "Old", sizeof(STUB_TITLE) - 1 + 3);
+   snprintf(path, sizeof(path), "%s/m/A/01.flac", s_lib);
+
+   music_db_scan_stats_t stats;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   struct stat before;
+   TEST_ASSERT_EQUAL_INT(0, stat(path, &before));
+
+   lib_put("m/A/01.flac", STUB_TITLE "Newer", sizeof(STUB_TITLE) - 1 + 5);
+   struct timespec keep[2] = { before.st_atim, before.st_mtim };
+   TEST_ASSERT_EQUAL_INT(0, utimensat(AT_FDCWD, path, keep, 0));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+
+   music_search_result_t r;
+   bool found = false;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_get_by_path(path, &r, &found));
+   TEST_ASSERT_TRUE(found);
+   TEST_ASSERT_EQUAL_STRING("Newer", r.title);
+
+   test_rm_tree(s_lib);
+}
+
+/* A cache deleted (or an older music.db restored) doesn't leave covers
+ * missing for good: the sweep sees the files gone and the next scan finds
+ * them again */
+static void test_scan_restores_lost_cache(void) {
+   static const uint8_t cov[] = { 0xFF, 0xD8, 0xFF, 'l', 'o', 's', 't' };
+   snprintf(s_lib, sizeof(s_lib), "/tmp/test_music_scan_XXXXXX");
+   TEST_ASSERT_NOT_NULL(mkdtemp(s_lib));
+   char cache[96], root[96];
+   snprintf(cache, sizeof(cache), "%s/cache", s_lib);
+   snprintf(root, sizeof(root), "%s/m", s_lib);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_init(cache));
+   lib_put("m/A/01.flac", "x", 1);
+   lib_put("m/A/cover.jpg", cov, sizeof(cov));
+
+   music_db_scan_stats_t stats;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   expect_art("m/A/01.flac", cov, sizeof(cov));
+
+   test_rm_tree(cache);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_art_sweep());
+   expect_art("m/A/01.flac", NULL, 0); /* the row no longer names a missing file */
+
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_db_scan(root, &stats));
+   expect_art("m/A/01.flac", cov, sizeof(cov)); /* and the file is back in the cache */
+
+   test_rm_tree(s_lib);
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_source_names);
@@ -1563,5 +1949,11 @@ int main(void) {
    RUN_TEST(test_albums_by_artist);
    RUN_TEST(test_query_review_regressions);
    RUN_TEST(test_pick_best_artist_punctuation);
+   RUN_TEST(test_art_reaches_readers);
+   RUN_TEST(test_scan_album_art);
+   RUN_TEST(test_scan_art_retried_after_write_failure);
+   RUN_TEST(test_scan_keeps_row_it_cannot_read);
+   RUN_TEST(test_scan_sees_retag_that_kept_mtime);
+   RUN_TEST(test_scan_restores_lost_cache);
    return UNITY_END();
 }

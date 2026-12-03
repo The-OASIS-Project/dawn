@@ -147,6 +147,28 @@ int plex_client_download_track(const char *part_key,
                                char *out_path,
                                size_t out_path_size);
 
+/** The size Plex scales album art to fit, in pixels (never scaled up) */
+#define PLEX_ART_SIZE 1000
+
+/** What an album's thumb path starts with ("/library/metadata/638/thumb/...") */
+#define PLEX_ART_PATH_PREFIX "/library/metadata/"
+
+/**
+ * @brief Download an album's art, scaled by Plex to fit PLEX_ART_SIZE
+ *
+ * @param thumb The album's thumb path from the library (a track's parentThumb)
+ * @param cancel Optional flag; once set, the download aborts within about a second
+ * @param out_path Output: the temp file (PLEX_TEMP_PREFIX); the caller unlinks it
+ * @param out_path_size Size of out_path
+ * @return SUCCESS, PLEX_DOWNLOAD_UNREACHABLE if the server couldn't be reached, or
+ *         FAILURE (a thumb not under PLEX_ART_PATH_PREFIX, a refusal, over
+ *         AUDIO_PICTURE_MAX_BYTES)
+ */
+int plex_client_fetch_art(const char *thumb,
+                          const atomic_bool *cancel,
+                          char *out_path,
+                          size_t out_path_size);
+
 /* =============================================================================
  * Playback Reporting
  * ============================================================================= */

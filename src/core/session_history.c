@@ -42,6 +42,7 @@
 #include "core/turn_queue.h"
 #include "dawn_error.h"
 #include "llm/llm_cache_monitor.h"
+#include "llm/llm_context.h"
 #include "llm/llm_context_text.h"
 #include "llm/llm_history_kind.h"
 #include "llm/llm_selection.h"
@@ -1251,6 +1252,9 @@ static void turn_begin_impl(session_t *session,
    session_set_turn_token(token);
    /* Nothing an earlier turn left can be this turn's reply's blocks. */
    json_object_put(session_take_reply_blocks(session));
+   /* Nor its measured context use: a turn with no LLM call (a direct command)
+    * or a provider that sends no usage reports none, not the last turn's. */
+   llm_context_reset_turn_cache(session->session_id);
 
    pthread_mutex_lock(&session->history_mutex);
    if (session->turn_active) {

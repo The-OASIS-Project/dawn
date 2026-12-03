@@ -371,6 +371,36 @@ The memory viewer provides a browser-based interface for inspecting and managing
 - **Keyboard accessible**: tabindex, ARIA roles, Enter/Space activation, `aria-label` updates alongside `title` so screen-reader users learn about pending proposals
 - **Endpoints**: WebSocket `list_memory_{facts,preferences,summaries,entities}`, `get_memory_stats`, `search_memory`, `delete_memory_{fact,preference,summary,entity}`; HTTP `/api/memory/entities/...` and `/api/memory/entity-merge-proposals` for aliases and merges
 
+## Memory Graph Read
+
+`get_memory_graph` (`src/memory/memory_graph.c`, served by `src/webui/webui_memory_graph.c`)
+gives a client the shape of a user's memory to draw: canonical entities, the facts the
+Memory panel lists, every summary, the open relations between two distinct entities, and,
+for each node nothing links, its nearest neighbour by embedding.  Ids only; the client reads
+text through the panel's own requests.
+
+- **Selection.** Past the request's node budget (default 2100, at most 10,000), the user's
+  own entity always, then shares of the budget passed on when unused: entities by live facts
+  + open relations (30%), their facts round-robin, best first, capped per entity (45%),
+  summaries newest first (15%), facts with no entity newest first (10%); what is left goes to
+  more entities, facts, summaries, then entities with no links.  `truncated` says something
+  was left out.
+- **One read.** Entities, facts, relations, summaries and the version are read in one hold of
+  the database lock; fact and entity vectors come from the per-user embedding caches and
+  summary vectors from the database a page at a time, and the nearest neighbours are scored
+  with the lock released (`memory_embeddings_band_neighbors_scan`).
+- **Version.** Opaque `<run start>-<generation>`: the generation moves on with every push
+  (the WebUI's pushes bump it before they broadcast), and a build takes it before reading
+  rows, so a change during the read leaves the read's version behind.  Equal means nothing
+  changed since; it is not a content hash and costs no database read.
+- **Threads.** A build runs on a detached thread, one per user; it answers the requests there
+  when it started, each with its own `req`.  Requests arriving meanwhile (up to 8 in all) wait
+  for the next build.
+- **Pushes.** `memory_graph_changed_notify()` (weak no-op beside the batch notify in
+  `memory_db_consolidation.c`, strong in the WebUI) is called by the operation that changed
+  memory, once (never per batch or per id); a `remember` that stored facts sends
+  `memory_learned` with their ids instead.
+
 ## Memory Import / Export
 
 Users can export their memories for backup or transfer, and import memories from other AI assistants (Claude, ChatGPT) or from a previous DAWN export.

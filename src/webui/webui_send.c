@@ -693,13 +693,22 @@ void queue_init_messages(ws_connection_t *conn, const char *token) {
    }
 }
 
-void send_context_impl(struct lws *wsi, int current_tokens, int max_tokens, float threshold) {
+void send_context_impl(struct lws *wsi,
+                       int current_tokens,
+                       int max_tokens,
+                       float threshold,
+                       int64_t conversation_id) {
    char json[256];
+   char conv[48] = "";
    float usage_pct = (max_tokens > 0) ? (float)current_tokens / (float)max_tokens * 100.0f : 0;
+   /* Named, so a tab showing another conversation by the time it arrives ignores it. */
+   if (conversation_id > 0) {
+      snprintf(conv, sizeof(conv), ",\"conversation_id\":%lld", (long long)conversation_id);
+   }
    snprintf(json, sizeof(json),
             "{\"type\":\"context\",\"payload\":{\"current\":%d,\"max\":%d,\"usage\":%.1f,"
-            "\"threshold\":%.0f}}",
-            current_tokens, max_tokens, usage_pct, threshold * 100.0f);
+            "\"threshold\":%.0f%s}}",
+            current_tokens, max_tokens, usage_pct, threshold * 100.0f, conv);
    send_json_message(wsi, json);
 }
 
@@ -1090,7 +1099,7 @@ void process_one_response(void) {
          break;
       case WS_RESP_CONTEXT:
          send_context_impl(conn->wsi, resp.context.current_tokens, resp.context.max_tokens,
-                           resp.context.threshold);
+                           resp.context.threshold, resp.context.conversation_id);
          break;
       case WS_RESP_STREAM_START:
          send_stream_start_impl(conn->wsi, resp.stream.stream_id, resp.stream.conversation_id);

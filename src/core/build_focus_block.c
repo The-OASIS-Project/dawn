@@ -319,12 +319,14 @@ int build_focus_block(session_t *session,
  * the client names its conversation just after sending the question, so the
  * one captured when the prompt was built can still be 0 (seen live, ~47 ms
  * apart); by the seam it is set. */
-void session_focus_client_notice(session_t *session,
+bool session_focus_client_notice(session_t *session,
                                  const composed_prompt_t *cp,
                                  const focus_item_state_t *states,
-                                 int n_states) {
+                                 int n_states,
+                                 int memory_tokens,
+                                 struct json_object *context_items) {
    if (cp == NULL || cp->focus_panel == NULL || cp->focus_panel_free != focus_panel_free) {
-      return;
+      return false;
    }
    const focus_panel_t *panel = cp->focus_panel;
    int64_t conv = panel->conv_id;
@@ -335,7 +337,7 @@ void session_focus_client_notice(session_t *session,
       }
    }
    if (conv <= 0) {
-      return;
+      return false;
    }
    const int n = panel->result.candidate_count;
    if (states && n_states != n) {
@@ -347,6 +349,9 @@ void session_focus_client_notice(session_t *session,
    for (int i = 0; names && i < n; i++) {
       names[i] = focus_item_state_name(states ? states[i] : FOCUS_ITEM_NEW);
    }
-   webui_broadcast_context_injection(panel->user_id, conv, panel->turn_id, &panel->result, names);
+   const bool told = webui_broadcast_context_injection(panel->user_id, conv, panel->turn_id,
+                                                       &panel->result, names, memory_tokens,
+                                                       session, context_items);
    free(names);
+   return told;
 }

@@ -41,6 +41,7 @@
 #include <stdint.h>
 
 #include "audio/audio_decoder.h"
+#include "audio/music_art.h"
 #include "audio/music_source.h"
 
 #ifdef __cplusplus
@@ -78,6 +79,7 @@ typedef struct {
    music_source_t source;                            /**< Which source this track came from */
    uint32_t
        disc_no; /**< Disc of its album (1 when untagged); music_db_album_tracks() only, else 0 */
+   char art[MUSIC_ART_NAME_MAX]; /**< Its cover's art name (music_art.h), "" when none */
 } music_search_result_t;
 
 /**
@@ -112,6 +114,19 @@ int music_db_init(const char *db_path);
  * Releases all resources. Safe to call multiple times.
  */
 void music_db_cleanup(void);
+
+/**
+ * @brief Remove cached album art no track uses any more, and have covers
+ *        tracks name but the cache lost found again
+ *
+ * Run by the scanner at the end of each cycle (every source synced), on its
+ * thread, which is the only one storing art.  A track whose cover file is gone
+ * (the cache deleted, an older music.db restored) has its art cleared and, for
+ * a local file, its stored mtime reset, so the next cycle picks it again.
+ *
+ * @return SUCCESS, or FAILURE if the art in use couldn't be listed
+ */
+int music_db_art_sweep(void);
 
 /**
  * @brief Check if database is initialized
@@ -295,6 +310,21 @@ int music_db_query(const music_query_t *query,
 int music_db_get_by_path(const char *path, music_search_result_t *result, bool *found_out);
 
 /**
+ * @brief The covers of some tracks, by path (a queue's, the one playing)
+ *
+ * Queue entries carry no art of their own, so a cover that changed since
+ * the track was queued is still the one shown.  Reads on a connection of its
+ * own and never waits for a scan, so it may be called under the WebUI's
+ * connection registry lock (it takes only a leaf lock).
+ *
+ * @param paths Track paths (a NULL entry is skipped)
+ * @param count How many
+ * @param arts Each track's art name, "" when it has none or isn't in the library
+ * @return SUCCESS, or FAILURE if the library can't be read (every art "")
+ */
+int music_db_get_arts(const char *const *paths, int count, char (*arts)[MUSIC_ART_NAME_MAX]);
+
+/**
  * @brief List tracks in the database (no search filtering)
  *
  * Returns tracks ordered by artist, album, title.
@@ -432,7 +462,9 @@ typedef struct {
    int first_track;                        /**< Lowest track number in it (0 = unknown) */
    int last_track;                         /**< Highest track number in it (0 = unknown) */
    int copies;                             /**< Copies of this album in the library */
-   bool exact; /**< Its name, editions stripped, equals the requested one */
+   bool exact;                   /**< Its name, editions stripped, equals the requested one */
+   char art[MUSIC_ART_NAME_MAX]; /**< Its cover: that copy's first track's, else any of its
+                                      tracks', else another copy's ("" when none) */
 } music_album_choice_t;
 
 /**

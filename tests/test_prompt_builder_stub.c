@@ -329,11 +329,16 @@ int64_t session_turn_conversation(struct session *session) {
    return 0;
 }
 
-void webui_broadcast_context_injection(int user_id,
+bool webui_broadcast_context_injection(int user_id,
                                        int64_t conv_id,
                                        int64_t turn_id,
                                        const focus_compose_result_t *result,
-                                       const char *const *states) {
+                                       const char *const *states,
+                                       int memory_tokens,
+                                       const struct session *turn_session,
+                                       struct json_object *context_items) {
+   (void)memory_tokens;
+   (void)context_items;
    s_broadcast.call_count++;
    for (int i = 0; i < 8; i++) {
       const bool have = states && result && i < result->candidate_count && states[i];
@@ -354,6 +359,8 @@ void webui_broadcast_context_injection(int user_id,
       s_broadcast.last_candidate_count = 0;
       s_broadcast.last_first_final_score = 0.0f;
    }
+   (void)turn_session;
+   return false;
 }
 
 /* ----- session_t test fixtures -------------------------------------------

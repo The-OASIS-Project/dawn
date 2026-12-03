@@ -144,6 +144,9 @@ typedef struct {
                                      adapter set the item's source_type to
                                      INTERNAL (a document marked as the
                                      user's own; notes by default) */
+   int64_t entity_id;              /* The canonical entity a memory fact or
+                                     relation is about (its subject); 0:
+                                     none or not applicable */
 } focus_candidate_t;
 
 /* =============================================================================

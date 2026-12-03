@@ -114,6 +114,9 @@ static json_object *op_json(const memory_consolidation_op_row_t *o,
    json_object_object_add(j, "fact_id", id_or_null(o->fact_id));
    json_object_object_add(j, "relation_id", id_or_null(o->relation_id));
    json_object_object_add(j, "entity_id", id_or_null(o->entity_id));
+   /* The op's fact's subject (canonical), when it has a fact and the fact one. */
+   json_object_object_add(j, "subject_entity_id",
+                          o->fact_id > 0 ? id_or_null(o->subject_entity_id) : NULL);
    json_object_object_add(j, "text", text_or_null(o->text));
    json_object_object_add(j, "target_fact_id", v->link ? NULL : id_or_null(o->other_fact_id));
    json_object_object_add(j, "target_entity_id", v->link ? id_or_null(o->other_entity_id) : NULL);

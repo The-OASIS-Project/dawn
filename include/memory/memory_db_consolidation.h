@@ -222,6 +222,9 @@ typedef struct {
    /* The counterpart (other_fact_id or other_entity_id) as it is now:
     * "current", "superseded" or "gone"; "" when the op has none. */
    char target_status[12];
+   /* The canonical subject entity of the op's fact as it is now (0: none, or
+    * no fact). */
+   int64_t subject_entity_id;
 } memory_consolidation_op_row_t;
 
 /**
@@ -238,14 +241,26 @@ int memory_db_consolidation_ops_list(int user_id,
 /** Free the images memory_db_consolidation_ops_list allocated in @p rows. */
 void memory_db_consolidation_ops_free(memory_consolidation_op_row_t *rows, int n);
 
+/** What happened to a batch, for its notify. */
+typedef enum {
+   MEMORY_CONSOLIDATION_RECORDED,  /**< the batch was recorded */
+   MEMORY_CONSOLIDATION_UNDONE,    /**< an undo of the user's, or a restore of a fact it merged */
+   MEMORY_CONSOLIDATION_KEPT,      /**< a Keep of the user's */
+   MEMORY_CONSOLIDATION_FORGOTTEN, /**< a forget removed rows (or the batch) */
+   MEMORY_CONSOLIDATION_DELETED,   /**< a preference or entity delete removed rows */
+} memory_consolidation_change_t;
+
 /**
- * @brief A batch was recorded, undone, changed by a Keep or by a forget, or
- *        removed by one: told to the user's surfaces.  Weak, a no-op unless
- *        the WebUI is built (its strong override sends memory_batch to every
- *        tab of the user, the batch object or, for one no longer there,
- *        {batch_id, removed: true}).
+ * @brief A batch was recorded, undone, changed by a Keep, a forget or a
+ *        delete, or removed by one (@p change says which): told to the user's
+ *        surfaces.  Weak, a no-op unless the WebUI is built (its strong
+ *        override sends memory_batch to every tab of the user, the batch
+ *        object or, for one no longer there, {batch_id, removed: true}).
  */
-void memory_consolidation_batch_notify(int user_id, int64_t conversation_id, int64_t batch_id);
+void memory_consolidation_batch_notify(int user_id,
+                                       int64_t conversation_id,
+                                       int64_t batch_id,
+                                       memory_consolidation_change_t change);
 
 /** Batches a forget's or delete's scrub changed, told to the user's tabs: the newest
  *  this many, each once (a tab showing an older one keeps the forgotten text
@@ -274,10 +289,12 @@ int memory_db_consolidation_scrub_facts_locked(int user_id,
 /**
  * @brief memory_consolidation_batch_notify for each batch in @p touched.
  *        Never with the auth_db lock held (the notify takes it, and the
- *        WebUI's registry lock).
+ *        WebUI's registry lock).  The graph push is the operation's caller's,
+ *        once for the whole operation (memory_graph_changed_notify).
  */
 void memory_consolidation_touched_notify(int user_id,
-                                         const memory_consolidation_touched_t *touched);
+                                         const memory_consolidation_touched_t *touched,
+                                         memory_consolidation_change_t change);
 
 /**
  * @brief In a forget's transaction (lock held): remove the batches (and with

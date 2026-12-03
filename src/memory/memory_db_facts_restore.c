@@ -296,7 +296,7 @@ int memory_db_fact_restore(int user_id, int64_t fact_id, memory_restore_result_t
    /* The fact cache holds current facts only: this one is current again.
     * Off the DB lock (a reload reads the DB under the cache's lock). */
    memory_embeddings_invalidate_cache_for_user(user_id);
-   memory_consolidation_touched_notify(user_id, &touched);
+   memory_consolidation_touched_notify(user_id, &touched, MEMORY_CONSOLIDATION_UNDONE);
    OLOG_INFO("memory_db: user %d restored fact %lld (was superseded by %lld; %d relation(s) "
              "reopened)",
              user_id, (long long)fact_id, (long long)keeper_id, out->reopened);

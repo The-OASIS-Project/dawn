@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "audio/music_art_thumb.h"
 #include "audio/music_db.h"
 #include "audio/music_source.h"
 #include "core/path_utils.h"
@@ -51,6 +53,7 @@ static pthread_mutex_t g_scanner_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_scanner_cond = PTHREAD_COND_INITIALIZER;
 
 static bool g_running = false;
+static atomic_bool s_stopping = false; /* passed to providers' sync() */
 static bool g_rescan_requested = false;
 static bool g_initial_scan_complete = false;
 
@@ -117,11 +120,15 @@ static void *scanner_thread_func(void *arg) {
       for (int i = 0; i < g_provider_count; i++) {
          if (g_providers[i]->is_configured()) {
             OLOG_INFO("Syncing %s source...", music_source_name(g_providers[i]->source));
-            g_providers[i]->sync();
+            g_providers[i]->sync(&s_stopping);
          } else {
             remove_unconfigured_source(g_providers[i]->source);
          }
       }
+
+      /* Once every source is done, so art a later phase still uses stays.
+       * A failure leaves files for the next cycle and is logged there. */
+      (void)music_db_art_sweep();
 
       clock_gettime(CLOCK_MONOTONIC, &scan_end);
       double scan_secs = (scan_end.tv_sec - scan_start.tv_sec) +
@@ -136,6 +143,14 @@ static void *scanner_thread_func(void *arg) {
 
       /* Clear any pending rescan request that accumulated during this scan */
       g_rescan_requested = false;
+
+      /* Thumbnails after the sweep, so only covers in use get them, and after
+       * the cycle is marked done: the first pass over a library takes seconds,
+       * and a rescan asked for meanwhile is kept for the wait below.  A cover
+       * that fails to decode is logged once and left until a restart. */
+      pthread_mutex_unlock(&g_scanner_mutex);
+      (void)music_art_thumbs_make(&s_stopping);
+      pthread_mutex_lock(&g_scanner_mutex);
 
       /* Wait for next interval or signal */
       if (g_running && g_scan_interval_min > 0) {
@@ -261,6 +276,7 @@ int music_scanner_start(const char *music_dir, int scan_interval_min, const char
 
    /* Start scanner thread */
    g_running = true;
+   atomic_store(&s_stopping, false);
    g_initial_scan_complete = false;
    g_rescan_requested = false;
 
@@ -287,6 +303,7 @@ void music_scanner_stop(void) {
    }
 
    g_running = false;
+   atomic_store(&s_stopping, true);
    pthread_cond_signal(&g_scanner_cond);
 
    pthread_mutex_unlock(&g_scanner_mutex);

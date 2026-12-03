@@ -34,10 +34,11 @@ This document tracks all third-party dependencies used by the DAWN project.
 | libmosquitto | EPL/EDL | MQTT client |
 | libwebsockets | MIT | WebSocket server for WebUI |
 | pthread | LGPL | Threading |
-| MuPDF | AGPL-3.0 (dual-licensed AGPL/commercial) | PDF text extraction for document upload |
+| MuPDF | AGPL-3.0 (dual-licensed AGPL/commercial) | PDF text extraction for document upload; decoding album covers for their thumbnails (`src/audio/music_art_thumb.c`) |
 | libzip | BSD-3-Clause | DOCX ZIP archive reading |
 | libsodium | ISC | Encrypted credential/token storage (crypto_secretbox) |
 | libical | LGPL 2.1 / MPL 2.0 | iCalendar parsing, RRULE expansion, timezone handling |
+| libjpeg (libjpeg-turbo) | IJG / BSD-3-Clause / Zlib | Writing album art thumbnails (`src/audio/music_art_thumb.c`). Already a MuPDF dependency; linked directly for this. Install: `sudo apt install libjpeg-dev`. Without it (or MuPDF) thumbnails are off and full covers are served. |
 | GMime 3 (≥ 3.2) | LGPL 2.1 | Reading email: MIME parts, transfer encodings, charsets, address and RFC 2047/2231 header decoding (`src/tools/email_mime.c`, the only file that uses it). Required when the email tool is built (`DAWN_ENABLE_EMAIL_TOOL`, on by default). Brings `gobject-2.0`/`gio-2.0` and makes GLib a direct dependency. Install: `sudo apt install libgmime-3.0-dev` (runtime `libgmime-3.0-0`). It parses mail from any sender, so watch it for security updates. |
 | libxml2 | MIT | XML parsing (CalDAV PROPFIND/REPORT responses) |
 | freetype2 | FreeType (BSD-like) | MuPDF font rendering dependency |

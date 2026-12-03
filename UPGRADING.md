@@ -12,6 +12,21 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-01 — Music library re-scans once to find album art
+
+**What changed.** The music scanner now finds each local track's album art: the picture
+embedded in its tags, else one embedded in another track of its folder, else a cover image
+in its folder named `cover`, `front`, `folder`, `album` or `poster` (or Windows Media
+Player's `AlbumArt` files). Covers are kept in a `music_art` folder beside `music.db`.
+
+**What you need to do.** Nothing, but expect a **one-time slow scan**: on the first start
+after this upgrade, DAWN re-reads every local music file once, about a tenth longer than
+your original first scan (4,700 tracks on a USB disk: 6½ minutes against 6). Music keeps
+playing and searching meanwhile. The `music_art` folder takes a few tens of MB (38 MB for
+220 covers).
+
+---
+
 ## 2026-11-30 — Memory is always stored by the consolidator
 
 **What changed.** After a conversation ends, what DAWN extracted from it is now always stored

@@ -38,6 +38,7 @@
 #include "memory/memory_db.h"
 #include "memory/memory_db_aliases.h"
 #include "memory/memory_db_provenance.h"
+#include "memory/memory_graph.h"
 #include "memory/memory_import.h"
 #include "memory/memory_similarity.h"
 #include "utils/string_utils.h"
@@ -763,6 +764,7 @@ void handle_delete_memory_summary(ws_connection_t *conn, struct json_object *pay
       json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
       json_object_object_add(resp_payload, "message", json_object_new_string("Summary deleted"));
       session_withdraw_forgotten_async(conn->auth_user_id, true);
+      memory_graph_changed_notify(conn->auth_user_id);
       OLOG_INFO("WebUI: User %d deleted memory summary %lld", conn->auth_user_id,
                 (long long)summary_id);
    } else if (result == MEMORY_DB_NOT_FOUND) {
@@ -870,6 +872,7 @@ void handle_delete_memory_entity(ws_connection_t *conn, struct json_object *payl
       json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
       json_object_object_add(resp_payload, "message", json_object_new_string("Entity deleted"));
       session_withdraw_forgotten_async(conn->auth_user_id, false);
+      memory_graph_changed_notify(conn->auth_user_id);
       OLOG_INFO("WebUI: User %d deleted memory entity %lld", conn->auth_user_id,
                 (long long)entity_id);
    } else if (result == MEMORY_DB_NOT_FOUND) {
@@ -933,6 +936,7 @@ void handle_merge_memory_entities(ws_connection_t *conn, struct json_object *pay
    if (result == MEMORY_DB_SUCCESS) {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
       json_object_object_add(resp_payload, "message", json_object_new_string("Entities merged"));
+      memory_graph_changed_notify(conn->auth_user_id);
       OLOG_INFO("WebUI: User %d merged entity %lld into %lld", conn->auth_user_id,
                 (long long)source_id, (long long)target_id);
    } else if (result == MEMORY_DB_NOT_FOUND) {
@@ -1724,6 +1728,7 @@ void handle_import_memories(ws_connection_t *conn, struct json_object *payload) 
    json_object_put(response);
 
    if (commit) {
+      memory_graph_changed_notify(conn->auth_user_id);
       OLOG_INFO(
           "WebUI: User %d imported memories (format=%s, facts=%d, prefs=%d, dupes=%d, blocked=%d, "
           "failed=%d)",
@@ -1884,6 +1889,7 @@ void handle_entity_link_request(ws_connection_t *conn, struct json_object *paylo
       json_object_object_add(resp_payload, "link_id", json_object_new_int64(link_id));
       json_object_object_add(resp_payload, "source_entity_id", json_object_new_int64(source_id));
       json_object_object_add(resp_payload, "target_entity_id", json_object_new_int64(target_id));
+      memory_graph_changed_notify(conn->auth_user_id);
    } else {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
       json_object_object_add(resp_payload, "error",
@@ -1925,6 +1931,7 @@ void handle_entity_unlink_request(ws_connection_t *conn, struct json_object *pay
    if (rc == MEMORY_DB_SUCCESS) {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
       json_object_object_add(resp_payload, "link_id", json_object_new_int64(link_id));
+      memory_graph_changed_notify(conn->auth_user_id);
    } else if (rc == MEMORY_DB_NOT_FOUND) {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
       json_object_object_add(resp_payload, "error",
@@ -2003,5 +2010,8 @@ void handle_entity_proposal_resolve_request(ws_connection_t *conn, struct json_o
     * this was the last open proposal (or stays lit for remaining ones). */
    if (rc == MEMORY_DB_SUCCESS) {
       webui_broadcast_memory_proposals_changed(conn->auth_user_id);
+      if (approved) {
+         memory_graph_changed_notify(conn->auth_user_id);
+      }
    }
 }

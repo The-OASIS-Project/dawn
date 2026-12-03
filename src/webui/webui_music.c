@@ -239,13 +239,12 @@ static void send_state_to(ws_connection_t *conn,
    }
 
    if (has_track) {
-      struct json_object *track_obj = json_object_new_object();
-      json_object_object_add(track_obj, "path", json_object_new_string(st.track.path));
-      json_object_object_add(track_obj, "title", json_object_new_string(st.track.title));
-      json_object_object_add(track_obj, "artist", json_object_new_string(st.track.artist));
-      json_object_object_add(track_obj, "album", json_object_new_string(st.track.album));
-      json_object_object_add(track_obj, "duration_sec", json_object_new_int(st.track.duration_sec));
-      json_object_object_add(payload, "track", track_obj);
+      const char *path = st.track.path;
+      char art[1][MUSIC_ART_NAME_MAX];
+      music_db_get_arts(&path, 1, art);
+      json_object_object_add(payload, "track",
+                             webui_music_track_json(st.track.path, st.track.title, st.track.artist,
+                                                    st.track.album, st.track.duration_sec, art[0]));
    } else {
       json_object_object_add(payload, "track", NULL);
    }

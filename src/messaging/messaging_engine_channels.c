@@ -49,6 +49,7 @@
 #include "dawn_error.h"
 #include "logging.h"
 #include "memory/memory_db_consolidation.h"
+#include "memory/memory_graph.h"
 #include "messaging/messaging_engine.h"
 #include "messaging/messaging_engine_internal.h"
 #include "messaging/messaging_sender_gate.h"
@@ -293,8 +294,10 @@ int64_t resolve_channel_conversation_id(channel_ref_t *ref,
                       provider, (long long)existing);
          }
          for (int i = 0; i < batches.n; i++) {
-            memory_consolidation_batch_notify(user_id, 0, batches.ids[i]);
+            memory_consolidation_batch_notify(user_id, 0, batches.ids[i],
+                                              MEMORY_CONSOLIDATION_FORGOTTEN);
          }
+         memory_graph_changed_notify(user_id);
       }
       return existing;
    }
