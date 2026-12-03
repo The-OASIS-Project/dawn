@@ -2105,7 +2105,8 @@ merged into it:
 - `op`: `added` · `reinforced` · `merged` · `replaced` · `closed` · `linked` · `pref_set` ·
   `dropped` · `deferred` · `suggested_forget`.
 - `status`: `applied` · `proposed` (a link that became a merge proposal for the user to decide) ·
-  `undone` · `stale` (an undo found the row changed since; nothing was done) · `kept` (a dropped or
+  `undone` · `stale` (an undo found the row changed since and left it; every undo checks again, so
+  it may still be undone) · `kept` (a dropped or
   set-aside candidate the user kept) · `consumed` (a set-aside candidate a later batch took up) ·
   `expired` (a set-aside candidate past its 30 days).  There is no `forgotten` status: forgetting
   a fact removes every row naming it, so an acted-on suggestion leaves the list.
@@ -2122,12 +2123,12 @@ merged into it:
   `current` · `superseded` · `gone`, the counterpart now (computed when the list is built);
   absent when the op has none.
 - `sources`: on this batch's `added` or `reinforced` row of a fact a merge of this batch landed on:
-  the facts merged into it.  Absent otherwise (a merge into a stored fact the batch didn't touch
+  the facts merged into it, while those merges stand (an undone one drops out).  Absent otherwise (a merge into a stored fact the batch didn't touch
   has no row to carry it; its `merged` row names the fact kept).
 - `reason`: one line.  **Render it as text (`textContent`), never as markup.**  `reason_by` says
   who wrote it: `model` (the model's words: show them as such, e.g. "Model's reason:") or `dawn`
   (DAWN's own, e.g. "not reached"); absent with no reason, or on a row recorded before it was kept.
-- `action`: `undo` (an applied op that can be undone) · `keep` (an applied dropped candidate, or
+- `action`: `undo` (an applied or `stale` op that can be undone) · `keep` (an applied dropped candidate, or
   a set-aside one open or expired) · `forget` (an applied `suggested_forget`: send the existing
   `delete_memory_fact` with its `fact_id`, which records the forget) · `null`.
 - `text`, `target_text` and `reason` are cut when recorded, on a character boundary: 511, 511 and
@@ -2166,26 +2167,61 @@ doesn't exist and one that isn't the caller's answer the same: `"error": "Not fo
 `op_id` absent: every op of the batch that can be undone, the last applied first (a closed relation
 last, after the value that closed it).  An `op_id` that is present but not a number, `null`
 included, is "Not found", never the whole batch (so is a request with no `op_id` that had
-any `null` member).  Each op is checked against what it left; if anything else changed
-that row since (a later batch's op still in effect on the same fact, relation, link or
-preference, or, for a merge, on the fact kept; a merge onto a fact it added; another conversation
-teaching it; a restore), it is left as it is and marked `stale`.  A closed relation stays closed while another value of it is open.
+any `null` member).  An op undone alone takes with it, first, the later ops of its batch that
+landed on its fact (a merge into it, a replace by it: what its row shows as "Merged in"), all of
+it or nothing.  Each op is checked against what it left, afresh on every request:
+- anything else changed that row since (a merge onto a fact it added from outside the batch,
+  another conversation teaching it, an edit): it is left as it is and marked `stale`;
+- later work still stands on it (a later batch's op in effect on the same fact, relation, link or
+  preference, or, for a merge, on the fact kept; or such an op of its own batch not undone with
+  it): it is left as it is, not marked, and listed in `blocked`.  Once that work is undone, the
+  same request goes through.
+
+A closed relation stays closed while another value of it is open; while the fact that closed it is
+one the same batch added and that add stands, its undo is `blocked` (undo the add first: a
+whole-batch undo takes closes back last, so the batch's own value goes before them).  Restoring a
+merged or replaced fact (the Merged dialog, the memory tool) marks the batch op that retired it
+`undone`, takes back what the merge gave the fact kept (less the sources of conversations whose
+later batches still stand on it), and pushes `memory_batch`.
 What an undo removes is withdrawn from the conversations it was sent into, like a forget, but no
 forgotten record is made: memory may learn it again.  It waits for the user's running memory
 extraction, on a worker; the reply comes when it ends:
 ```json
 {
    "type": "undo_memory_batch_response",
-   "payload": {"batch_id": 412, "op_id": 9001, "status": "ok", "undone": [9001], "stale": [],
-               "error": null}
+   "payload": {"batch_id": 412, "op_id": 9001, "status": "ok", "undone": [9005, 9001],
+               "stale": [], "blocked": [], "error": null}
 }
 ```
+`undone`: every op undone, in order (an `op_id`'s own last, after the merges and replaces taken with
+it).  `stale`: ops found changed since; an id there may be an op other than the one asked for (a
+merge that landed on it, found changed, holds it in place: the one asked for is then in
+`blocked`).  `blocked`: ops left because later work stands on them.  `blocked_by`: present only
+when a later batch holds something back, the distinct later batches whose ops still stand on it,
+nearest first, at most 4, each with its conversation (`null` when it has none), so a client can
+take the user there (undo that one first):
+```json
+{
+   "type": "undo_memory_batch_response",
+   "payload": {"batch_id": 412, "op_id": 9001, "status": "stale", "undone": [], "stale": [],
+               "blocked": [9001], "blocked_by": [{"batch_id": 418, "conversation_id": 77}],
+               "error": "A later conversation built on this. Undo that one first."}
+}
+```
+A block within the batch itself (a later op of the same batch, or a close whose value is current)
+has no `blocked_by`.
 `status`: `ok` (everything asked for was undone; undoing again is `ok` too) · `partial` (a whole
-batch with some ops stale: `undone` and `stale` list them) · `stale` (nothing could be undone:
-"This memory changed since; nothing was undone.") · `error` ("Not found"; "This one can't be
+batch with some ops left: `undone`, `stale` and `blocked` list them) · `stale` (nothing could be
+undone; `error` says why: "This memory changed since; nothing was undone.", "A later
+conversation built on this. Undo that one first.", or "Something learned after this in the same
+conversation depends on it. Undo that first.") · `error` ("Not found"; "This one can't be
 undone."; "Couldn't undo this right now. Try again in a moment." when the extraction wait or the
 database refused, or an undo or keep of the user's is already running).  A batch or op that
 doesn't exist, or isn't the caller's, or an op named with another batch's id, is "Not found".
+`status: "stale"` is also the answer when nothing was undone because everything asked was blocked:
+tell the cases apart by the `stale` and `blocked` lists, not by `status` or the `error` text.
+A reply that undid nothing and found nothing changed (only `blocked`) gets no `memory_batch` push;
+otherwise the push for the batch comes before the reply.
 
 ##### `keep_memory_op`
 ```json
@@ -2215,7 +2251,7 @@ or an undo or keep of the user's is already running: nothing is stored then).
 {"type": "memory_batch", "payload": { }}
 ```
 The batch object, to every browser tab of the user, after a batch is recorded, after every undo or
-keep (before the reply), and after a fact one of its ops names is forgotten (a Forget from a
+keep that undid, marked or stored something (before the reply), and after a fact one of its ops names is forgotten (a Forget from a
 suggestion removes that row).  Replace a batch already shown by `batch_id`.
 
 A batch a forget removed (its conversation forgotten) comes as its id alone:

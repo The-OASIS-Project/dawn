@@ -37,14 +37,14 @@ extern "C" {
 
 typedef enum {
    MEMORY_CONSOLIDATION_UNDO_BATCH, /* every undoable op of the batch, the last first */
-   MEMORY_CONSOLIDATION_UNDO_OP,    /* one op */
+   MEMORY_CONSOLIDATION_UNDO_OP,    /* one op, with what of its batch landed on its fact */
    MEMORY_CONSOLIDATION_KEEP_OP,    /* store a candidate the batch set aside */
 } memory_consolidation_action_t;
 
 typedef enum {
    MEMORY_CONSOLIDATION_OK,        /* everything asked for was done */
-   MEMORY_CONSOLIDATION_PARTIAL,   /* a whole-batch undo: some ops changed since */
-   MEMORY_CONSOLIDATION_ALL_STALE, /* nothing could be undone: all changed since */
+   MEMORY_CONSOLIDATION_PARTIAL,   /* a whole-batch undo: some ops stayed (stale or blocked) */
+   MEMORY_CONSOLIDATION_ALL_STALE, /* nothing could be undone (error says why) */
    MEMORY_CONSOLIDATION_ERROR,     /* nothing done (error says why) */
 } memory_consolidation_status_t;
 
@@ -60,6 +60,11 @@ typedef struct {
    int n_undone;
    int64_t stale[MEMORY_CONSOLIDATION_OPS_MAX]; /* ops that changed since: left as they are */
    int n_stale;
+   int64_t blocked[MEMORY_CONSOLIDATION_OPS_MAX]; /* ops later work stands on: left as they are */
+   int n_blocked;
+   /* the later batches whose ops hold some of it back, nearest first */
+   memory_consolidation_blocker_t blocked_by[MEMORY_CONSOLIDATION_BLOCKERS_MAX];
+   int n_blocked_by;
    int64_t fact_id;   /* a Keep: the fact stored */
    const char *error; /* user-ready (static), NULL when nothing went wrong */
 } memory_consolidation_outcome_t;

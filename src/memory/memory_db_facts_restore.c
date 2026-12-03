@@ -30,6 +30,7 @@
 #include "auth/auth_db_internal.h"
 #include "logging.h"
 #include "memory/memory_db.h"
+#include "memory/memory_db_consolidation.h"
 #include "memory/memory_db_entities.h"
 #include "memory/memory_db_internal.h"
 #include "memory/memory_embeddings_internal.h"
@@ -276,16 +277,13 @@ int memory_db_fact_restore(int user_id, int64_t fact_id, memory_restore_result_t
       AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
+   /* The batch ops that retired it as it is now: their effect goes with the
+    * restore, so the record says undone (and they hold nothing in place). */
+   memory_consolidation_touched_t touched = { .n = 0 };
+   int rc = memory_db_consolidation_restored_locked(user_id, fact_id, &touched);
    int64_t keeper_id = 0;
-   int rc = memory_db_internal_fact_restore_locked(user_id, fact_id, &keeper_id, out);
-   /* The consolidation ops that retired it can't be undone now: restored and
-    * maybe retired again since, it isn't what they left. */
-   if (rc == MEMORY_DB_SUCCESS &&
-       memory_db_internal_exec_locked("UPDATE memory_consolidation_ops SET status = 'stale' WHERE "
-                                      "user_id = ?1 AND fact_id = ?2 AND op IN ('merged', "
-                                      "'replaced') AND status = 'applied'",
-                                      user_id, fact_id, 0) != SQLITE_DONE) {
-      rc = MEMORY_DB_FAILURE;
+   if (rc == MEMORY_DB_SUCCESS) {
+      rc = memory_db_internal_fact_restore_locked(user_id, fact_id, &keeper_id, out);
    }
    const bool committed = auth_db_txn_end_locked(rc == MEMORY_DB_SUCCESS ? AUTH_DB_SUCCESS
                                                                          : AUTH_DB_FAILURE,
@@ -298,6 +296,7 @@ int memory_db_fact_restore(int user_id, int64_t fact_id, memory_restore_result_t
    /* The fact cache holds current facts only: this one is current again.
     * Off the DB lock (a reload reads the DB under the cache's lock). */
    memory_embeddings_invalidate_cache_for_user(user_id);
+   memory_consolidation_touched_notify(user_id, &touched);
    OLOG_INFO("memory_db: user %d restored fact %lld (was superseded by %lld; %d relation(s) "
              "reopened)",
              user_id, (long long)fact_id, (long long)keeper_id, out->reopened);

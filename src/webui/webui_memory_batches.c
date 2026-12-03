@@ -80,14 +80,14 @@ static json_object *outside_from(int k) {
 }
 
 /* What a merge onto @p o's fact brought in: the batch's merged rows whose
- * keeper it is. */
+ * keeper it is, while they stand (not undone). */
 static json_object *sources_of(const memory_consolidation_op_row_t *o,
                                const memory_consolidation_op_row_t *rows,
                                int n) {
    json_object *arr = NULL;
    for (int i = 0; o->fact_id > 0 && i < n; i++) {
       if (!is(rows[i].op, "merged") || is(rows[i].status, "refused") ||
-          rows[i].other_fact_id != o->fact_id || &rows[i] == o) {
+          is(rows[i].status, "undone") || rows[i].other_fact_id != o->fact_id || &rows[i] == o) {
          continue;
       }
       if (!arr) {
@@ -346,6 +346,20 @@ json_object *webui_memory_batch_outcome_payload(const memory_consolidation_outco
    } else {
       json_object_object_add(out, "undone", id_array(io->undone, io->n_undone));
       json_object_object_add(out, "stale", id_array(io->stale, io->n_stale));
+      json_object_object_add(out, "blocked", id_array(io->blocked, io->n_blocked));
+      /* Where to take the user: the later batches holding something back. */
+      if (io->n_blocked_by > 0) {
+         json_object *by = json_object_new_array();
+         for (int i = 0; i < io->n_blocked_by; i++) {
+            json_object *b = json_object_new_object();
+            json_object_object_add(b, "batch_id",
+                                   json_object_new_int64(io->blocked_by[i].batch_id));
+            json_object_object_add(b, "conversation_id",
+                                   id_or_null(io->blocked_by[i].conversation_id));
+            json_object_array_add(by, b);
+         }
+         json_object_object_add(out, "blocked_by", by);
+      }
    }
    json_object_object_add(out, "error", io->error ? json_object_new_string(io->error) : NULL);
    return out;

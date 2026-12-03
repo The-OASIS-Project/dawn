@@ -1084,6 +1084,235 @@ int memory_db_consolidation_expire_deferred(int64_t older_than, int *count_out) 
    return rc == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
 }
 
+int memory_db_consolidation_mark_locked(int user_id,
+                                        int64_t batch_id,
+                                        int64_t op_id,
+                                        const char *status) {
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(s_db.db,
+                               "UPDATE memory_consolidation_ops SET status = ?4, undone_at = ?5 "
+                               "WHERE id = ?1 AND batch_id = ?2 AND user_id = ?3",
+                               -1, &st, NULL);
+   if (rc == SQLITE_OK) {
+      sqlite3_bind_int64(st, 1, op_id);
+      sqlite3_bind_int64(st, 2, batch_id);
+      sqlite3_bind_int(st, 3, user_id);
+      sqlite3_bind_text(st, 4, status, -1, SQLITE_STATIC);
+      sqlite3_bind_int64(st, 5, (int64_t)time(NULL));
+      rc = sqlite3_step(st);
+   }
+   sqlite3_finalize(st);
+   if (rc != SQLITE_DONE) {
+      return MEMORY_DB_FAILURE;
+   }
+   /* The batch is undone when all of it is: nothing left applied or found
+    * changed since. */
+   return memory_db_internal_exec_locked(
+              "UPDATE memory_consolidation_batches SET undone_at = strftime('%s', 'now') WHERE id "
+              "= "
+              "?2 AND user_id = ?1 AND undone_at IS NULL AND NOT EXISTS (SELECT 1 FROM "
+              "memory_consolidation_ops o WHERE o.batch_id = ?2 AND o.status IN ('applied', "
+              "'stale') AND o.op IN (" MEMORY_CONSOLIDATION_UNDOABLE_SQL ")) AND EXISTS (SELECT 1 "
+              "FROM memory_consolidation_ops o WHERE o.batch_id = ?2 AND o.status = 'undone')",
+              user_id, batch_id, 0) == SQLITE_DONE
+              ? MEMORY_DB_SUCCESS
+              : MEMORY_DB_FAILURE;
+}
+
+int memory_db_consolidation_merge_back_locked(int user_id,
+                                              int64_t op_id,
+                                              int64_t keeper,
+                                              const int64_t *keep,
+                                              int n_keep) {
+   /* The sources first, less @p keep (0 binds match no conversation). */
+   _Static_assert(MEMORY_CONSOLIDATION_BLOCKERS_MAX == 4, "one ?4..?7 bind per kept conversation");
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(
+       s_db.db,
+       "DELETE FROM memory_fact_sources WHERE fact_id = ?2 AND fact_id IN (SELECT id FROM "
+       "memory_facts WHERE id = ?2 AND user_id = ?1) AND conversation_id IN (SELECT j.value "
+       "FROM memory_consolidation_ops o, json_each(o.pre_image, '$.added_sources') j WHERE "
+       "o.id = ?3 AND o.user_id = ?1 AND o.op = 'merged') AND conversation_id NOT IN (?4, ?5, "
+       "?6, ?7)",
+       -1, &st, NULL);
+   if (rc == SQLITE_OK) {
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, keeper);
+      sqlite3_bind_int64(st, 3, op_id);
+      for (int i = 0; i < MEMORY_CONSOLIDATION_BLOCKERS_MAX; i++) {
+         sqlite3_bind_int64(st, 4 + i, keep && i < n_keep ? keep[i] : 0);
+      }
+      rc = sqlite3_step(st);
+   }
+   sqlite3_finalize(st);
+   /* The keeper's outside kind is left alone: a batch's merge never changes
+    * it (it joins only items of one class), and putting it back could
+    * un-taint what a later merge outside the record made tainted. */
+   const bool ok =
+       rc == SQLITE_DONE &&
+       memory_db_internal_exec_locked(
+           "UPDATE memory_facts SET origin_unsourced = (SELECT COALESCE(json_extract(pre_image, "
+           "'$.keeper_origin_unsourced'), 0) FROM memory_consolidation_ops WHERE id = ?3) WHERE "
+           "user_id = ?1 AND id = ?2 AND EXISTS (SELECT 1 FROM memory_consolidation_ops o WHERE "
+           "o.id = ?3 AND o.user_id = ?1 AND o.op = 'merged' AND json_type(o.post_image, "
+           "'$.keeper_origin_unsourced') IS NOT NULL AND json_extract(o.post_image, "
+           "'$.keeper_origin_unsourced') != COALESCE(json_extract(o.pre_image, "
+           "'$.keeper_origin_unsourced'), 0) AND memory_facts.origin_unsourced = "
+           "json_extract(o.post_image, '$.keeper_origin_unsourced'))",
+           user_id, keeper, op_id) == SQLITE_DONE;
+   return ok ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+}
+
+/* An op recorded after ?2 (batch ?3, seq ?9) and still in effect: of another
+ * batch, or of the same one after it in the order the batch's undo takes back
+ * (seq, then id, last first), so one undone alone sees its batch's later work
+ * too.  A closed relation of the batch doesn't count: the batch's undo takes
+ * it back last.  In effect: applied, or left as it was when an undo found it
+ * changed; a merge or replace only while its fact is still retired into the
+ * other (restored since, nothing of it stands). */
+#define LATER_OP                                                                               \
+   "l.status IN ('applied', 'stale') AND l.op != 'suggested_forget' AND ((l.id > ?2 AND "      \
+   "l.batch_id != ?3) OR (l.batch_id = ?3 AND l.op != 'closed' AND l.op IN "                   \
+   "(" MEMORY_CONSOLIDATION_UNDOABLE_SQL ") AND (l.seq > ?9 OR (l.seq = ?9 AND l.id > ?2)))) " \
+   "AND (l.op NOT IN ('merged', 'replaced') OR EXISTS (SELECT 1 FROM memory_facts mf WHERE "   \
+   "mf.id = l.fact_id AND mf.superseded_by = l.other_fact_id))"
+
+/* The batch of an op LATER_OP finds. */
+#define LATER_BATCH "SELECT l.batch_id AS b FROM memory_consolidation_ops l WHERE "
+
+/* One indexed probe per kind (idx_mco_fact, idx_mco_other, idx_mco_rel); a
+ * link or preference reads the ops after @p o. */
+int memory_db_consolidation_later_work_locked(int user_id,
+                                              const memory_consolidation_op_row_t *o,
+                                              const char *category,
+                                              int *blocked,
+                                              memory_consolidation_undone_t *out) {
+   *blocked = 0;
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(
+       s_db.db,
+       "SELECT DISTINCT u.b, COALESCE(mb.conversation_id, 0) FROM (" LATER_BATCH "?4 > 0 AND "
+       "l.user_id = ?1 AND l.fact_id IN (?4, ?8) AND " LATER_OP " UNION ALL " LATER_BATCH "?4 > 0 "
+       "AND l.user_id = ?1 AND l.other_fact_id IN (?4, ?8) AND " LATER_OP " UNION ALL " LATER_BATCH
+       "?5 > 0 AND l.user_id = ?1 AND l.relation_id = ?5 AND " LATER_OP " UNION ALL " LATER_BATCH
+       "?6 > 0 AND " LATER_OP " AND +l.user_id = ?1 AND l.link_id = ?6 UNION ALL " LATER_BATCH
+       "?7 IS NOT NULL AND " LATER_OP " AND +l.user_id = ?1 AND l.op = 'pref_set' AND "
+       "json_extract(l.post_image, '$.category') = ?7) u LEFT JOIN memory_consolidation_batches "
+       "mb ON mb.id = u.b ORDER BY u.b",
+       -1, &st, NULL);
+   if (rc == SQLITE_OK) {
+      const bool pref = strcmp(o->op, "pref_set") == 0;
+      const int64_t fact = pref ? 0 : o->fact_id;
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, o->id);
+      sqlite3_bind_int64(st, 3, o->batch_id);
+      sqlite3_bind_int64(st, 4, fact);
+      sqlite3_bind_int64(st, 5, o->relation_id);
+      sqlite3_bind_int64(st, 6, o->link_id);
+      if (pref && category) {
+         sqlite3_bind_text(st, 7, category, -1, SQLITE_TRANSIENT);
+      } else {
+         sqlite3_bind_null(st, 7);
+      }
+      /* A merge's undo also takes back what it gave the fact kept. */
+      sqlite3_bind_int64(
+          st, 8, strcmp(o->op, "merged") == 0 && o->other_fact_id > 0 ? o->other_fact_id : fact);
+      sqlite3_bind_int(st, 9, o->seq);
+      while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+         if (sqlite3_column_int64(st, 0) == o->batch_id) {
+            *blocked = *blocked ? *blocked : MEMORY_CONSOLIDATION_BLOCKED;
+            continue;
+         }
+         *blocked = MEMORY_CONSOLIDATION_BLOCKED_LATER;
+         if (out && out->n_blocked_by < MEMORY_CONSOLIDATION_BLOCKERS_MAX) {
+            out->blocked_by[out->n_blocked_by].batch_id = sqlite3_column_int64(st, 0);
+            out->blocked_by[out->n_blocked_by++].conversation_id = sqlite3_column_int64(st, 1);
+         }
+      }
+   }
+   sqlite3_finalize(st);
+   return rc == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+}
+
+
+/* Batch ops a restore marks for one fact: one, or a few recorded over each other. */
+#define RESTORED_OPS_MAX 8
+
+int memory_db_consolidation_restored_locked(int user_id,
+                                            int64_t fact_id,
+                                            memory_consolidation_touched_t *touched) {
+   /* The ops whose retirement of the fact is the one in place: one, or a
+    * few recorded over each other; the newest first, so an older one's probe
+    * doesn't count a newer one marked here. */
+   struct {
+      int64_t id;
+      int64_t batch_id;
+      int64_t keeper;
+      int seq;
+      bool merge;
+   } found[RESTORED_OPS_MAX];
+   int n = 0;
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(
+       s_db.db,
+       "SELECT o.id, o.batch_id, o.other_fact_id, o.op = 'merged', o.seq FROM "
+       "memory_consolidation_ops o JOIN memory_facts f ON f.id = o.fact_id "
+       "AND f.user_id = o.user_id WHERE o.user_id = ?1 AND o.fact_id = ?2 "
+       "AND o.op IN ('merged', 'replaced') AND o.status IN ('applied', "
+       "'stale') AND f.superseded_by = o.other_fact_id ORDER BY o.id "
+       "DESC",
+       -1, &st, NULL);
+   if (rc == SQLITE_OK) {
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, fact_id);
+      while ((rc = sqlite3_step(st)) == SQLITE_ROW && n < RESTORED_OPS_MAX) {
+         found[n].id = sqlite3_column_int64(st, 0);
+         found[n].batch_id = sqlite3_column_int64(st, 1);
+         found[n].keeper = sqlite3_column_int64(st, 2);
+         found[n].merge = sqlite3_column_int(st, 3) != 0;
+         found[n++].seq = sqlite3_column_int(st, 4);
+      }
+   }
+   sqlite3_finalize(st);
+   if (rc == SQLITE_ROW) {
+      OLOG_WARNING("memory_db: user %d fact %lld retired by more than %d batch ops; the rest stay "
+                   "open",
+                   user_id, (long long)fact_id, RESTORED_OPS_MAX);
+   }
+   int ok = rc == SQLITE_DONE || rc == SQLITE_ROW ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+   for (int i = 0; ok == MEMORY_DB_SUCCESS && i < n; i++) {
+      /* What the merge gave the fact kept is taken back, less the
+       * conversations of later batches whose work still stands on it: the
+       * fact was said again there, so that source is its own.  A later op of
+       * the merge's own batch keeps none. */
+      if (found[i].merge) {
+         int stands = 0;
+         memory_consolidation_undone_t later = { 0 };
+         memory_consolidation_op_row_t o = { .id = found[i].id,
+                                             .batch_id = found[i].batch_id,
+                                             .seq = found[i].seq,
+                                             .op = "merged",
+                                             .fact_id = fact_id,
+                                             .other_fact_id = found[i].keeper };
+         ok = memory_db_consolidation_later_work_locked(user_id, &o, NULL, &stands, &later);
+         int64_t keep[MEMORY_CONSOLIDATION_BLOCKERS_MAX];
+         for (int k = 0; k < later.n_blocked_by; k++) {
+            keep[k] = later.blocked_by[k].conversation_id;
+         }
+         if (ok == MEMORY_DB_SUCCESS) {
+            ok = memory_db_consolidation_merge_back_locked(user_id, found[i].id, found[i].keeper,
+                                                           keep, later.n_blocked_by);
+         }
+      }
+      if (ok == MEMORY_DB_SUCCESS) {
+         ok = memory_db_consolidation_mark_locked(user_id, found[i].batch_id, found[i].id,
+                                                  "undone");
+      }
+      touched_add(touched, found[i].batch_id);
+   }
+   return ok;
+}
+
 char *memory_db_consolidation_merge_image(int user_id, int64_t from, int64_t into) {
    AUTH_DB_LOCK_OR_RETURN(NULL);
    sqlite3_stmt *st = NULL;
