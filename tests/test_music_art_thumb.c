@@ -292,19 +292,23 @@ static void test_gif_skipped(void) {
    TEST_ASSERT_FALSE(thumb_size(name, MUSIC_ART_THUMB_SMALL, &w, &h));
 }
 
-/* A JPEG whose EXIF data says to rotate it gets no thumbnails (they would be
- * sideways; browsers show the full cover upright) */
-static void test_exif_rotated_skipped(void) {
-   /* APP1: "Exif", a little-endian TIFF header, one IFD entry Orientation = 6 */
-   static const uint8_t exif[] = { 'E', 'x', 'i', 'f', 0,    0,    'I', 'I', 42, 0, 8, 0,
-                                   0,   0,   1,   0,   0x12, 0x01, 3,   0,   1,  0, 0, 0,
-                                   6,   0,   0,   0,   0,    0,    0,   0,   0,  0 };
-   enum {
-      W = 200,
-      H = 100
-   };
-   static unsigned char rgb[W * H * 3];
-   memset(rgb, 120, sizeof(rgb));
+/* Store a w x h JPEG of a diagonal gradient as a cover, with @p app1 (EXIF
+ * data, or NULL) as its APP1 marker; its art name in @p name */
+static void cover_jpeg(int w,
+                       int h,
+                       const uint8_t *app1,
+                       unsigned app1_len,
+                       char name[MUSIC_ART_NAME_MAX]) {
+   unsigned char *rgb = malloc((size_t)w * (size_t)h * 3);
+   TEST_ASSERT_NOT_NULL(rgb);
+   for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+         unsigned char *px = rgb + ((size_t)y * (size_t)w + (size_t)x) * 3;
+         px[0] = (unsigned char)(x * 255 / w);
+         px[1] = (unsigned char)(y * 255 / h);
+         px[2] = 99;
+      }
+   }
    struct jpeg_compress_struct c;
    struct jpeg_error_mgr err;
    unsigned char *jpg = NULL;
@@ -312,23 +316,53 @@ static void test_exif_rotated_skipped(void) {
    c.err = jpeg_std_error(&err);
    jpeg_create_compress(&c);
    jpeg_mem_dest(&c, &jpg, &len);
-   c.image_width = W;
-   c.image_height = H;
+   c.image_width = (JDIMENSION)w;
+   c.image_height = (JDIMENSION)h;
    c.input_components = 3;
    c.in_color_space = JCS_RGB;
    jpeg_set_defaults(&c);
    jpeg_start_compress(&c, TRUE);
-   jpeg_write_marker(&c, JPEG_APP0 + 1, exif, sizeof(exif));
-   while (c.next_scanline < H) {
-      JSAMPROW row = rgb + c.next_scanline * W * 3;
+   if (app1) {
+      jpeg_write_marker(&c, JPEG_APP0 + 1, app1, app1_len);
+   }
+   while (c.next_scanline < c.image_height) {
+      JSAMPROW row = rgb + (size_t)c.next_scanline * (size_t)w * 3;
       jpeg_write_scanlines(&c, &row, 1);
    }
    jpeg_finish_compress(&c);
    jpeg_destroy_compress(&c);
-
-   char name[MUSIC_ART_NAME_MAX];
+   free(rgb);
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_store(jpg, len, name));
    free(jpg);
+}
+
+/* A JPEG cover, the common case: both sizes made, aspect kept, written as
+ * JPEG (the reduced decode isn't pinned here: the sizes come out the same) */
+static void test_jpeg_cover(void) {
+   char name[MUSIC_ART_NAME_MAX];
+   cover_jpeg(999, 601, NULL, 0, name);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumbs_make(NULL));
+   int w = 0, h = 0;
+   const char *ext = NULL;
+   TEST_ASSERT_TRUE(thumb_size_ext(name, MUSIC_ART_THUMB_SMALL, &w, &h, &ext));
+   TEST_ASSERT_EQUAL_STRING("jpg", ext);
+   TEST_ASSERT_EQUAL_INT(64, w);
+   TEST_ASSERT_EQUAL_INT(39, h); /* 601 * 64 / 999, rounded */
+   TEST_ASSERT_TRUE(thumb_size_ext(name, MUSIC_ART_THUMB_LARGE, &w, &h, &ext));
+   TEST_ASSERT_EQUAL_STRING("jpg", ext);
+   TEST_ASSERT_EQUAL_INT(128, w);
+   TEST_ASSERT_EQUAL_INT(77, h); /* 601 * 128 / 999, rounded */
+}
+
+/* A JPEG whose EXIF data says to rotate it gets no thumbnails (they would be
+ * sideways; browsers show the full cover upright) */
+static void test_exif_rotated_skipped(void) {
+   /* APP1: "Exif", a little-endian TIFF header, one IFD entry Orientation = 6 */
+   static const uint8_t exif[] = { 'E', 'x', 'i', 'f', 0,    0,    'I', 'I', 42, 0, 8, 0,
+                                   0,   0,   1,   0,   0x12, 0x01, 3,   0,   1,  0, 0, 0,
+                                   6,   0,   0,   0,   0,    0,    0,   0,   0,  0 };
+   char name[MUSIC_ART_NAME_MAX];
+   cover_jpeg(200, 100, exif, sizeof(exif), name);
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumbs_make(NULL));
    int w = 0, h = 0;
    TEST_ASSERT_FALSE(thumb_size(name, MUSIC_ART_THUMB_SMALL, &w, &h));
@@ -365,6 +399,7 @@ int main(void) {
    RUN_TEST(test_decode_budget);
    RUN_TEST(test_rgba_png);
    RUN_TEST(test_gif_skipped);
+   RUN_TEST(test_jpeg_cover);
    RUN_TEST(test_exif_rotated_skipped);
    RUN_TEST(test_corrupt_cover);
    RUN_TEST(test_stop_flag);
