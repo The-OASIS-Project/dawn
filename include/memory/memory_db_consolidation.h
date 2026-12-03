@@ -244,7 +244,7 @@ void memory_db_consolidation_ops_free(memory_consolidation_op_row_t *rows, int n
 /** What happened to a batch, for its notify. */
 typedef enum {
    MEMORY_CONSOLIDATION_RECORDED,  /**< the batch was recorded */
-   MEMORY_CONSOLIDATION_UNDONE,    /**< an undo of the user's, or a restore of a fact it merged */
+   MEMORY_CONSOLIDATION_UNDONE,    /**< an undo of the user's, or a restore of a fact it retired */
    MEMORY_CONSOLIDATION_KEPT,      /**< a Keep of the user's */
    MEMORY_CONSOLIDATION_FORGOTTEN, /**< a forget removed rows (or the batch) */
    MEMORY_CONSOLIDATION_DELETED,   /**< a preference or entity delete removed rows */

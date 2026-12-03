@@ -271,7 +271,9 @@ void memory_consolidation_run(memory_consolidation_outcome_t *io) {
                                         keep ? MEMORY_CONSOLIDATION_KEPT
                                              : MEMORY_CONSOLIDATION_UNDONE);
    }
-   if (changed) {
+   /* The graph only when memory changed: an op found changed since is marked
+    * in its batch and nothing else. */
+   if (io->n_undone > 0 || (keep && io->fact_id > 0)) {
       memory_graph_changed_notify(io->user_id);
    }
    OLOG_INFO("memory_consolidation: user %d %s batch %lld op %lld: %s (%d undone, %d stale, %d "

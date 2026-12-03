@@ -2264,7 +2264,7 @@ A batch a forget removed (its conversation forgotten) comes as its id alone:
 Drop it (its row and its conversation marker) wherever it is shown.
 
 With `memory_graph`, the payload carries `change`, what happened: `recorded` (a batch was
-recorded) · `undone` (an undo, or a restore of a fact one of its merges retired) · `kept` (a Keep) · `forgotten` (a forget, a conversation made
+recorded) · `undone` (an undo, or a restore of a fact one of its merges or replaces retired) · `kept` (a Keep) · `forgotten` (a forget, a conversation made
 private or deleted, removed rows of it) · `deleted` (a preference or entity delete removed rows
 of it) · `removed` (the batch is gone: always with `removed: true`, whatever removed it).
 
