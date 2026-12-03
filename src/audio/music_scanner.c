@@ -36,6 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "audio/music_art_thumb.h"
 #include "audio/music_db.h"
 #include "audio/music_source.h"
 #include "core/path_utils.h"
@@ -142,6 +143,14 @@ static void *scanner_thread_func(void *arg) {
 
       /* Clear any pending rescan request that accumulated during this scan */
       g_rescan_requested = false;
+
+      /* Thumbnails after the sweep, so only covers in use get them, and after
+       * the cycle is marked done: the first pass over a library takes seconds,
+       * and a rescan asked for meanwhile is kept for the wait below.  A cover
+       * that fails to decode is logged once and left until a restart. */
+      pthread_mutex_unlock(&g_scanner_mutex);
+      (void)music_art_thumbs_make(&s_stopping);
+      pthread_mutex_lock(&g_scanner_mutex);
 
       /* Wait for next interval or signal */
       if (g_running && g_scan_interval_min > 0) {

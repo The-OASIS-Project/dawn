@@ -109,6 +109,7 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `music_art_sizes` | 2026-12-02 | `GET /api/music/art/<art>` takes `?size=64` or `?size=128`: that thumbnail (longest edge at most that size, never upscaled), or the cover itself where its file is smaller, once the daemon has made it (see Music, Album art). Without it, a daemon ignores `size` and serves the full cover. |
 | `context_items` | 2026-12-01 | `context_injection` and `load_conversation_response` carry `context_items`, every memory item the model's context holds for the conversation, and the daemon pushes `context_items_changed` when that set changes without a turn (see Server Messages, `context_items_changed`). Without it, only the items of the latest `context_injection` are known. |
 | `memory_graph` | 2026-11-30 | The daemon answers `get_memory_graph` (the user's memory as ids and links; `MEMORY_DISABLED` while memory is off) and pushes `memory_graph_changed` and `memory_learned` (see Memory Management, Memory graph); `memory_batch` carries `change`, and its ops with a fact carry `subject_entity_id`. Without it, read the panel's lists and treat a `memory_batch` as "something changed". |
 | `login_expiry` | 2026-11-25 | A login ends about a week (6 to 7 days) after its last use (a message the user's own action sent; heartbeats, reconnects and automatic requests don't count), never more than 30 days after sign-in; `expires_at` (epoch seconds) is on the `session` frame, every `pong`, `GET /api/auth/status` and a `login_expiry` frame when use moves it. See How long a login lasts. |
@@ -5514,6 +5515,22 @@ changes whenever the picture does.
 - `400` for a name that isn't one, `404` for a cover the library no longer uses (it
   was replaced or its tracks removed); show no cover then.
 - An album item's cover is its playing copy's, else another copy's of the same album.
+- **Thumbnails** (feature `music_art_sizes`): add `?size=64` (list rows) or `?size=128`
+  (a small now-playing slot), alongside `app=` as `&size=`. The reply is the thumbnail,
+  cached for good: at most that size on its longest edge, aspect kept, never upscaled, a
+  JPEG, or a PNG where the cover has transparency. Where the cover's own file is smaller
+  than its thumbnail, the reply is the cover itself (also for good), which can be larger
+  than that size in pixels: scale every reply to the slot. **Take the reply's type from
+  its `Content-Type`**, not from the name's extension.
+- Only JPEG and PNG covers get thumbnails; any other (WebP, GIF, BMP) is always the full
+  cover, for good. The daemon makes thumbnails in its music scan, so for a cover it
+  hasn't reached yet, one it can't decode, or any other `size`, the reply is the full
+  cover with `Cache-Control: private, max-age=3600`: ask again later and the thumbnail
+  replaces it. Without the flag, the daemon ignores `size` and every reply is the full
+  cover.
+- A client that also gives the cover to the OS media controls (MediaSession) should show
+  the full cover in its now-playing slot too: one download serves both, as the WebUI
+  does.
 
 #### `music_position`
 Periodic playback position update.

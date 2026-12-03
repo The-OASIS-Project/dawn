@@ -40,6 +40,10 @@ extern "C" {
 /** An art name, "<hash>.<ext>", with its NUL */
 #define MUSIC_ART_NAME_MAX 40
 
+/** Thumbnail sizes, in pixels on the longest edge (served with ?size=) */
+#define MUSIC_ART_THUMB_SMALL 64
+#define MUSIC_ART_THUMB_LARGE 128
+
 /** music_art_from_folder(): the folder has no cover */
 #define MUSIC_ART_NONE 2
 
@@ -130,7 +134,19 @@ bool music_art_is_cover_name(const char *fname);
 int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]);
 
 /**
- * @brief Remove cached images no track names (and any half-written file)
+ * @brief Read a cached cover whole (at most AUDIO_PICTURE_MAX_BYTES)
+ *
+ * @param name The cover's art name
+ * @param data_out Its bytes, malloc'd (free() them); NULL unless SUCCESS
+ * @param len_out Their length
+ * @return SUCCESS, MUSIC_ART_SKIPPED (not a regular file, empty or too large),
+ *         or FAILURE (a bad name, or it can't be read now)
+ */
+int music_art_read(const char *name, uint8_t **data_out, size_t *len_out);
+
+/**
+ * @brief Remove cached images no track names, with their thumbnails (and any
+ *        half-written file)
  *
  * Call on the thread that stores art, with no store in progress.
  *
@@ -140,6 +156,81 @@ int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]);
  * @return SUCCESS, or FAILURE if the cache can't be read
  */
 int music_art_sweep(const char *const *in_use, size_t count, int *removed_out);
+
+/**
+ * @brief Whether @p size is a thumbnail size (MUSIC_ART_THUMB_SMALL or _LARGE)
+ *
+ * @param size A size in pixels
+ */
+bool music_art_thumb_size_ok(int size);
+
+/**
+ * @brief Whether a cover gets thumbnails: JPEG and PNG do.  Others (WebP, which
+ *        MuPDF can't read; GIF and BMP, rare as covers and decoded by MuPDF's
+ *        own older loaders) are served whole, and so is every cover in a build
+ *        without MuPDF or libjpeg (no HAVE_ART_THUMBS).
+ *
+ * @param name The cover's art name
+ */
+bool music_art_has_thumbs(const char *name);
+
+/**
+ * @brief A cover's thumbnail path: "<cache>/<xx>/<hash>.t<size>.<ext>"
+ *
+ * @param name The cover's art name
+ * @param size A thumbnail size
+ * @param ext "jpg" (an opaque cover's) or "png" (one with transparency)
+ * @param out The path
+ * @param out_size Its buffer's size
+ * @return SUCCESS, or FAILURE for a bad name, size or format, or no cache
+ */
+int music_art_thumb_path(const char *name, int size, const char *ext, char *out, size_t out_size);
+
+/**
+ * @brief The cover's thumbnail of @p size that exists, if one does
+ *
+ * @param name The cover's art name
+ * @param size A thumbnail size
+ * @param out Its path
+ * @param out_size Its buffer's size
+ * @param ext_out Its format ("jpg" or "png"; may be NULL)
+ * @return SUCCESS, MUSIC_ART_NONE when there is none, or FAILURE for a bad name
+ *         or size
+ */
+int music_art_thumb_find(const char *name,
+                         int size,
+                         char *out,
+                         size_t out_size,
+                         const char **ext_out);
+
+/**
+ * @brief Store a cover's thumbnail (written whole before it gets its name)
+ *
+ * Call on the thread that stores art.  A thumbnail already there is kept: one
+ * is made the same way from the same cover, so a change to how thumbnails are
+ * made must change their names.
+ *
+ * @param name The cover's art name
+ * @param size A thumbnail size
+ * @param ext Its format: "jpg" or "png"
+ * @param data The thumbnail
+ * @param len Its length
+ * @return SUCCESS or FAILURE (logged)
+ */
+int music_art_store_thumb(const char *name,
+                          int size,
+                          const char *ext,
+                          const uint8_t *data,
+                          size_t len);
+
+/**
+ * @brief Call @p fn with each cover in the cache (not thumbnails), in no order
+ *
+ * @param fn Called with the art name; a return other than SUCCESS stops the walk
+ * @param ctx Passed to @p fn
+ * @return SUCCESS, or FAILURE if the cache can't be read
+ */
+int music_art_each(int (*fn)(const char *name, void *ctx), void *ctx);
 
 #ifdef __cplusplus
 }

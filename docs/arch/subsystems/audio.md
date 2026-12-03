@@ -94,9 +94,28 @@ Part of the [D.A.W.N. architecture](../../../ARCHITECTURE.md) — see the main d
 - **music_scanner.c/h**: Background music library scanner
    - Dedicated thread for non-blocking scans
    - Configurable scan interval (default: 60 minutes)
-   - Scans local files and syncs Plex library in each cycle
+   - Scans local files and syncs Plex library in each cycle, then sweeps the art cache and
+     makes missing thumbnails (after the cycle is marked complete)
    - Manual rescan trigger via admin socket
    - Mutex/condvar synchronization for thread safety
+
+- **Album art** (`music_art.c`, `music_db_art.c`, `music_art_thumb.c`, `music_art_scale.c`)
+   - Cache beside `music.db`: `music_art/<first two hex>/<hash>.<ext>`, named by a hash of the
+     image's bytes (so a cover shared by an album's tracks is stored once and a name never
+     changes meaning); tracks hold the name in `music_metadata.art`
+   - Local scan: a track's embedded picture, else another track's in its folder, else a cover
+     file by name (`cover`, `front`, `folder`, ...), else its album folder's for a disc folder;
+     never an arbitrary image. A folder's art signature (`music_folders`) makes a cover added or
+     replaced in place reach its tracks
+   - Plex: each album's `parentThumb`, fetched once at 1000 px through `/photo/:/transcode`
+   - The sweep at the end of each cycle removes images no track names (from a complete list only)
+   - Thumbnails: each JPEG or PNG cover gets 64 and 128 px versions on its longest edge beside it
+     (`<hash>.t<size>.jpg`, or `.png` with transparency), made by the scanner thread with MuPDF
+     (decode, sides over 8192 px refused, allocations capped at 256 MB) and libjpeg; a cover
+     that fails to decode is left until a restart
+   - Served at `GET /api/music/art/<art>` (`webui_images.c`), `?size=64|128` for a thumbnail;
+     the wire contract is in `docs/WEBSOCKET_PROTOCOL.md`, Album art. Cover lookups for queue
+     frames use a read-only connection of their own (`music_db_art.c`)
 
 - **plex_client.c/h**: Plex Media Server REST API client
    - Authentication via X-Plex-Token header

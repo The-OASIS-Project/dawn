@@ -490,6 +490,35 @@ int webui_images_handle_download(struct lws *wsi, const char *image_id, int user
    return serve_image_file(wsi, filepath, mime_type, "private, max-age=31536000");
 }
 
+/* A size argument longer than this isn't one */
+#define ART_SIZE_ARG_MAX 16
+/* The cache lifetime of a full cover served in place of a thumbnail */
+#define ART_FALLBACK_CACHE "private, max-age=3600"
+/* A cover's, or a thumbnail's: its name never changes meaning */
+#define ART_IMMUTABLE_CACHE "private, max-age=31536000, immutable"
+
+/* The request's size= argument: true when there is one (*size_out 0 when it
+ * isn't a number).  Each argument is read whole, as the app= one is. */
+static bool art_size_arg(struct lws *wsi, int *size_out) {
+   *size_out = 0;
+   for (int i = 0;; i++) {
+      int len = lws_hdr_fragment_length(wsi, WSI_TOKEN_HTTP_URI_ARGS, i);
+      if (len <= 0) {
+         return false;
+      }
+      char arg[ART_SIZE_ARG_MAX];
+      if (len >= (int)sizeof(arg) ||
+          lws_hdr_copy_fragment(wsi, arg, sizeof(arg), WSI_TOKEN_HTTP_URI_ARGS, i) < 0 ||
+          strncmp(arg, "size=", 5) != 0) {
+         continue;
+      }
+      char *end = NULL;
+      long v = strtol(arg + 5, &end, 10);
+      *size_out = (end != arg + 5 && *end == '\0' && v > 0 && v <= INT_MAX) ? (int)v : 0;
+      return true;
+   }
+}
+
 int webui_music_art_handle_download(struct lws *wsi, const char *name) {
    char path[PATH_MAX];
    struct stat st;
@@ -499,7 +528,25 @@ int webui_music_art_handle_download(struct lws *wsi, const char *name) {
    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
       return send_json_error(wsi, HTTP_STATUS_NOT_FOUND, "Art not found");
    }
-   /* The name is its bytes' hash: it never changes, so the browser never asks again */
-   return serve_image_file(wsi, path, image_ext_mime(strrchr(name, '.') + 1),
-                           "private, max-age=31536000, immutable");
+   const char *ext = strrchr(name, '.') + 1;
+   int size = 0;
+   /* No size, or a cover that never gets thumbnails: the cover, for good */
+   if (!art_size_arg(wsi, &size) || !music_art_has_thumbs(name)) {
+      return serve_image_file(wsi, path, image_ext_mime(ext), ART_IMMUTABLE_CACHE);
+   }
+   off_t cover_size = st.st_size;
+   char thumb[PATH_MAX];
+   const char *thumb_ext = NULL;
+   if (music_art_thumb_size_ok(size) &&
+       music_art_thumb_find(name, size, thumb, sizeof(thumb), &thumb_ext) == SUCCESS &&
+       stat(thumb, &st) == 0) {
+      /* The smaller of the two (a small cover can beat its thumbnail);
+       * either answer is final */
+      return st.st_size < cover_size
+                 ? serve_image_file(wsi, thumb, image_ext_mime(thumb_ext), ART_IMMUTABLE_CACHE)
+                 : serve_image_file(wsi, path, image_ext_mime(ext), ART_IMMUTABLE_CACHE);
+   }
+   /* Not made yet (or can't be, or no such size): the full cover, asked for
+    * again later so a thumbnail made meanwhile replaces it */
+   return serve_image_file(wsi, path, image_ext_mime(ext), ART_FALLBACK_CACHE);
 }
