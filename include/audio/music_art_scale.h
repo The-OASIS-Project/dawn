@@ -47,8 +47,10 @@ void music_art_fit(int w, int h, int size, int *out_w, int *out_h);
 /**
  * @brief Downscale by averaging each output pixel's area of the source
  *
- * Every source pixel counts toward exactly one output pixel, so detail finer
- * than the output (text, stripes, halftone) averages out instead of aliasing.
+ * Each output pixel is the exact area-weighted mean of the source it covers,
+ * a source pixel its edge cuts counting for just the covered part, so detail
+ * finer than the output (text, stripes, halftone) averages out instead of
+ * aliasing, at any ratio.
  * @p dw and @p dh must not exceed @p sw and @p sh.
  *
  * @param src Source pixels, @p n bytes each

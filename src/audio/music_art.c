@@ -70,15 +70,21 @@ int music_art_init(const char *dir) {
    return SUCCESS;
 }
 
-bool music_art_name_valid(const char *name) {
-   if (!name) {
-      return false;
-   }
+/* Whether @p s starts with an art name's hash: MUSIC_ART_HASH_HEX lower-case
+ * hex digits (stops at the first other byte, so a short string is safe) */
+static bool hash_hex_ok(const char *s) {
    for (int i = 0; i < MUSIC_ART_HASH_HEX; i++) {
-      char c = name[i];
+      char c = s[i];
       if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
          return false;
       }
+   }
+   return true;
+}
+
+bool music_art_name_valid(const char *name) {
+   if (!name || !hash_hex_ok(name)) {
+      return false;
    }
    if (name[MUSIC_ART_HASH_HEX] != '.') {
       return false;
@@ -269,6 +275,55 @@ static int candidate_cmp(const art_candidate_t *a, const art_candidate_t *b) {
    return strcmp(a->name, b->name);
 }
 
+/* Read all of @p fd, a regular non-empty file of at most AUDIO_PICTURE_MAX_BYTES,
+ * into a malloc'd buffer: SUCCESS, MUSIC_ART_SKIPPED (not such a file), or
+ * FAILURE (it couldn't be read now) */
+static int read_fd_capped(int fd, uint8_t **out, size_t *len_out) {
+   struct stat st;
+   *out = NULL;
+   *len_out = 0;
+   if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+       (uint64_t)st.st_size > AUDIO_PICTURE_MAX_BYTES) {
+      return MUSIC_ART_SKIPPED;
+   }
+   size_t size = (size_t)st.st_size;
+   uint8_t *buf = malloc(size);
+   size_t got = 0;
+   while (buf && got < size) {
+      ssize_t r = read(fd, buf + got, size - got);
+      if (r < 0 && errno == EINTR) {
+         continue;
+      }
+      if (r <= 0) {
+         break;
+      }
+      got += (size_t)r;
+   }
+   if (!buf || got != size) {
+      free(buf);
+      return FAILURE;
+   }
+   *out = buf;
+   *len_out = size;
+   return SUCCESS;
+}
+
+int music_art_read(const char *name, uint8_t **data_out, size_t *len_out) {
+   char path[ART_PATH_MAX];
+   *data_out = NULL;
+   *len_out = 0;
+   if (music_art_path(name, path, sizeof(path)) != SUCCESS) {
+      return FAILURE;
+   }
+   int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+   if (fd < 0) {
+      return FAILURE;
+   }
+   int rc = read_fd_capped(fd, data_out, len_out);
+   close(fd);
+   return rc;
+}
+
 int music_art_store_file(const char *path, char name[MUSIC_ART_NAME_MAX]) {
    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
    if (fd < 0) {
@@ -280,27 +335,14 @@ int music_art_store_file(const char *path, char name[MUSIC_ART_NAME_MAX]) {
       OLOG_WARNING("Album art: can't read %s (%s); trying again next scan", path, strerror(errno));
       return FAILURE;
    }
-   struct stat st;
-   int rc = MUSIC_ART_SKIPPED;
-   if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
-       (uint64_t)st.st_size <= AUDIO_PICTURE_MAX_BYTES) {
-      size_t size = (size_t)st.st_size;
-      uint8_t *buf = malloc(size);
-      size_t got = 0;
-      while (buf && got < size) {
-         ssize_t r = read(fd, buf + got, size - got);
-         if (r < 0 && errno == EINTR) {
-            continue;
-         }
-         if (r <= 0) {
-            break;
-         }
-         got += (size_t)r;
-      }
-      rc = (buf && got == size) ? music_art_store(buf, size, name) : FAILURE;
-      free(buf);
-   }
+   uint8_t *buf = NULL;
+   size_t size = 0;
+   int rc = read_fd_capped(fd, &buf, &size);
    close(fd);
+   if (rc == SUCCESS) {
+      rc = music_art_store(buf, size, name);
+   }
+   free(buf);
    return rc;
 }
 
@@ -351,17 +393,23 @@ int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]) {
    return MUSIC_ART_NONE;
 }
 
-/* The formats a thumbnail is written in */
+/* The formats a thumbnail is written in, in the order a lookup tries them */
+static const char *const k_thumb_exts[] = { "jpg", "png" };
+#define THUMB_EXT_COUNT (sizeof(k_thumb_exts) / sizeof(k_thumb_exts[0]))
+
 static bool thumb_ext_ok(const char *ext) {
-   return ext && (strcmp(ext, "jpg") == 0 || strcmp(ext, "png") == 0);
+   for (size_t i = 0; ext && i < THUMB_EXT_COUNT; i++) {
+      if (strcmp(ext, k_thumb_exts[i]) == 0) {
+         return true;
+      }
+   }
+   return false;
 }
 
 /* Whether @p fname is a thumbnail ("<hash>.t<size>.<jpg|png>") */
 static bool is_thumb_name(const char *fname) {
-   for (int i = 0; i < MUSIC_ART_HASH_HEX; i++) {
-      if (!isxdigit((unsigned char)fname[i]) || isupper((unsigned char)fname[i])) {
-         return false;
-      }
+   if (!hash_hex_ok(fname)) {
+      return false;
    }
    const char *rest = fname + MUSIC_ART_HASH_HEX;
    char *end = NULL;
@@ -442,7 +490,12 @@ bool music_art_thumb_size_ok(int size) {
 }
 
 bool music_art_has_thumbs(const char *name) {
+#ifdef HAVE_ART_THUMBS
    return music_art_name_valid(name) && thumb_ext_ok(strrchr(name, '.') + 1);
+#else
+   (void)name;
+   return false; /* built without MuPDF or libjpeg: never made */
+#endif
 }
 
 int music_art_thumb_path(const char *name, int size, const char *ext, char *out, size_t out_size) {
@@ -460,15 +513,14 @@ int music_art_thumb_find(const char *name,
                          char *out,
                          size_t out_size,
                          const char **ext_out) {
-   static const char *const exts[] = { "jpg", "png" };
-   for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+   for (size_t i = 0; i < THUMB_EXT_COUNT; i++) {
       struct stat st;
-      if (music_art_thumb_path(name, size, exts[i], out, out_size) != SUCCESS) {
+      if (music_art_thumb_path(name, size, k_thumb_exts[i], out, out_size) != SUCCESS) {
          return FAILURE;
       }
       if (stat(out, &st) == 0 && S_ISREG(st.st_mode)) {
          if (ext_out) {
-            *ext_out = exts[i];
+            *ext_out = k_thumb_exts[i];
          }
          return SUCCESS;
       }

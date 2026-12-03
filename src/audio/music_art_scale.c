@@ -54,23 +54,36 @@ int music_art_box_scale(const uint8_t *src,
        stride < (size_t)sw * (size_t)n) {
       return FAILURE;
    }
+   /* In units where a source pixel is dw wide and dh tall, output pixel
+    * (x, y) covers [x*sw, (x+1)*sw) x [y*sh, (y+1)*sh): each source pixel's
+    * overlap with it is a whole number of units, so a pixel the output's edge
+    * cuts counts for just its covered part, and the weights of one output
+    * pixel total sw*sh exactly */
+   unsigned long long area = (unsigned long long)sw * (unsigned long long)sh;
    for (int y = 0; y < dh; y++) {
-      /* This output row's source rows: [y0, y1), at least one */
-      int y0 = (int)((long long)y * sh / dh);
-      int y1 = (int)((long long)(y + 1) * sh / dh);
+      long long ya = (long long)y * sh;
+      long long yb = ya + sh;
+      int sy0 = (int)(ya / dh);
+      int sy1 = (int)((yb - 1) / dh); /* last source row it touches */
       for (int x = 0; x < dw; x++) {
-         int x0 = (int)((long long)x * sw / dw);
-         int x1 = (int)((long long)(x + 1) * sw / dw);
+         long long xa = (long long)x * sw;
+         long long xb = xa + sw;
+         int sx0 = (int)(xa / dw);
+         int sx1 = (int)((xb - 1) / dw);
          unsigned long long sum[SCALE_MAX_CHANNELS] = { 0 };
-         for (int sy = y0; sy < y1; sy++) {
-            const uint8_t *p = src + (size_t)sy * stride + (size_t)x0 * (size_t)n;
-            for (int sx = x0; sx < x1; sx++, p += n) {
+         for (int sy = sy0; sy <= sy1; sy++) {
+            long long top = (long long)sy * dh;
+            long long wy = (yb < top + dh ? yb : top + dh) - (ya > top ? ya : top);
+            const uint8_t *p = src + (size_t)sy * stride + (size_t)sx0 * (size_t)n;
+            for (int sx = sx0; sx <= sx1; sx++, p += n) {
+               long long left = (long long)sx * dw;
+               long long wx = (xb < left + dw ? xb : left + dw) - (xa > left ? xa : left);
+               unsigned long long w = (unsigned long long)(wx * wy);
                for (int c = 0; c < n; c++) {
-                  sum[c] += p[c];
+                  sum[c] += (unsigned long long)p[c] * w;
                }
             }
          }
-         unsigned long long area = (unsigned long long)(y1 - y0) * (unsigned long long)(x1 - x0);
          uint8_t *o = dst + ((size_t)y * (size_t)dw + (size_t)x) * (size_t)n;
          for (int c = 0; c < n; c++) {
             o[c] = (uint8_t)((sum[c] + area / 2) / area);

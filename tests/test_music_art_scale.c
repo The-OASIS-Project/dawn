@@ -103,6 +103,31 @@ static void test_blocks_and_stride(void) {
    TEST_ASSERT_EQUAL_UINT8(100, dst[1]); /* (100+200+50+50)/4 */
 }
 
+/* A ratio that isn't whole: [0, 255, 0] repeating, 192 to 128 (1.5 : 1),
+ * covers each output pixel with a pixel and a half, averaging 85 everywhere.
+ * Whole-pixel bins (1, 2, 1, 2...) would alternate 0 and 128 instead. */
+static void test_fractional_ratio(void) {
+   enum {
+      SW = 192,
+      DW = 128
+   };
+   uint8_t src[SW];
+   for (int x = 0; x < SW; x++) {
+      src[x] = (x % 3 == 1) ? 255 : 0;
+   }
+   uint8_t dst[DW];
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_box_scale(src, SW, 1, SW, 1, dst, DW, 1));
+   for (int i = 0; i < DW; i++) {
+      TEST_ASSERT_EQUAL_UINT8(85, dst[i]);
+   }
+   /* And vertically: the same column scaled down its height */
+   uint8_t dst_v[DW];
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_box_scale(src, 1, SW, 1, 1, dst_v, 1, DW));
+   for (int i = 0; i < DW; i++) {
+      TEST_ASSERT_EQUAL_UINT8(85, dst_v[i]);
+   }
+}
+
 static void test_bad_arguments(void) {
    uint8_t px[16] = { 0 };
    uint8_t out[16];
@@ -118,6 +143,7 @@ int main(void) {
    RUN_TEST(test_uniform);
    RUN_TEST(test_stripes_average);
    RUN_TEST(test_blocks_and_stride);
+   RUN_TEST(test_fractional_ratio);
    RUN_TEST(test_bad_arguments);
    return UNITY_END();
 }

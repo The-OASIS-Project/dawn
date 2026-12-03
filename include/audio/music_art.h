@@ -134,6 +134,17 @@ bool music_art_is_cover_name(const char *fname);
 int music_art_from_folder(const char *folder, char name[MUSIC_ART_NAME_MAX]);
 
 /**
+ * @brief Read a cached cover whole (at most AUDIO_PICTURE_MAX_BYTES)
+ *
+ * @param name The cover's art name
+ * @param data_out Its bytes, malloc'd (free() them); NULL unless SUCCESS
+ * @param len_out Their length
+ * @return SUCCESS, MUSIC_ART_SKIPPED (not a regular file, empty or too large),
+ *         or FAILURE (a bad name, or it can't be read now)
+ */
+int music_art_read(const char *name, uint8_t **data_out, size_t *len_out);
+
+/**
  * @brief Remove cached images no track names, with their thumbnails (and any
  *        half-written file)
  *
@@ -156,7 +167,8 @@ bool music_art_thumb_size_ok(int size);
 /**
  * @brief Whether a cover gets thumbnails: JPEG and PNG do.  Others (WebP, which
  *        MuPDF can't read; GIF and BMP, rare as covers and decoded by MuPDF's
- *        own older loaders) are served whole.
+ *        own older loaders) are served whole, and so is every cover in a build
+ *        without MuPDF or libjpeg (no HAVE_ART_THUMBS).
  *
  * @param name The cover's art name
  */

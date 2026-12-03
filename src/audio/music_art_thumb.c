@@ -35,7 +35,6 @@
 
 #ifdef HAVE_ART_THUMBS
 
-#include <fcntl.h>
 #include <limits.h>
 #include <mupdf/fitz.h>
 #include <setjmp.h>
@@ -44,14 +43,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 
 /* After stdio.h and stddef.h: it uses FILE and size_t without including them */
 #include <jpeglib.h>
 
-#include "audio/audio_decoder.h"
 #include "audio/music_art.h"
 #include "audio/music_art_scale.h"
 #include "logging.h"
@@ -218,38 +214,6 @@ static int encode_jpeg(const unsigned char *px,
    return SUCCESS;
 }
 
-/* The cover's bytes, malloc'd; NULL if it can't be read or is too large */
-static unsigned char *read_cover(const char *name, size_t *len_out) {
-   char path[PATH_MAX];
-   if (music_art_path(name, path, sizeof(path)) != SUCCESS) {
-      return NULL;
-   }
-   int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-   if (fd < 0) {
-      return NULL;
-   }
-   struct stat st;
-   unsigned char *data = NULL;
-   if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
-       (unsigned long long)st.st_size <= AUDIO_PICTURE_MAX_BYTES) {
-      size_t len = (size_t)st.st_size;
-      data = malloc(len);
-      size_t got = 0;
-      while (data && got < len) {
-         ssize_t r = read(fd, data + got, len - got);
-         if (r <= 0) {
-            free(data);
-            data = NULL;
-            break;
-         }
-         got += (size_t)r;
-      }
-      *len_out = len;
-   }
-   close(fd);
-   return data;
-}
-
 /* Scale @p rgb to @p size and store it: a JPEG, or a PNG when it has alpha.
  * Throws on any failure; *store_failed set when it was the write (the disk,
  * not the cover). */
@@ -382,9 +346,9 @@ static int thumb_each(const char *name, void *arg) {
    if (!music_art_has_thumbs(name) || failed_before(name) || has_all_thumbs(name)) {
       return SUCCESS;
    }
+   uint8_t *data = NULL;
    size_t len = 0;
-   unsigned char *data = read_cover(name, &len);
-   if (!data) {
+   if (music_art_read(name, &data, &len) != SUCCESS) {
       return SUCCESS; /* can't be read now: the next cycle tries again */
    }
    int rc = make_thumbs(pass->ctx, name, data, len);

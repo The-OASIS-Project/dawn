@@ -214,9 +214,13 @@ static void test_thumbs_and_sweep(void) {
    TEST_ASSERT_EQUAL_INT(FAILURE, music_art_thumb_path(keep, 64, "gif", path, sizeof(path)));
    TEST_ASSERT_EQUAL_INT(FAILURE, music_art_thumb_path("nope.jpg", 64, "jpg", path, sizeof(path)));
 
-   /* Which covers get thumbnails */
+   /* Which covers get thumbnails (none in a build that can't make them) */
+#ifdef HAVE_ART_THUMBS
    TEST_ASSERT_TRUE(music_art_has_thumbs(keep));
    TEST_ASSERT_TRUE(music_art_has_thumbs(drop));
+#else
+   TEST_ASSERT_FALSE(music_art_has_thumbs(keep));
+#endif
    TEST_ASSERT_FALSE(music_art_has_thumbs("0123456789abcdef0123456789abcdef.gif"));
    TEST_ASSERT_FALSE(music_art_has_thumbs("0123456789abcdef0123456789abcdef.webp"));
 
