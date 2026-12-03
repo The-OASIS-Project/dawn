@@ -314,6 +314,7 @@ static int make_thumbs(fz_context *ctx, const char *name, const unsigned char *d
    fz_pixmap *rgb = NULL;
    int rc = SUCCESS;
    bool store_failed = false;
+   fz_var(store_failed); /* set inside fz_try, read in fz_catch */
    fz_var(buf);
    fz_var(img);
    fz_var(pix);
