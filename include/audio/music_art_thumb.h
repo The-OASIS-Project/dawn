@@ -38,12 +38,13 @@ extern "C" {
 /**
  * @brief Make the thumbnails each cover in the cache lacks
  *
- * Decodes JPEG, PNG, GIF and BMP covers (MuPDF), never one larger per side
- * than MUSIC_ART_THUMB_MAX_SIDE; another format, or a cover that fails to
- * decode, gets none, and the route serves the full cover for it.  A cover that
- * fails to decode isn't tried again until the daemon restarts; one that can't
- * be read or written is tried again next cycle.  Thumbnails keep the cover's
- * transparency.  Call on the scanner thread, after the sweep (the cache then
+ * Decodes the covers music_art_has_thumbs() accepts, JPEG and PNG (MuPDF),
+ * never one larger per side than MUSIC_ART_THUMB_MAX_SIDE, and writes each
+ * size as a JPEG, or a PNG where the cover has transparency.  Another format,
+ * a JPEG that EXIF says to rotate, or a cover that fails to decode gets none,
+ * and the route serves the full cover for it.  A cover that fails to decode
+ * isn't tried again until the daemon restarts; one that can't be read or
+ * written is tried again next cycle.  Call on the scanner thread, after the sweep (the cache then
  * holds only covers in use).  Built without MuPDF or libjpeg, does nothing.
  *
  * @param stopping Checked before each cover: set, the pass stops (NULL: never)
