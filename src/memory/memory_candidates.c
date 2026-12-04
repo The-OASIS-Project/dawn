@@ -345,6 +345,10 @@ void memory_candidates_free(memory_candidates_t *c) {
  * by an upsert per lookup. */
 #define STORE_ENTITY_MAX 128
 
+/* Open relations a batch remembers having stated.  Beyond this a statement
+ * counts as a mention again, as it would in another batch. */
+#define STORE_STATED_MAX 128
+
 struct memory_store {
    int user_id;
    int64_t conversation_id;
@@ -360,6 +364,17 @@ struct memory_store {
    int entity_count;
    int64_t fresh[STORE_ENTITY_MAX]; /* entities the batch created (link candidates, orphans) */
    int fresh_count;
+   /* The open relations the batch stated, by the upsert's key and the
+    * conversation stating them: stated again from that conversation in this
+    * batch, one is not mentioned again. */
+   struct {
+      int64_t subject;
+      int64_t object;
+      int64_t conv;
+      char relation[MEMORY_RELATION_MAX];
+      char *value; /* the literal object (NULL: an entity) */
+   } stated[STORE_STATED_MAX];
+   int stated_count;
    int facts_total;
    int facts_null_subject;
 };
@@ -577,6 +592,20 @@ static void store_relation(memory_store_t *st,
       return;
    }
 
+   /* Stated before in this batch, from the same conversation: one mention,
+    * the row as the first statement left it. */
+   const int64_t conv = prov ? prov->conv_id : 0;
+   const char *value = (r_obj_id == 0) ? r->object : NULL;
+   const bool open = r->valid_to <= 0;
+   for (int i = 0; open && i < st->stated_count; i++) {
+      if (st->stated[i].subject == r_subj_id && st->stated[i].object == r_obj_id &&
+          st->stated[i].conv == conv && strcmp(st->stated[i].relation, canon_pred) == 0 &&
+          (value ? st->stated[i].value && strcmp(st->stated[i].value, value) == 0
+                 : !st->stated[i].value)) {
+         return;
+      }
+   }
+
    /* The consolidator closes what a new value ends (close_relation). */
    int64_t rel_id = 0;
    bool created = false;
@@ -588,6 +617,16 @@ static void store_relation(memory_store_t *st,
       out->new_relation_ids[out->n_new_relations++] = rel_id;
    } else if (created) {
       out->relations_overflow = true;
+   }
+   if (open && rel_id > 0 && st->stated_count < STORE_STATED_MAX) {
+      char *copy = value ? strdup(value) : NULL;
+      if (!value || copy) {
+         st->stated[st->stated_count].subject = r_subj_id;
+         st->stated[st->stated_count].object = r_obj_id;
+         st->stated[st->stated_count].conv = conv;
+         safe_strscpy(st->stated[st->stated_count].relation, canon_pred);
+         st->stated[st->stated_count++].value = copy;
+      }
    }
    if (r->valid_from || r->valid_to) {
       OLOG_INFO("memory_extraction: relation: (%s, %s, %s) valid [%ld..%ld]", r->subject,
@@ -789,6 +828,9 @@ void memory_store_close(memory_store_t *st) {
    }
    if (st->entity_count > 0) {
       memory_embeddings_invalidate_entity_cache_for_user(st->user_id);
+   }
+   for (int i = 0; i < st->stated_count; i++) {
+      free(st->stated[i].value);
    }
    free(st);
 }
