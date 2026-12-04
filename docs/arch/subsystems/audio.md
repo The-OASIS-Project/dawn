@@ -109,11 +109,11 @@ Part of the [D.A.W.N. architecture](../../../ARCHITECTURE.md) — see the main d
      replaced in place reach its tracks
    - Plex: each album's `parentThumb`, fetched once at 1000 px through `/photo/:/transcode`
    - The sweep at the end of each cycle removes images no track names (from a complete list only)
-   - Thumbnails: each JPEG or PNG cover gets 64 and 128 px versions on its longest edge beside it
-     (`<hash>.t<size>.jpg`, or `.png` with transparency), made by the scanner thread with MuPDF
+   - Thumbnails: each JPEG or PNG cover gets 64, 128 and 256 px versions on its longest edge
+     beside it (`<hash>.t<size>.jpg`, or `.png` with transparency), made by the scanner thread with MuPDF
      (decode, sides over 8192 px refused, allocations capped at 256 MB) and libjpeg; a cover
      that fails to decode is left until a restart
-   - Served at `GET /api/music/art/<art>` (`webui_images.c`), `?size=64|128` for a thumbnail;
+   - Served at `GET /api/music/art/<art>` (`webui_images.c`), `?size=64|128|256` for a thumbnail;
      the wire contract is in `docs/WEBSOCKET_PROTOCOL.md`, Album art. Cover lookups for queue
      frames use a read-only connection of their own (`music_db_art.c`)
 
