@@ -123,10 +123,15 @@ enum {
 /* Room an id list keeps for one more ", <id>" (an int64 is 20 digits). */
 #define FORGET_ID_ROOM 24
 
+/* Close facts a forget call weighs: each id's forget reports up to
+ * MEMORY_FORGET_NEAR_MAX. */
+#define FORGET_NEAR_POOL_MAX (MEMORY_FORGET_IDS_MAX * MEMORY_FORGET_NEAR_MAX)
+
 /* What a forget call did, id by id. */
 typedef struct {
    int done;          /* forgotten, merged or filed */
    int missing;       /* no such fact of the user's */
+   int failed;        /* still stored: the store could not do it */
    int already;       /* already merged or replaced (a merge or replace refused) */
    int copies;        /* facts not named in the same words, forgotten with them */
    int copies_listed; /* those in copy_ids */
@@ -134,13 +139,16 @@ typedef struct {
    bool first_cut;
    char done_ids[FORGET_IDS_SZ];
    char missing_ids[FORGET_IDS_SZ];
+   char failed_ids[FORGET_IDS_SZ];
    char already_ids[FORGET_IDS_SZ];
    char copy_ids[FORGET_IDS_SZ];
    int64_t back_ids[FORGET_BACK_MAX]; /* the values brought back */
    int back_count;
-   /* Close facts kept, nearest first, for the model to judge (the call's
-    * own ids never among them), and how many more there were. */
-   int64_t near_ids[MEMORY_FORGET_NEAR_MAX];
+   /* Close facts the call's forgets kept, each once with its best cosine,
+    * nearest first (the call's own ids never among them), and how many more
+    * past what those forgets reported. */
+   int64_t near_ids[FORGET_NEAR_POOL_MAX];
+   float near_scores[FORGET_NEAR_POOL_MAX];
    int near_count;
    int near_more;
 } forget_tally_t;
@@ -167,9 +175,13 @@ static void forget_tally(forget_tally_t *t,
       /* A merge or replace refuses a fact already superseded: say which, so
        * the model doesn't think it's gone. */
       const bool already = fact && keeper_id > 0 && fact->superseded_by != 0;
-      t->missing += !already;
+      /* A fact that is there and was not removed is not "not found": the
+       * model would tell the user it is gone. */
+      const bool failed = !already && fact && rc != MEMORY_DB_NOT_FOUND;
       t->already += already;
-      id_list_add(already ? t->already_ids : t->missing_ids, id);
+      t->failed += failed;
+      t->missing += !already && !failed;
+      id_list_add(already ? t->already_ids : failed ? t->failed_ids : t->missing_ids, id);
       return;
    }
    if (t->done == 0) {
@@ -194,14 +206,32 @@ static void forget_tally_more(forget_tally_t *t, const memory_forget_result_t *f
    }
    t->near_more += fr->near_more;
    for (int k = 0; k < fr->near; k++) {
-      if (memory_ids_have(t->near_ids, t->near_count, fr->near_ids[k])) {
+      const float score = fr->near_scores[k];
+      int at = 0;
+      while (at < t->near_count && t->near_ids[at] != fr->near_ids[k]) {
+         at++;
+      }
+      if (at < t->near_count) { /* found by an earlier id too: kept once, at its best */
+         if (score <= t->near_scores[at]) {
+            continue;
+         }
+         memmove(&t->near_ids[at], &t->near_ids[at + 1],
+                 (size_t)(t->near_count - at - 1) * sizeof(*t->near_ids));
+         memmove(&t->near_scores[at], &t->near_scores[at + 1],
+                 (size_t)(t->near_count - at - 1) * sizeof(*t->near_scores));
+         t->near_count--;
+      } else if (t->near_count == FORGET_NEAR_POOL_MAX) {
+         t->near_more++; /* past what the call can hold: counted, not listed */
          continue;
       }
-      if (t->near_count < MEMORY_FORGET_NEAR_MAX) {
-         t->near_ids[t->near_count++] = fr->near_ids[k];
-      } else {
-         t->near_more++;
+      int pos = t->near_count++;
+      while (pos > 0 && t->near_scores[pos - 1] < score) {
+         t->near_ids[pos] = t->near_ids[pos - 1];
+         t->near_scores[pos] = t->near_scores[pos - 1];
+         pos--;
       }
+      t->near_ids[pos] = fr->near_ids[k];
+      t->near_scores[pos] = score;
    }
 }
 
@@ -327,6 +357,10 @@ static char *forget_batch_reply(const forget_tally_t *t,
    if (t->missing > 0) {
       strbuf_appendf(&out, "; %d not found (%s)", t->missing, t->missing_ids);
    }
+   if (t->failed > 0) {
+      strbuf_appendf(&out, "; %d could not be forgotten and %s still stored (%s)", t->failed,
+                     t->failed == 1 ? "is" : "are", t->failed_ids);
+   }
    if (invalid_count > 0) {
       strbuf_appendf(&out, "; ignored %d non-numeric token%s", invalid_count,
                      invalid_count == 1 ? "" : "s");
@@ -338,10 +372,11 @@ static char *forget_batch_reply(const forget_tally_t *t,
    return msg ? msg : strdup("Memory updated.");
 }
 
-/* @p msg (taken) closed as a delete's reply.  With @p list_near, the close
- * facts kept, for the model to weigh in this turn: the list is how a reworded
- * copy is caught, since only the same words go without asking.  The reply
- * itself carries none of the forgotten text. */
+/* @p msg (taken) closed as a delete's reply.  With @p list_near, the nearest
+ * MEMORY_FORGET_NEAR_MAX close facts still kept, across all the call's ids,
+ * for the model to weigh in this turn: the list is how a reworded copy is
+ * caught, since only the same words go without asking.  The reply itself
+ * carries none of the forgotten text. */
 static char *forget_delete_reply(char *msg, int user_id, const forget_tally_t *t, bool list_near) {
    if (!msg) {
       return NULL;
@@ -352,9 +387,14 @@ static char *forget_delete_reply(char *msg, int user_id, const forget_tally_t *t
    free(msg);
    int64_t listed[MEMORY_FORGET_NEAR_MAX];
    int n_listed = 0;
+   int more = t->near_more;
    for (int k = 0; list_near && k < t->near_count; k++) {
       memory_fact_t f;
       if (!current_fact(user_id, t->near_ids[k], &f)) {
+         continue; /* a later id of the call took it */
+      }
+      if (n_listed == MEMORY_FORGET_NEAR_MAX) {
+         more++;
          continue;
       }
       strbuf_append(&out, n_listed == 0 ? ". Similar memories, still stored:\n" : "");
@@ -363,8 +403,8 @@ static char *forget_delete_reply(char *msg, int user_id, const forget_tally_t *t
       listed[n_listed++] = f.id;
    }
    if (n_listed > 0) {
-      if (t->near_more > 0) {
-         strbuf_appendf(&out, "(and about %d more similar ones not shown)\n", t->near_more);
+      if (more > 0) {
+         strbuf_appendf(&out, "(and about %d more similar ones not shown)\n", more);
       }
       strbuf_append(&out, "Forget now, without asking, each of these that states the same thing "
                           "as what the user asked to forget; leave one that is only related, or "

@@ -963,7 +963,7 @@ static char *memory_action_remember_single(int user_id,
       /* Failure (cache load / dim mismatch) degrades to no advisory — neighbor_count
        * stays 0, so the cast-away return is intentional, not an unchecked call. */
       (void)memory_embeddings_band_neighbors(user_id, query_vec, query_dims,
-                                             MEMORY_REMEMBER_BAND_LOW, high, neighbor_ids,
+                                             MEMORY_REMEMBER_BAND_LOW, high, NULL, 0, neighbor_ids,
                                              neighbor_scores, MEMORY_BAND_NEIGHBORS_MAX,
                                              &neighbor_count, NULL);
    }

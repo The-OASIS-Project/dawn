@@ -34,11 +34,13 @@ int64_t q_int(const char *sql);
 void q_exec(const char *sql);
 
 /* The stubbed embeddings: on when set, and the facts the band scan finds,
- * each with its cosine to whatever is asked, nearest first. */
+ * nearest first, each with its cosine to the queries whose vector starts with
+ * its key (0 for a fact stored with a zero vector). */
 #define STUB_BAND_MAX 32
 extern bool g_stub_embeddings;
 extern int64_t g_stub_band_ids[STUB_BAND_MAX];
 extern float g_stub_band_scores[STUB_BAND_MAX];
+extern float g_stub_band_keys[STUB_BAND_MAX];
 extern int g_stub_band_n;
 
 #endif /* TEST_MEMORY_PROVENANCE_FIXTURE_H */

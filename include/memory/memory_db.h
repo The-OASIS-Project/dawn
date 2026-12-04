@@ -423,14 +423,16 @@ static inline bool memory_ids_have(const int64_t *ids, int n, int64_t id) {
 /** What memory_db_fact_forget did besides deleting the fact.  Nothing a
  *  failed forget did: all zero then. */
 typedef struct {
-   int merged;                                       /* merged duplicates deleted with them */
-   int copies;                                       /* other facts in the same words */
+   int merged; /* deleted with them, merged into another fact that went */
+   int copies; /* deleted with them, in the words of another that went, merged into none that went
+                */
    int64_t copy_ids[MEMORY_FORGET_COPY_IDS_MAX];     /* the first of them */
    int restored;                                     /* values they had replaced, current again */
    int64_t restored_ids[MEMORY_FORGET_RESTORED_MAX]; /* the first of them */
    int near;                                         /* close facts kept, in near_ids */
    int near_more;                                    /* close facts past those, not named */
    int64_t near_ids[MEMORY_FORGET_NEAR_MAX];         /* nearest first */
+   float near_scores[MEMORY_FORGET_NEAR_MAX];        /* each one's best cosine to what went */
 } memory_forget_result_t;
 
 /**
@@ -438,7 +440,10 @@ typedef struct {
  *        words (memory_text_fold: case, spacing and punctuation aside; a note's
  *        gloss aside), current or not, and the duplicates merged into each, at
  *        any depth (deleting the keeper alone would bring them back as
- *        current), deepest first, in one transaction.  Only the same words go
+ *        current), deepest first, in one transaction.  Every fact that goes
+ *        takes the facts in its own words in turn, with what was merged into
+ *        them, until nothing new is found, so a fact in the words of a merged
+ *        rewording goes too, whatever order the facts are reached in.  Only the same words go
  *        without asking: embeddings score a changed value (another digit,
  *        another day) above a true rewording, so closeness can't tell a copy.
  *        The relations those facts stated go with them, whatever other
@@ -452,8 +457,9 @@ typedef struct {
  *
  * Each fact deleted is also kept as forgotten (memory_forgotten), so extracting
  * a conversation said before the forget doesn't learn it again.  The current
- * facts at MEMORY_FORGOTTEN_CANDIDATE cosine or closer to the fact or one
- * merged into it are kept and reported in @p out, for whoever asked to judge.
+ * facts at MEMORY_FORGOTTEN_CANDIDATE cosine or closer to one of the wordings
+ * that went are kept and reported in @p out, nearest first, for whoever asked
+ * to judge; what goes and a note's gloss never take a place among them.
  *
  * @param out What else it did (may be NULL)
  * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND, or MEMORY_DB_FAILURE (also

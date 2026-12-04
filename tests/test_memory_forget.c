@@ -64,6 +64,7 @@ static void band_set(int i, int64_t id, float score) {
 
 static void band_clear(void) {
    g_stub_band_n = 0;
+   memset(g_stub_band_keys, 0, sizeof(g_stub_band_keys));
    g_stub_embeddings = false;
 }
 
@@ -155,7 +156,7 @@ void test_forget_leaves_close_wording_to_be_judged(void) {
 }
 
 /* A forget reports the close facts it kept, nearest first, as many as one
- * band scan returns (the fact itself takes a place in it), and counts the
+ * band scan returns (the fact itself takes no place in it), and counts the
  * rest of the band. */
 void test_forget_reports_close_facts_nearest_first(void) {
    enum {
@@ -178,7 +179,7 @@ void test_forget_reports_close_facts_nearest_first(void) {
    memory_forget_result_t fr;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget(a, 1, &fr));
    band_clear();
-   const int shown = MEMORY_FORGET_NEAR_MAX - 1;
+   const int shown = MEMORY_FORGET_NEAR_MAX;
    TEST_ASSERT_EQUAL_INT(shown, fr.near);
    for (int i = 0; i < shown; i++) {
       TEST_ASSERT_EQUAL_INT64(close[i], fr.near_ids[i]);
@@ -335,6 +336,100 @@ void test_forget_takes_an_older_value_in_the_same_words(void) {
    TEST_ASSERT_EQUAL_INT64(3, q_int("SELECT COUNT(*) FROM memory_forgotten WHERE user_id = 1"));
 }
 
+/* The most facts one forget takes (FORGET_TREE_MAX in memory_db_forget.c). */
+#define TEST_FORGET_TREE_MAX 512
+
+/* A and B in the same words; C, other words, merged into B; D a live fact in
+ * C's words; all about a boat of @p color.  Ids into @p out (A, B, C, D). */
+static void words_through_a_merge(const char *color, int64_t *out) {
+   const char *const forms[4] = { "User's boat is %s", "user's boat is %s.", "User owns a %s boat",
+                                  "user owns a  %s boat" };
+   for (int i = 0; i < 4; i++) {
+      char text[64];
+      snprintf(text, sizeof(text), forms[i], color);
+      out[i] = fact(text);
+   }
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_merge(out[2], out[1], 1));
+}
+
+/* Every fact that goes takes the facts in its words: forgetting A takes B (a
+ * copy), C (merged into B) and D (a copy of C's words, merged into nothing),
+ * each recorded as forgotten; the preview counts the same before. */
+void test_forget_follows_words_through_what_goes(void) {
+   int64_t f[4];
+   words_through_a_merge("blue", f);
+   const int64_t other = fact("User's boat is called Wren");
+   int merged = 0, copies = 0, back = 0;
+   int64_t first = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_fact_forget_preview(f, 1, 1, &merged, &copies, &back, &first));
+   TEST_ASSERT_EQUAL_INT(2, copies);
+   TEST_ASSERT_EQUAL_INT(1, merged);
+   memory_forget_result_t fr;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget(f[0], 1, &fr));
+   TEST_ASSERT_EQUAL_INT(2, fr.copies);
+   TEST_ASSERT_EQUAL_INT64(f[1], fr.copy_ids[0]);
+   TEST_ASSERT_EQUAL_INT64(f[3], fr.copy_ids[1]);
+   TEST_ASSERT_EQUAL_INT(1, fr.merged);
+   for (int i = 0; i < 4; i++) {
+      TEST_ASSERT_EQUAL_INT64(0, fact_count(f[i]));
+   }
+   TEST_ASSERT_EQUAL_INT64(1, fact_count(other));
+   TEST_ASSERT_EQUAL_INT64(4, q_int("SELECT COUNT(*) FROM memory_forgotten WHERE user_id = 1"));
+}
+
+/* A call naming A and C forgets the same facts with the same counts whichever
+ * it names first: the preview of both, and one forget per id as the memory
+ * tool makes them (an id an earlier one took is skipped). */
+void test_forget_named_in_either_order_takes_the_same(void) {
+   for (int order = 0; order < 2; order++) {
+      int64_t f[4];
+      words_through_a_merge(order ? "green" : "blue", f);
+      const int64_t named[2] = { order ? f[2] : f[0], order ? f[0] : f[2] };
+      int merged = 0, copies = 0, back = 0;
+      int64_t first = 0;
+      TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget_preview(
+                                                   named, 2, 1, &merged, &copies, &back, &first));
+      TEST_ASSERT_EQUAL_INT(2, copies);
+      TEST_ASSERT_EQUAL_INT(0, merged);
+      int done_copies = 0, done_merged = 0;
+      for (int i = 0; i < 2; i++) {
+         if (fact_count(named[i]) == 0) {
+            continue;
+         }
+         memory_forget_result_t fr;
+         TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                               memory_db_fact_forget_named(named[i], named, 2, 1, &fr));
+         done_copies += fr.copies;
+         done_merged += fr.merged;
+      }
+      TEST_ASSERT_EQUAL_INT(copies, done_copies);
+      TEST_ASSERT_EQUAL_INT(merged, done_merged);
+      for (int i = 0; i < 4; i++) {
+         TEST_ASSERT_EQUAL_INT64(0, fact_count(f[i]));
+      }
+      TEST_ASSERT_EQUAL_INT64(4 * (order + 1),
+                              q_int("SELECT COUNT(*) FROM memory_forgotten WHERE user_id = 1"));
+   }
+}
+
+/* Past what one forget takes, reached only by following words through a
+ * merge, nothing goes. */
+void test_forget_past_the_bound_through_words_deletes_nothing(void) {
+   int64_t f[4];
+   words_through_a_merge("blue", f);
+   for (int i = 0; i < TEST_FORGET_TREE_MAX - 3; i++) {
+      (void)fact("User owns a blue boat.");
+   }
+   const int64_t before = q_int("SELECT COUNT(*) FROM memory_facts WHERE user_id = 1");
+   TEST_ASSERT_TRUE(before > TEST_FORGET_TREE_MAX);
+   memory_forget_result_t fr;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_FAILURE, memory_db_fact_forget(f[0], 1, &fr));
+   TEST_ASSERT_EQUAL_INT(0, fr.copies);
+   TEST_ASSERT_EQUAL_INT64(before, q_int("SELECT COUNT(*) FROM memory_facts WHERE user_id = 1"));
+   TEST_ASSERT_EQUAL_INT64(0, q_int("SELECT COUNT(*) FROM memory_forgotten WHERE user_id = 1"));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_forgotten_checked_with_a_live_copy);
@@ -346,5 +441,8 @@ int main(void) {
    RUN_TEST(test_forget_named_together_counts_each_once);
    RUN_TEST(test_forget_preview_of_two_copies_counts_none);
    RUN_TEST(test_forget_takes_an_older_value_in_the_same_words);
+   RUN_TEST(test_forget_follows_words_through_what_goes);
+   RUN_TEST(test_forget_named_in_either_order_takes_the_same);
+   RUN_TEST(test_forget_past_the_bound_through_words_deletes_nothing);
    return UNITY_END();
 }

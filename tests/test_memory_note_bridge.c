@@ -92,6 +92,8 @@ int memory_embeddings_band_neighbors(int user_id,
                                      int query_dims,
                                      float low,
                                      float high,
+                                     const int64_t *skip,
+                                     int n_skip,
                                      int64_t *out_ids,
                                      float *out_scores,
                                      int max,
@@ -102,6 +104,8 @@ int memory_embeddings_band_neighbors(int user_id,
    (void)query_dims;
    (void)low;
    (void)high;
+   (void)skip;
+   (void)n_skip;
    (void)out_ids;
    (void)out_scores;
    (void)max;

@@ -1973,13 +1973,14 @@ mean something only when `success` is true (a forget that failed changed nothing
 empty):
 
 - The duplicates merged into it are deleted with it, and so is every other stored fact of the user in the
-  same words (case, spacing and punctuation aside), current or an older value, with its own duplicates.
-  `copies` says how many such facts went; `copy_ids` lists the ids of the first few (up to 8): when
-  `copies` is larger, the client reloads what it shows.
+  same words (case, spacing and punctuation aside), current or an older value, with its own duplicates;
+  in turn, so is every fact in the words of any fact that goes. `copies` says how many facts went for
+  their words without being a duplicate of one that went; `copy_ids` lists the ids of the first few (up
+  to 8): when `copies` is larger, the client reloads what it shows.
 - The values they replaced are current again: `restored_count` says how many, `restored` lists the text
   of the first few.
-- `near` lists the current memories similar to it (embedding cosine 0.70 or more) that were kept, nearest
-  first, at most 12, as `{ "id", "text", "kind" }` (`kind`: how it was learned, as the Facts list shows
+- `near` lists the current memories similar to what went (embedding cosine 0.70 or more) that were kept,
+  nearest first, at most 12, as `{ "id", "text", "kind" }` (`kind`: how it was learned, as the Facts list shows
   it, e.g. `"told, outside"`; absent when there is no word for it). `near_more` says about how many more
   similar ones there were. Both are left out when `no_near` was sent.
 

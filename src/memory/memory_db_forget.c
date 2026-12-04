@@ -472,71 +472,72 @@ static bool id_add(int64_t *ids, int *n, int64_t id) {
 }
 
 /* The user's facts in the words of fact @p id (memory_text_fold, the
- * comparison memory_forgotten_names makes), current or not, added to @p roots
- * unless among the first @p n_skip of @p skip.  A note's gloss points at the
- * note; it isn't a statement of the user's.  Caller holds the lock.
- * MEMORY_DB_FAILURE on error or past FORGET_TREE_MAX. */
-static int same_words_locked(int user_id,
+ * comparison memory_forgotten_names makes), current or not, into @p roots
+ * (*n_roots), unless those words are among @p folds (*n_folds of them, owned;
+ * looked up already, their facts in hand); otherwise they join @p folds.
+ * @p text_st reads a fact's text, @p same_st the facts that
+ * may share its words.  A note's gloss points at the note; it isn't a
+ * statement of the user's.  Caller holds the lock.  MEMORY_DB_FAILURE on
+ * error or past FORGET_TREE_MAX. */
+static int same_words_locked(sqlite3_stmt *text_st,
+                             sqlite3_stmt *same_st,
+                             int user_id,
                              int64_t id,
-                             const int64_t *skip,
-                             int n_skip,
+                             char **folds,
+                             int *n_folds,
                              int64_t *roots,
                              int *n_roots) {
-   char *fold = NULL;
-   uint32_t hash = 0;
-   sqlite3_stmt *st = NULL;
-   bool ok = sqlite3_prepare_v2(s_db.db,
-                                "SELECT fact_text FROM memory_facts WHERE id = ?2 AND user_id = ?1",
-                                -1, &st, NULL) == SQLITE_OK;
-   if (ok) {
-      sqlite3_bind_int(st, 1, user_id);
-      sqlite3_bind_int64(st, 2, id);
-      const int rc = sqlite3_step(st);
-      if (rc != SQLITE_ROW) {
-         sqlite3_finalize(st);
-         return rc == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
-      }
-      const char *text = (const char *)sqlite3_column_text(st, 0);
-      fold = memory_text_fold(text ? text : "");
-      hash = memory_normalize_and_hash(text ? text : "");
-      ok = fold != NULL;
+   *n_roots = 0;
+   sqlite3_reset(text_st);
+   sqlite3_bind_int(text_st, 1, user_id);
+   sqlite3_bind_int64(text_st, 2, id);
+   int rc = sqlite3_step(text_st);
+   if (rc != SQLITE_ROW) {
+      return rc == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
    }
-   sqlite3_finalize(st);
-   st = NULL;
+   const char *text = (const char *)sqlite3_column_text(text_st, 0);
+   char *fold = memory_text_fold(text ? text : "");
+   if (!fold) {
+      return MEMORY_DB_FAILURE;
+   }
+   for (int i = 0; i < *n_folds; i++) {
+      if (strcmp(folds[i], fold) == 0) {
+         free(fold);
+         return MEMORY_DB_SUCCESS;
+      }
+   }
    /* The hash folds more than the words compared (stopwords, order), so it
     * only narrows the rows read; a row stored before the column has 0. */
-   ok = ok && sqlite3_prepare_v2(s_db.db,
-                                 "SELECT id, fact_text FROM memory_facts WHERE user_id = ?1 AND "
-                                 "normalized_hash IN (?2, 0) AND note_doc_id IS NULL",
-                                 -1, &st, NULL) == SQLITE_OK;
-   int rc = SQLITE_ERROR;
-   if (ok) {
-      sqlite3_bind_int(st, 1, user_id);
-      sqlite3_bind_int64(st, 2, (int64_t)hash);
-      while (ok && (rc = sqlite3_step(st)) == SQLITE_ROW) {
-         const int64_t other = sqlite3_column_int64(st, 0);
-         const char *text = (const char *)sqlite3_column_text(st, 1);
-         char *f = memory_text_fold(text ? text : "");
-         ok = f != NULL;
-         if (ok && strcmp(f, fold) == 0 && !memory_ids_have(skip, n_skip, other)) {
-            ok = id_add(roots, n_roots, other);
-         }
-         free(f);
+   const uint32_t hash = memory_normalize_and_hash(text ? text : "");
+   folds[(*n_folds)++] = fold;
+   sqlite3_reset(same_st);
+   sqlite3_bind_int(same_st, 1, user_id);
+   sqlite3_bind_int64(same_st, 2, (int64_t)hash);
+   bool ok = true;
+   while (ok && (rc = sqlite3_step(same_st)) == SQLITE_ROW) {
+      const int64_t other = sqlite3_column_int64(same_st, 0);
+      const char *t = (const char *)sqlite3_column_text(same_st, 1);
+      char *f = memory_text_fold(t ? t : "");
+      ok = f != NULL;
+      if (ok && strcmp(f, fold) == 0) {
+         ok = id_add(roots, n_roots, other);
       }
+      free(f);
    }
-   sqlite3_finalize(st);
-   free(fold);
    return ok && rc == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
 }
 
 /* What a forget of @p fact_id takes, into @p ids (how many into *n_out; 0: no
- * such fact), @p copy marking the top of each copy's tree: the fact's merge
- * tree, then each other fact in the words of one in that tree, current or not
- * (an older value or a duplicate still says it, and comes back when what it
- * sits under is forgotten), with what was merged into it.  Each tree deepest
- * first, its top last, and no id twice: a copy the fact itself was merged into
- * brings the fact's tree along, already taken.  Caller holds the lock.
- * MEMORY_DB_FAILURE on error or past FORGET_TREE_MAX. */
+ * such fact): the fact's merge tree, then for every fact taken, each other
+ * fact in its words, current or not (an older value or a duplicate still says
+ * it, and comes back when what it sits under is forgotten), with what was
+ * merged into it, until nothing new is found.  So a fact in the words of a
+ * rewording merged into a copy goes too, and the set is the same in whatever
+ * order its facts are reached.  Each tree deepest first, its top last, no id
+ * twice.  @p copy marks a fact taken for its words that sits under none that
+ * goes; the others outside the fact's own tree are merged duplicates of one
+ * that goes.  Each wording is looked up once.  Caller holds the lock.  MEMORY_DB_FAILURE on
+ * error or past FORGET_TREE_MAX. */
 static int going_set_locked(int user_id, int64_t fact_id, int64_t *ids, bool *copy, int *n_out) {
    *n_out = 0;
    int n = 0;
@@ -547,34 +548,53 @@ static int going_set_locked(int user_id, int64_t fact_id, int64_t *ids, bool *co
       return MEMORY_DB_SUCCESS;
    }
    int64_t *roots = malloc(2 * FORGET_TREE_MAX * sizeof(*roots));
-   if (!roots) {
-      return MEMORY_DB_FAILURE;
-   }
-   int64_t *tree = roots + FORGET_TREE_MAX;
-   const int first = n;
-   int n_roots = 0;
-   bool ok = true;
-   for (int i = 0; ok && i < first; i++) {
-      ok = same_words_locked(user_id, ids[i], ids, first, roots, &n_roots) == MEMORY_DB_SUCCESS;
-      copy[i] = false;
-   }
-   for (int r = 0; ok && r < n_roots; r++) {
-      if (memory_ids_have(ids, n, roots[r])) {
-         continue; /* came with an earlier copy's tree */
-      }
-      int m = 0;
-      ok = forget_tree_locked(user_id, roots[r], tree, FORGET_TREE_MAX, &m) == MEMORY_DB_SUCCESS;
-      for (int k = 0; ok && k < m; k++) {
-         if (memory_ids_have(ids, n, tree[k])) {
-            continue;
+   char **folds = calloc(FORGET_TREE_MAX, sizeof(*folds));
+   sqlite3_stmt *text_st = NULL;
+   sqlite3_stmt *same_st = NULL;
+   bool ok = roots && folds &&
+             sqlite3_prepare_v2(s_db.db,
+                                "SELECT fact_text FROM memory_facts WHERE id = ?2 AND user_id = ?1",
+                                -1, &text_st, NULL) == SQLITE_OK &&
+             sqlite3_prepare_v2(s_db.db,
+                                "SELECT id, fact_text FROM memory_facts WHERE user_id = ?1 AND "
+                                "normalized_hash IN (?2, 0) AND note_doc_id IS NULL",
+                                -1, &same_st, NULL) == SQLITE_OK;
+   int64_t *tree = roots ? roots + FORGET_TREE_MAX : NULL;
+   int n_folds = 0;
+   memset(copy, 0, (size_t)n * sizeof(*copy));
+   for (int w = 0; ok && w < n; w++) {
+      int n_roots = 0;
+      ok = same_words_locked(text_st, same_st, user_id, ids[w], folds, &n_folds, roots, &n_roots) ==
+           MEMORY_DB_SUCCESS;
+      for (int r = 0; ok && r < n_roots; r++) {
+         if (memory_ids_have(ids, n, roots[r])) {
+            continue; /* taken already, with what was merged into it */
          }
-         ok = n < FORGET_TREE_MAX;
-         if (ok) {
-            ids[n] = tree[k];
-            copy[n++] = tree[k] == roots[r];
+         int m = 0;
+         ok = forget_tree_locked(user_id, roots[r], tree, FORGET_TREE_MAX, &m) == MEMORY_DB_SUCCESS;
+         for (int k = 0; ok && k < m; k++) {
+            int at = 0;
+            while (at < n && ids[at] != tree[k]) {
+               at++;
+            }
+            if (at < n) {
+               copy[at] = false; /* taken for its words, but it sits under one that goes */
+               continue;
+            }
+            ok = n < FORGET_TREE_MAX;
+            if (ok) {
+               ids[n] = tree[k];
+               copy[n++] = tree[k] == roots[r];
+            }
          }
       }
    }
+   sqlite3_finalize(text_st);
+   sqlite3_finalize(same_st);
+   for (int i = 0; i < n_folds; i++) {
+      free(folds[i]);
+   }
+   free(folds);
    free(roots);
    if (!ok) {
       return MEMORY_DB_FAILURE;
@@ -613,8 +633,9 @@ static void near_add(forget_near_t *near, int *n, int64_t id, float score, int *
    (*n)++;
 }
 
-/* The embeddings of a fact and what was merged into it: vecs[i] (dims[i]
- * floats) for the i-th of the tree, NULL for one stored without one. */
+/* The embeddings of the facts a forget weighs neighbors for: vecs[i]
+ * (dims[i] floats) for the i-th of them, NULL for one it doesn't weigh or
+ * stored without one. */
 typedef struct {
    float **vecs;
    int *dims;
@@ -630,26 +651,24 @@ static void forget_vectors_free(forget_vectors_t *v) {
    memset(v, 0, sizeof(*v));
 }
 
-/* @p fact_id's merge tree into @p ids and its embeddings into @p v, read
- * under the lock.  false on a database error or out of memory (nothing held
- * then). */
-static bool forget_vectors_read(int user_id, int64_t fact_id, int64_t *ids, forget_vectors_t *v) {
+/* The stored embeddings of the first @p n of @p ids, into @p v (none for a
+ * fact stored without one), read under the lock.  false on a database error or out of memory
+ * (nothing held then). */
+static bool forget_vectors_read(int user_id, const int64_t *ids, int n, forget_vectors_t *v) {
    memset(v, 0, sizeof(*v));
-   AUTH_DB_LOCK_OR_RETURN(false);
-   int t = 0;
-   bool ok = forget_tree_locked(user_id, fact_id, ids, FORGET_TREE_MAX, &t) == MEMORY_DB_SUCCESS;
-   if (ok && t > 0) {
-      v->vecs = calloc((size_t)t, sizeof(*v->vecs));
-      v->dims = calloc((size_t)t, sizeof(*v->dims));
-      ok = v->vecs && v->dims;
-      v->n = t;
+   v->vecs = calloc((size_t)n, sizeof(*v->vecs));
+   v->dims = calloc((size_t)n, sizeof(*v->dims));
+   v->n = n;
+   if (!v->vecs || !v->dims) {
+      forget_vectors_free(v);
+      return false;
    }
+   AUTH_DB_LOCK_OR_RETURN((forget_vectors_free(v), false));
    sqlite3_stmt *st = NULL;
-   ok = ok && (t == 0 || sqlite3_prepare_v2(s_db.db,
-                                            "SELECT embedding FROM memory_facts WHERE id = ?2 "
-                                            "AND user_id = ?1",
-                                            -1, &st, NULL) == SQLITE_OK);
-   for (int i = 0; ok && i < t; i++) {
+   bool ok = sqlite3_prepare_v2(s_db.db,
+                                "SELECT embedding FROM memory_facts WHERE id = ?2 AND user_id = ?1",
+                                -1, &st, NULL) == SQLITE_OK;
+   for (int i = 0; ok && i < n; i++) {
       sqlite3_reset(st);
       sqlite3_bind_int(st, 1, user_id);
       sqlite3_bind_int64(st, 2, ids[i]);
@@ -677,29 +696,47 @@ static bool forget_vectors_read(int user_id, int64_t fact_id, int64_t *ids, forg
    return ok;
 }
 
-/* The close facts for a forget of @p fact_id: the current facts at
- * MEMORY_FORGOTTEN_CANDIDATE cosine or closer to it or one merged into it,
- * nearest first, into @p near (*n_near), and in *more about how many more
- * the band held past those.  The scan runs with no lock held (the cache takes
- * its own, then the database's).  Best effort: without embeddings, from a
- * fact stored without one, or on a failure, fewer or none, and the forget
- * goes ahead.  @p ids is scratch (FORGET_TREE_MAX). */
+/* Whether an earlier fact of @p v carries fact @p i's embedding: its scan
+ * would find the same neighbors. */
+static bool vector_seen(const forget_vectors_t *v, int i) {
+   for (int e = 0; e < i; e++) {
+      if (v->vecs[e] && v->dims[e] == v->dims[i] &&
+          memcmp(v->vecs[e], v->vecs[i], (size_t)v->dims[i] * sizeof(float)) == 0) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/* The close facts for a forget that takes the first @p n of @p ids: the
+ * current facts at MEMORY_FORGOTTEN_CANDIDATE cosine or closer to one of
+ * them (facts in the same words carry the same embedding, and one embedding
+ * is weighed once), nearest first, into @p near (*n_near), and
+ * in *more about how many more the band held past those.  The facts in
+ * @p skip (ascending: what goes, and what the caller forgets itself) and
+ * notes' glosses are left out before a scan's window fills, so they never
+ * crowd out a fact the user could judge.  The scans run with no lock held
+ * (the cache takes its own, then the database's).  Best effort: without
+ * embeddings, from facts stored without one, or on a failure, fewer or none,
+ * and the forget goes ahead. */
 static void forget_near_scan(int user_id,
-                             int64_t fact_id,
-                             int64_t *ids,
+                             const int64_t *ids,
+                             int n,
+                             const int64_t *skip,
+                             int n_skip,
                              forget_near_t *near,
                              int *n_near,
                              int *more) {
    *n_near = 0;
    *more = 0;
    forget_vectors_t v;
-   if (!memory_embeddings_available() || !forget_vectors_read(user_id, fact_id, ids, &v)) {
+   if (!memory_embeddings_available() || !forget_vectors_read(user_id, ids, n, &v)) {
       return;
    }
    int dropped = 0;
    int past = 0;
    for (int i = 0; i < v.n; i++) {
-      if (!v.vecs[i]) {
+      if (!v.vecs[i] || vector_seen(&v, i)) {
          continue;
       }
       int64_t found[FORGET_NEAR_POOL];
@@ -707,20 +744,19 @@ static void forget_near_scan(int user_id,
       int k = 0;
       int in_band = 0;
       if (memory_embeddings_band_neighbors(user_id, v.vecs[i], v.dims[i],
-                                           MEMORY_FORGOTTEN_CANDIDATE, FLT_MAX, found, scores,
-                                           FORGET_NEAR_POOL, &k, &in_band) != MEMORY_DB_SUCCESS) {
+                                           MEMORY_FORGOTTEN_CANDIDATE, FLT_MAX, skip, n_skip, found,
+                                           scores, FORGET_NEAR_POOL, &k,
+                                           &in_band) != MEMORY_DB_SUCCESS) {
          OLOG_WARNING("memory_db: forget of fact %lld for user %d: embedding scan failed; no "
                       "close facts reported",
-                      (long long)fact_id, user_id);
+                      (long long)ids[0], user_id);
          break;
       }
       for (int j = 0; j < k; j++) {
-         if (!memory_ids_have(ids, v.n, found[j])) { /* the tree itself scores highest */
-            near_add(near, n_near, found[j], scores[j], &dropped);
-         }
+         near_add(near, n_near, found[j], scores[j], &dropped);
       }
-      /* Each fact of the tree finds much the same neighbors: the most any
-       * one leaves out stands for what the band holds past the window. */
+      /* Each wording finds much the same neighbors: the most any one leaves
+       * out stands for what the band holds past the window. */
       if (in_band - k > past) {
          past = in_band - k;
       }
@@ -799,20 +835,18 @@ typedef struct {
    int n_named;
 } forget_plan_t;
 
-/* The close facts still current after the deletes and not a note's gloss nor
- * one the caller names, nearest first, into @p out.  Caller holds the lock.
- * MEMORY_DB_FAILURE on a database error. */
+/* The close facts still current after the deletes and not a note's gloss,
+ * nearest first, into @p out.  Caller holds the lock.  MEMORY_DB_FAILURE on a
+ * database error. */
 static int report_near_locked(int user_id, const forget_plan_t *p, memory_forget_result_t *out) {
    for (int i = 0; i < p->n_near; i++) {
-      if (memory_ids_have(p->named, p->n_named, p->near[i].id)) {
-         continue;
-      }
       const int rc = memory_db_internal_exec_locked(
           "SELECT 1 FROM memory_facts WHERE id = ?2 AND user_id = ?1 AND superseded_by IS NULL "
           "AND note_doc_id IS NULL",
           user_id, p->near[i].id, 0);
       if (rc == SQLITE_ROW) {
-         out->near_ids[out->near++] = p->near[i].id;
+         out->near_ids[out->near] = p->near[i].id;
+         out->near_scores[out->near++] = p->near[i].score;
       } else if (rc != SQLITE_DONE) {
          return MEMORY_DB_FAILURE;
       }
@@ -897,6 +931,12 @@ static int forget_fact_tx_locked(int user_id,
               : MEMORY_DB_FAILURE;
 }
 
+static int id_cmp(const void *a, const void *b) {
+   const int64_t x = *(const int64_t *)a;
+   const int64_t y = *(const int64_t *)b;
+   return (x > y) - (x < y);
+}
+
 int memory_db_fact_forget_named(int64_t fact_id,
                                 const int64_t *named,
                                 int n_named,
@@ -905,19 +945,23 @@ int memory_db_fact_forget_named(int64_t fact_id,
    if (out) {
       memset(out, 0, sizeof(*out));
    }
-   if (user_id <= 0 || fact_id <= 0) {
+   if (!named) {
+      n_named = 0;
+   }
+   if (user_id <= 0 || fact_id <= 0 || n_named < 0) {
       return MEMORY_DB_FAILURE;
    }
    int64_t *ids = malloc(FORGET_TREE_MAX * sizeof(*ids));
    bool *copy = malloc(FORGET_TREE_MAX * sizeof(*copy));
-   if (!ids || !copy) {
+   int64_t *skip = malloc(((size_t)FORGET_TREE_MAX + (size_t)n_named) * sizeof(*skip));
+   if (!ids || !copy || !skip) {
       free(ids);
       free(copy);
+      free(skip);
       return MEMORY_DB_FAILURE;
    }
    forget_near_t near[FORGET_NEAR_POOL];
-   forget_plan_t p = { .near = near, .named = named, .n_named = named ? n_named : 0 };
-   forget_near_scan(user_id, fact_id, ids, near, &p.n_near, &p.near_more);
+   forget_plan_t p = { .near = near, .named = named, .n_named = n_named };
    int rc = FORGET_SET_CHANGED;
    int entities_gone = 0;
    memory_consolidation_touched_t touched = { .n = 0 };
@@ -934,19 +978,29 @@ int memory_db_fact_forget_named(int64_t fact_id,
          rc = MEMORY_DB_NOT_FOUND;
          break;
       }
+      /* The close facts, weighed against the set just collected: the
+       * transaction goes ahead only on that same set (otherwise this runs
+       * again), and reports only those still current after it. */
+      memcpy(skip, ids, (size_t)p.n * sizeof(*skip));
+      if (n_named > 0) {
+         memcpy(skip + p.n, named, (size_t)n_named * sizeof(*skip));
+      }
+      qsort(skip, (size_t)(p.n + n_named), sizeof(*skip), id_cmp);
+      forget_near_scan(user_id, ids, p.n, skip, p.n + n_named, near, &p.n_near, &p.near_more);
       p.facts = facts;
       if (out) {
          memset(out, 0, sizeof(*out));
       }
       entities_gone = 0;
       touched.n = 0;
-      AUTH_DB_LOCK_OR_RETURN((free(facts), free(ids), free(copy), MEMORY_DB_FAILURE));
+      AUTH_DB_LOCK_OR_RETURN((free(facts), free(ids), free(copy), free(skip), MEMORY_DB_FAILURE));
       rc = forget_fact_tx_locked(user_id, fact_id, &p, ids, copy, out, &entities_gone, &touched);
       AUTH_DB_UNLOCK();
       free(facts);
    }
    free(ids);
    free(copy);
+   free(skip);
    if (rc == FORGET_SET_CHANGED) {
       OLOG_WARNING("memory_db: forget of fact %lld for user %d gave up: memory kept changing",
                    (long long)fact_id, user_id);
@@ -970,7 +1024,8 @@ int memory_db_fact_forget(int64_t fact_id, int user_id, memory_forget_result_t *
 }
 
 /* What forgetting @p ids together takes, into @p all (each once; *n_out of
- * them), @p copy marking a copy's top: the going sets of each, joined.
+ * them), @p copy marking a copy as going_set_locked does: the going sets of
+ * each, joined (one merged under a fact another id takes is a duplicate).
  * Caller holds the lock.  MEMORY_DB_FAILURE on error or past FORGET_TREE_MAX. */
 static int going_union_locked(int user_id,
                               const int64_t *ids,
@@ -998,7 +1053,7 @@ static int going_union_locked(int user_id,
                copy[n++] = one_copy[k];
             }
          } else {
-            copy[at] = copy[at] || one_copy[k];
+            copy[at] = copy[at] && one_copy[k];
          }
       }
    }

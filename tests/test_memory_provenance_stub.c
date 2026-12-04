@@ -128,6 +128,7 @@ int memory_embeddings_embed(const char *text, float *out, int *out_dims) {
 
 int64_t g_stub_band_ids[STUB_BAND_MAX];
 float g_stub_band_scores[STUB_BAND_MAX];
+float g_stub_band_keys[STUB_BAND_MAX];
 int g_stub_band_n = 0;
 
 int memory_embeddings_band_neighbors(int user_id,
@@ -135,18 +136,24 @@ int memory_embeddings_band_neighbors(int user_id,
                                      int query_dims,
                                      float low,
                                      float high,
+                                     const int64_t *skip,
+                                     int n_skip,
                                      int64_t *out_ids,
                                      float *out_scores,
                                      int max,
                                      int *out_count,
                                      int *out_in_band) {
    (void)user_id;
-   (void)query_vec;
    (void)query_dims;
    int n = 0;
    int in_band = 0;
    for (int i = 0; i < g_stub_band_n; i++) {
-      if (g_stub_band_scores[i] >= low && g_stub_band_scores[i] < high) {
+      bool skipped = false;
+      for (int k = 0; skip && k < n_skip; k++) {
+         skipped = skipped || skip[k] == g_stub_band_ids[i];
+      }
+      if (!skipped && g_stub_band_keys[i] == query_vec[0] && g_stub_band_scores[i] >= low &&
+          g_stub_band_scores[i] < high) {
          in_band++;
          if (n < max) {
             out_ids[n] = g_stub_band_ids[i];

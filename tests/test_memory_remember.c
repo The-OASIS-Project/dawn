@@ -437,17 +437,26 @@ void test_forget_child_and_keeper_in_either_order(void) {
 
 /* The user's facts with these texts and unit vectors at these angles from the
  * first (cosine = x), embedded; ids into @p ids. */
-static void embedded_facts(const char *const *texts, const float *x, int n, int64_t *ids) {
+static void embeddings_on(void) {
    safe_strscpy(g_config.memory.embedding_provider, "onnx");
    TEST_ASSERT_EQUAL_INT(0, embedding_engine_init());
    memory_embeddings_invalidate_all();
+}
+
+/* The user's fact @p text, embedded as @p v (4 floats); its id. */
+static int64_t embedded_fact(const char *text, const float *v) {
+   int64_t id = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_fact_create(s_user, text, 0.9f, "explicit", NULL, &id));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_embeddings_store_precomputed(s_user, id, v, 4));
+   return id;
+}
+
+static void embedded_facts(const char *const *texts, const float *x, int n, int64_t *ids) {
+   embeddings_on();
    for (int i = 0; i < n; i++) {
-      TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_create(s_user, texts[i], 0.9f,
-                                                                     "explicit", NULL, &ids[i]));
-      const float y = sqrtf(1.0f - x[i] * x[i]);
-      const float v[4] = { x[i], y, 0.0f, 0.0f };
-      TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                            memory_embeddings_store_precomputed(s_user, ids[i], v, 4));
+      const float v[4] = { x[i], sqrtf(1.0f - x[i] * x[i]), 0.0f, 0.0f };
+      ids[i] = embedded_fact(texts[i], v);
    }
 }
 
@@ -507,7 +516,114 @@ void test_forget_reply_says_how_many_more(void) {
    embeddings_off();
    char want[64];
    snprintf(want, sizeof(want), "(and about %d more similar ones not shown)",
-            CLOSE - (MEMORY_FORGET_NEAR_MAX - 1));
+            CLOSE - MEMORY_FORGET_NEAR_MAX);
+   TEST_ASSERT_NOT_NULL(strstr(r, want));
+   free(r);
+}
+
+/* Copies in the same words go with the fact and take no place among the close
+ * facts: with a full window of them, a rewording is still the one reported,
+ * and nothing more is counted. */
+void test_forget_copies_take_no_place_among_close_facts(void) {
+   const float same[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+   const float close[4] = { 0.95f, sqrtf(1.0f - 0.95f * 0.95f), 0.0f, 0.0f };
+   embeddings_on();
+   const int64_t a = embedded_fact("My tea is green", same);
+   for (int i = 0; i < MEMORY_FORGET_NEAR_MAX; i++) {
+      (void)embedded_fact("my tea is green.", same);
+   }
+   const int64_t reworded = embedded_fact("The tea I drink is green", close);
+   memory_forget_result_t fr;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget(a, s_user, &fr));
+   embeddings_off();
+   TEST_ASSERT_EQUAL_INT(MEMORY_FORGET_NEAR_MAX, fr.copies);
+   TEST_ASSERT_EQUAL_INT(1, fr.near);
+   TEST_ASSERT_EQUAL_INT64(reworded, fr.near_ids[0]);
+   TEST_ASSERT_EQUAL_INT(0, fr.near_more);
+}
+
+/* A copy in the same words, stored without an embedding and merged into the
+ * fact, is reached first: the fact's own embedding is still the one weighed. */
+void test_forget_weighs_a_wording_whose_first_row_has_no_embedding(void) {
+   const float same[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+   const float close[4] = { 0.95f, sqrtf(1.0f - 0.95f * 0.95f), 0.0f, 0.0f };
+   embeddings_on();
+   int64_t copy = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_create(s_user, "my tea is green.", 0.9f,
+                                                                  "explicit", NULL, &copy));
+   const int64_t fact = embedded_fact("My tea is green", same);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_merge(copy, fact, s_user));
+   const int64_t reworded = embedded_fact("The tea I drink is green", close);
+   memory_forget_result_t fr;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget(fact, s_user, &fr));
+   embeddings_off();
+   TEST_ASSERT_EQUAL_INT(1, fr.near);
+   TEST_ASSERT_EQUAL_INT64(reworded, fr.near_ids[0]);
+}
+
+/* Where @p id is listed in @p reply, NULL if not; fails if it is listed twice. */
+static const char *listed_at(const char *reply, int64_t id) {
+   char tag[48];
+   snprintf(tag, sizeof(tag), "- [ID:%lld]", (long long)id);
+   const char *at = strstr(reply, tag);
+   TEST_ASSERT_TRUE(!at || !strstr(at + 1, tag));
+   return at;
+}
+
+/* A call forgetting two facts lists the nearest close facts across both,
+ * nearest first, each once: the second fact's strong matches before the
+ * first's weak ones, a fact close to both once, and the rest counted. */
+void test_forget_lists_the_nearest_across_the_call(void) {
+   enum {
+      WEAK = 11,
+      STRONG = 3
+   };
+   const float half = sqrtf(0.75f);
+   const float x[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+   const float y[4] = { 0.5f, 0.0f, half, 0.0f }; /* 0.5 to x: not close */
+   const float both[4] = { half, 0.0f, 0.5f, 0.0f };
+   embeddings_on();
+   const int64_t first = embedded_fact("My shed is red", x);
+   const int64_t second = embedded_fact("My shed has a tin roof", y);
+   const int64_t mid = embedded_fact("My shed stands by the gate", both);
+   int64_t weak[WEAK];
+   int64_t strong[STRONG];
+   for (int i = 0; i < WEAK; i++) {
+      char text[48];
+      snprintf(text, sizeof(text), "My shed holds tool %d", i);
+      const float c = 0.75f - 0.003f * (float)i;
+      const float v[4] = { c, sqrtf(1.0f - c * c), 0.0f, 0.0f };
+      weak[i] = embedded_fact(text, v);
+   }
+   for (int i = 0; i < STRONG; i++) {
+      char text[48];
+      snprintf(text, sizeof(text), "My shed roof has patch %d", i);
+      const float c = 0.95f - 0.01f * (float)i;
+      const float v[4] = { 0.5f * c, 0.0f, half * c, sqrtf(1.0f - c * c) };
+      strong[i] = embedded_fact(text, v);
+   }
+   char value[64];
+   snprintf(value, sizeof(value), "%lld,%lld", (long long)first, (long long)second);
+   int respond = 0;
+   char *r = memoryCallback("forget", value, &respond);
+   embeddings_off();
+   const char *prev = r;
+   for (int i = 0; i < STRONG; i++) {
+      const char *at = listed_at(r, strong[i]);
+      TEST_ASSERT_NOT_NULL(at);
+      TEST_ASSERT_TRUE(at > prev);
+      prev = at;
+   }
+   const char *at_mid = listed_at(r, mid);
+   TEST_ASSERT_NOT_NULL(at_mid);
+   TEST_ASSERT_TRUE(at_mid > prev);
+   const int weak_shown = MEMORY_FORGET_NEAR_MAX - STRONG - 1;
+   for (int i = 0; i < WEAK; i++) {
+      const char *at = listed_at(r, weak[i]);
+      TEST_ASSERT_TRUE(i < weak_shown ? at > at_mid : at == NULL);
+   }
+   char want[64];
+   snprintf(want, sizeof(want), "(and about %d more similar ones not shown)", WEAK - weak_shown);
    TEST_ASSERT_NOT_NULL(strstr(r, want));
    free(r);
 }
@@ -866,6 +982,9 @@ int main(void) {
    RUN_TEST(test_forget_child_and_keeper_in_either_order);
    RUN_TEST(test_forget_reply_lists_close_facts);
    RUN_TEST(test_forget_reply_says_how_many_more);
+   RUN_TEST(test_forget_copies_take_no_place_among_close_facts);
+   RUN_TEST(test_forget_weighs_a_wording_whose_first_row_has_no_embedding);
+   RUN_TEST(test_forget_lists_the_nearest_across_the_call);
    RUN_TEST(test_forget_does_not_chain_within_a_turn);
    RUN_TEST(test_search_shows_relations_only_when_asked);
    RUN_TEST(test_search_marks_an_outside_preference);

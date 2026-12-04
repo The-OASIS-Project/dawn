@@ -171,7 +171,8 @@ int memory_embeddings_nearest_fact(int user_id,
  * the extraction-time paraphrase gate (paraphrase_dedup_threshold) already
  * auto-merges — pass that threshold as @p high so the band stays in sync.  Same
  * lock-and-scan shape as memory_embeddings_nearest_fact() (single O(N) scan, lock
- * held only for the scan); facts without embeddings (norm < 1e-6) are skipped.
+ * held only for the scan); facts without embeddings (norm < 1e-6) and notes'
+ * glosses are skipped.
  *
  * Results are returned in descending-score order.  @p out_ids / @p out_scores are
  * CALLER-ALLOCATED parallel arrays of at least @p max entries — no free contract.
@@ -184,6 +185,8 @@ int memory_embeddings_nearest_fact(int user_id,
  * @param query_dims Query embedding dimensions (must match cache dims).
  * @param low        Inclusive lower cosine bound (e.g. 0.80).
  * @param high       Exclusive upper cosine bound (e.g. paraphrase_dedup_threshold).
+ * @param skip       Facts left out before the window fills, ascending (may be NULL).
+ * @param n_skip     How many.
  * @param out_ids    Caller-allocated, >= @p max entries; matched fact IDs.
  * @param out_scores Caller-allocated, >= @p max entries; matched cosine scores.
  * @param max        Capacity of the out arrays (<= MEMORY_BAND_NEIGHBORS_MAX).
@@ -197,6 +200,8 @@ int memory_embeddings_band_neighbors(int user_id,
                                      int query_dims,
                                      float low,
                                      float high,
+                                     const int64_t *skip,
+                                     int n_skip,
                                      int64_t *out_ids,
                                      float *out_scores,
                                      int max,
@@ -209,10 +214,12 @@ int memory_embeddings_band_neighbors(int user_id,
  * No cache/DB access — exposed for unit testing.  Collects facts with
  * @p low <= cosine < @p high against @p query_vec, keeping the top-@p max by
  * descending score (insertion-sorted window, drops the weakest).  Facts with
- * @p norms[i] < 1e-6 are skipped.  @p out_ids / @p out_scores are caller-
+ * @p norms[i] < 1e-6, a note's gloss and those in @p skip are skipped, before
+ * they compete for the window or count in the band.  @p out_ids / @p out_scores are caller-
  * allocated parallel arrays of at least @p max entries — no free contract.
  *
  * @param ids        Fact IDs, parallel to @p embs / @p norms (length @p count).
+ * @param note_doc_ids Per fact, > 0 for a note's gloss (may be NULL: none is).
  * @param embs       Flat row-major embeddings (@p count * @p dims floats).
  * @param norms      Pre-computed L2 norms, parallel to @p ids.
  * @param count      Number of facts.
@@ -221,6 +228,8 @@ int memory_embeddings_band_neighbors(int user_id,
  * @param query_norm Pre-computed L2 norm of @p query_vec.
  * @param low        Inclusive lower cosine bound.
  * @param high       Exclusive upper cosine bound.
+ * @param skip       Facts left out, ascending (may be NULL).
+ * @param n_skip     How many.
  * @param out_ids    Caller-allocated, >= @p max entries; matched fact IDs.
  * @param out_scores Caller-allocated, >= @p max entries; matched cosine scores.
  * @param max        Capacity of the out arrays.
@@ -230,6 +239,7 @@ int memory_embeddings_band_neighbors(int user_id,
  *         on bad args.
  */
 int memory_embeddings_band_neighbors_scan(const int64_t *ids,
+                                          const int64_t *note_doc_ids,
                                           const float *embs,
                                           const float *norms,
                                           int count,
@@ -238,6 +248,8 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
                                           float query_norm,
                                           float low,
                                           float high,
+                                          const int64_t *skip,
+                                          int n_skip,
                                           int64_t *out_ids,
                                           float *out_scores,
                                           int max,
