@@ -284,5 +284,17 @@
       init();
    }
 
-   window.DawnMemoryForgetReview = { handleResponse, close };
+   /* The connection came back: a Forget whose answer was lost with the old one
+    * would stay disabled for good.  Its row is usable again; pressed again, a
+    * memory that did go answers "not found" and the row stays for a retry. */
+   function handleReconnect() {
+      pending.clear();
+      const body = el('memory-forget-review-body');
+      if (!body) return;
+      body.querySelectorAll('.memory-forget-review-forget').forEach((btn) => {
+         btn.disabled = false;
+      });
+   }
+
+   window.DawnMemoryForgetReview = { handleResponse, handleReconnect, close };
 })();
