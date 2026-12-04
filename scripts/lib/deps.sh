@@ -29,7 +29,7 @@ APT_PACKAGES=(
    # Build systems
    meson ninja-build
    # Document processing (PDF, DOCX)
-   libmupdf-dev libfreetype-dev libharfbuzz-dev
+   libmupdf-dev libjpeg-dev libfreetype-dev libharfbuzz-dev
    libzip-dev libmujs-dev libgumbo-dev libopenjp2-7-dev libjbig2dec0-dev
    libxml2-dev
    # Calendar

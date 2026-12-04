@@ -455,8 +455,12 @@ else
         log "Installing dawn.toml from $CONFIG_PATH"
         cp "$CONFIG_PATH" "$CONFIG_DIR/dawn.toml"
     else
-        log "Installing template dawn.toml"
-        cp "$SCRIPT_DIR/dawn.toml" "$CONFIG_DIR/dawn.toml"
+        log "Installing dawn.toml from dawn.toml.example"
+        cp "$PROJECT_ROOT/dawn.toml.example" "$CONFIG_DIR/dawn.toml"
+        # The example leaves every setting at its default, and the Web UI is
+        # off by default: a server install has no other interface.
+        sed -i '/^\[webui\]/,/^\[/ s|^# *enabled *= *false|enabled = true |' "$CONFIG_DIR/dawn.toml"
+        log "Enabled the Web UI ([webui] enabled = true)"
     fi
 fi
 chmod 644 "$CONFIG_DIR/dawn.toml"
@@ -494,7 +498,8 @@ else
         cat > "$CONFIG_DIR/secrets.toml" << 'SECRETS'
 # DAWN API Keys and Credentials
 # Add your keys here and restart the service.
-#
+
+[secrets]
 # openai_api_key = "sk-..."
 # claude_api_key = "sk-ant-..."
 SECRETS

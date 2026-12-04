@@ -8,7 +8,8 @@ needs an x86-64-v3 (AVX2) CPU. For a Jetson, a GPU build or local audio, build f
 ## Install
 
 From the [latest release](https://github.com/The-OASIS-Project/dawn/releases/latest), download the
-package for your Ubuntu release and `SHA256SUMS`, then:
+package for your Ubuntu release and `SHA256SUMS` (a release with no package attached predates the
+packaging: build one with `packaging/deb/README.md`), then:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
