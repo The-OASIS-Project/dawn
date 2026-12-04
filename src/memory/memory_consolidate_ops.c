@@ -444,7 +444,8 @@ static void check_merge(mc_batch_t *b, mc_op_t *op, int at) {
       return;
    }
    op->destructive = true;
-   /* The fuller C is kept: it is stored whatever becomes of the merge. */
+   /* The fuller C is kept: the merge refused, it is stored unless a stored
+    * fact already says it. */
    if (!counterpart_ok(b, op, into, at)) {
       return;
    }
@@ -1200,12 +1201,25 @@ static void apply_retire(mc_batch_t *b, const mc_op_t *op, bool merge) {
    }
    const int user_id = b->in->user_id;
    const int64_t from = b->s[op->a.i].id;
+   memory_fact_t from_fact;
+   /* A merge into a candidate is checked before the candidate is stored:
+    * refused, the candidate is stored as an add no plan decided
+    * (apply_unabsorbed).  Any other op is checked on the rows below. */
+   const bool into_cand = merge && is_cand(op->b);
+   if (into_cand && (memory_db_fact_get(from, user_id, &from_fact) != MEMORY_DB_SUCCESS ||
+                     from_fact.superseded_by != 0)) {
+      record_refused(b, op, "a fact changed since it was shown");
+      return;
+   }
+   if (into_cand && outside_is_tainted(from_fact.outside) != ref_tainted(b, op->b)) {
+      record_refused(b, op, "outside text can't retire a stored fact that didn't come from it");
+      return;
+   }
    const int64_t into = fact_of(b, op->b, op->reason);
    if (into <= 0) {
       record_refused(b, op, "the new value wasn't stored");
       return;
    }
-   memory_fact_t from_fact;
    memory_fact_t into_fact;
    if (memory_db_fact_get(from, user_id, &from_fact) != MEMORY_DB_SUCCESS ||
        memory_db_fact_get(into, user_id, &into_fact) != MEMORY_DB_SUCCESS) {
@@ -1398,7 +1412,8 @@ static void apply_suggest(mc_batch_t *b, const mc_op_t *op) {
 }
 
 /* A refused op (or a destructive one a partial run leaves): recorded refused;
- * what was to absorb or replace the stored item is stored beside it, and a
+ * a new value that was to replace or close the stored item is stored beside
+ * it (a candidate a merge was to absorb waits for apply_unabsorbed), and a
  * candidate refused for being near a forgotten fact is set aside. */
 static void apply_refused(mc_batch_t *b, const mc_op_t *op, const char *why) {
    record_refused(b, op, why);
@@ -1409,11 +1424,43 @@ static void apply_refused(mc_batch_t *b, const mc_op_t *op, const char *why) {
       }
       const mc_slot_t s = slot_of(b, r);
       const mc_disp_t disp = s.mc ? s.mc->disp : s.d->disp;
-      if (disp == MC_DISP_ADD) {
-         store_slot(b, s, "kept beside the stored fact", false, 0);
+      if (disp == MC_DISP_ADD && op->kind != MC_OP_MERGE) {
+         store_slot(b, s, MC_REASON_KEPT_BESIDE, false, 0);
       } else if (disp == MC_DISP_DEFER && !(s.mc ? s.mc->stored : s.d->done)) {
          *(s.mc ? &s.mc->stored : &s.d->done) = true;
          record_candidate(b, s, "deferred", op->why);
+      }
+   }
+}
+
+/* Whether @p o is a planned merge of a stored fact into a candidate. */
+static bool absorbing(const mc_op_t *o) {
+   return (o->status == MC_OK || o->status == MC_REFUSED) && o->kind == MC_OP_MERGE &&
+          o->a.kind == MC_REF_S && is_cand(o->b);
+}
+
+/* Whether a merge of a stored fact into candidate @p r is planned: the
+ * candidate is stored by that merge, or, every such merge refused, by
+ * apply_unabsorbed; never before them by an add, which skips the check for a
+ * stored fact that already says it. */
+static bool absorbs(const mc_batch_t *b, mc_ref_t r) {
+   for (int i = 0; i < b->n_ops; i++) {
+      const mc_op_t *o = &b->ops[i];
+      if (absorbing(o) && o->b.kind == r.kind && o->b.i == r.i) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/* A candidate a merge was to absorb that none did (each refused, whatever
+ * the order the plan gave them in): stored as an add no plan decided, so one
+ * that says no more than a stored fact reinforces that fact, and one that
+ * says more is kept beside it. */
+static void apply_unabsorbed(mc_batch_t *b) {
+   for (int i = 0; i < b->n_ops; i++) {
+      if (absorbing(&b->ops[i])) {
+         store_slot(b, slot_of(b, b->ops[i].b), MC_REASON_MERGE_REFUSED, true, 0);
       }
    }
 }
@@ -1436,7 +1483,9 @@ static void apply_op(mc_batch_t *b,
    }
    switch (op->kind) {
       case MC_OP_ADD:
-         store_slot(b, slot_of(b, op->a), op->reason, false, 0);
+         if (!absorbs(b, op->a)) {
+            store_slot(b, slot_of(b, op->a), op->reason, false, 0);
+         }
          break;
       case MC_OP_MERGE:
          if (is_cand(op->a)) {
@@ -1642,6 +1691,7 @@ int mc_apply(mc_batch_t *b, memory_consolidate_stop_t stop, bool partial) {
          }
       }
    }
+   apply_unabsorbed(b);
    apply_undisposed(b);
    apply_prefs(b);
    return SUCCESS;
