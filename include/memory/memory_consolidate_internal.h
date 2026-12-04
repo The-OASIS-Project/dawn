@@ -66,6 +66,7 @@ struct json_object;
 #define MC_REASON_SAME_CANDIDATE "the same text as another candidate"
 #define MC_REASON_NO_ROUND "no round judged it"
 #define MC_REASON_NEAR_FORGOTTEN "near something the user forgot"
+#define MC_REASON_SAME_AS_GONE "the stored fact it says again changed since"
 #define MC_REASON_KEPT "kept by the user"
 
 /* A loss cap: destructive ops on stored items over max(MC_LOSS_FLOOR,

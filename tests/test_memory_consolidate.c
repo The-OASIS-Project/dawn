@@ -1101,6 +1101,70 @@ void test_a_restated_fact_stores_its_new_relation(void) {
    one_disposition_each(res.batch_id, 1);
 }
 
+#define ACME_ENGINEER                                                                            \
+   "{\"text\": \"Jonathan Smith works at Acme as an engineer\", \"subject\": \"Jonathan "        \
+   "Smith\", \"expires_at\": \"2030-01-01\", \"relations\": [{\"subject\": \"Jonathan Smith\", " \
+   "\"predicate\": \"works_at\", \"object\": \"Acme\"}]}"
+
+/* A stored fact with no subject, expiry or relations (as `remember` stores
+ * one), planned the same as a restatement that has them: reinforced, and it
+ * takes the restatement's subject, expiry and relation. */
+void test_a_planned_restatement_brings_its_subject_expiry_and_relations(void) {
+   g_config.memory.expire_enabled = true;
+   const int64_t f = stored("Jonathan Smith works at Acme", "explicit", 0);
+   script("{\"ops\": [{\"op\": \"merge\", \"c\": \"C1\", \"into\": \"S1\"}], \"finish\": true}",
+          NULL);
+   const memory_consolidate_result_t res = run("{\"facts\": [" ACME_ENGINEER "]}", 0, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATE_FINISHED, res.stop);
+   TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith works at Acme as an engineer"));
+   TEST_ASSERT_EQUAL_INT(1, rows(res.batch_id, "reinforced", "applied"));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_relations WHERE fact_id = ?1", f, NULL));
+   TEST_ASSERT_TRUE(
+       q("SELECT COALESCE(subject_entity_id, 0) FROM memory_facts WHERE id = ?1", f, NULL) > 0);
+   TEST_ASSERT_TRUE(q("SELECT COALESCE(expires_at, 0) FROM memory_facts WHERE id = ?1", f, NULL) >
+                    0);
+   one_disposition_each(res.batch_id, 1);
+}
+
+/* A planned restatement of a fact that has a subject, naming another: the
+ * fact keeps its own. */
+void test_a_planned_restatement_keeps_the_subject_a_fact_has(void) {
+   bool created = false;
+   int64_t jonathan = 0;
+   memory_db_entity_upsert(s_user, "Jonathan Smith", "person", "jonathan smith", &created,
+                           &jonathan);
+   const int64_t f = stored("Jonathan Smith works at Acme", "explicit", 0);
+   memory_db_fact_set_subject_entity(f, s_user, jonathan);
+   script("{\"ops\": [{\"op\": \"merge\", \"c\": \"C1\", \"into\": \"S1\"}], \"finish\": true}",
+          NULL);
+   const memory_consolidate_result_t res = run(
+       "{\"facts\": [{\"text\": \"Jon Smith works at Acme as an engineer\", \"subject\": \"Jon "
+       "Smith\"}]}",
+       0, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATE_FINISHED, res.stop);
+   TEST_ASSERT_EQUAL_INT(1, rows(res.batch_id, "reinforced", "applied"));
+   TEST_ASSERT_EQUAL_INT64(jonathan,
+                           q("SELECT subject_entity_id FROM memory_facts WHERE id = ?1", f, NULL));
+   one_disposition_each(res.batch_id, 1);
+}
+
+/* A planned restatement from outside text of a clean fact with no subject:
+ * the fact gets none from it. */
+void test_a_planned_restatement_from_outside_text_sets_no_subject(void) {
+   const int64_t f = stored("Jonathan Smith works at Acme", "explicit", 0);
+   script("{\"ops\": [{\"op\": \"merge\", \"c\": \"C1\", \"into\": \"S1\"}], \"finish\": true}",
+          NULL);
+   const memory_consolidate_result_t res = run(ONE_FACT("Jonathan Smith works at Acme as an "
+                                                        "engineer"),
+                                               OUTSIDE_EMAIL, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATE_FINISHED, res.stop);
+   TEST_ASSERT_EQUAL_INT(1, rows(res.batch_id, "reinforced", "applied"));
+   TEST_ASSERT_EQUAL_INT(0, q("SELECT COALESCE(subject_entity_id, 0) FROM memory_facts WHERE id = "
+                              "?1",
+                              f, NULL));
+   one_disposition_each(res.batch_id, 1);
+}
+
 /* Forgetting a fact removes a set-aside row with its words up to a final
  * full stop, as the forgotten checks fold them. */
 void test_forget_folds_the_set_aside_words(void) {
@@ -1561,6 +1625,9 @@ int main(void) {
    RUN_TEST(test_no_round_from_outside_text_only_proposes_a_link);
    RUN_TEST(test_no_round_links_a_pair_and_records_it);
    RUN_TEST(test_a_restated_fact_stores_its_new_relation);
+   RUN_TEST(test_a_planned_restatement_brings_its_subject_expiry_and_relations);
+   RUN_TEST(test_a_planned_restatement_keeps_the_subject_a_fact_has);
+   RUN_TEST(test_a_planned_restatement_from_outside_text_sets_no_subject);
    RUN_TEST(test_forget_folds_the_set_aside_words);
    RUN_TEST(test_a_dropped_candidate_with_forgotten_words_is_recorded_without_them);
    RUN_TEST(test_a_merge_near_a_forgotten_fact_on_a_failed_repair_is_set_aside);

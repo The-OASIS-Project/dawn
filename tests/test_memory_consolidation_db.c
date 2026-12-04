@@ -265,6 +265,34 @@ void test_undo_reinforced_puts_back_what_the_restatement_set(void) {
    TEST_ASSERT_EQUAL_INT64(fact, current(CELLO)); /* the fact itself stays */
 }
 
+/* The same for a reinforce the plan decided (a candidate merged into a
+ * stored fact with other words): its undo takes back what it set. */
+void test_undo_planned_reinforce_puts_back_what_the_restatement_set(void) {
+   g_config.memory.expire_enabled = true;
+   const int64_t fact = stored(CELLO, "inferred");
+   script("{\"ops\": [{\"op\": \"merge\", \"c\": \"C1\", \"into\": \"S1\"}], "
+          "\"finish\": true}");
+   const int64_t batch = run("{\"facts\": [{\"text\": \"" CELLO " every evening\", \"subject\": "
+                             "\"Jonathan Smith\", \"expires_at\": \"2099-01-01\", \"relations\": "
+                             "[{\"subject\": \"Jonathan Smith\", \"predicate\": \"plays\", "
+                             "\"object\": \"cello\"}]}]}",
+                             0);
+   const int64_t op = op_of(batch, "reinforced");
+   TEST_ASSERT_TRUE(op > 0);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT expires_at IS NOT NULL AND subject_entity_id IS NOT NULL "
+                              "FROM memory_facts WHERE id = ?1",
+                              fact, NULL));
+   TEST_ASSERT_EQUAL_INT(1,
+                         q("SELECT COUNT(*) FROM memory_relations WHERE fact_id = ?1", fact, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT expires_at IS NULL AND subject_entity_id IS NULL AND "
+                              "ABS(confidence - 0.7) < 0.001 FROM memory_facts WHERE id = ?1",
+                              fact, NULL));
+   TEST_ASSERT_EQUAL_INT(0,
+                         q("SELECT COUNT(*) FROM memory_relations WHERE fact_id = ?1", fact, NULL));
+   TEST_ASSERT_EQUAL_INT64(fact, current(CELLO));
+}
+
 void test_undo_merged_restores_the_duplicate(void) {
    const int64_t short_one = stored("Jonathan Smith works at Acme", "explicit");
    script("{\"ops\": [{\"op\": \"merge\", \"from\": \"S1\", \"into\": \"C1\"}], \"finish\": true}");
@@ -2153,6 +2181,7 @@ int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_undo_added_deletes_the_fact_and_is_idempotent);
    RUN_TEST(test_undo_reinforced_puts_back_what_the_restatement_set);
+   RUN_TEST(test_undo_planned_reinforce_puts_back_what_the_restatement_set);
    RUN_TEST(test_undo_merged_restores_the_duplicate);
    RUN_TEST(test_undo_replaced_restores_the_old_value);
    RUN_TEST(test_undo_whole_batch_reopens_a_closed_relation);
