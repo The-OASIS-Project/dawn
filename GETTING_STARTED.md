@@ -63,12 +63,12 @@ sudo apt update && sudo apt install -y \
   libwebsockets-dev libopus-dev libsodium-dev libsqlite3-dev \
   libsamplerate0-dev libmpg123-dev libvorbis-dev libncurses-dev \
   meson ninja-build libabsl-dev \
-  libmupdf-dev libfreetype-dev libharfbuzz-dev \
+  libmupdf-dev libjpeg-dev libfreetype-dev libharfbuzz-dev \
   libzip-dev libmujs-dev libgumbo-dev libopenjp2-7-dev libjbig2dec0-dev \
   libical-dev libxml2-dev libstemmer-dev libgmime-3.0-dev
 ```
 
-> **`libstemmer-dev` note**: Provides Porter2 stemming for the memory subsystem's BM25 keyword index. Required as of May 2026 — without it the build fails to link `memory_stem.c`.
+> **`libstemmer-dev` note**: Provides Porter2 stemming for the memory subsystem's BM25 keyword index. Required: without it the build fails to link `memory_stem.c`.
 
 > **Package name note**: On Ubuntu 22.04 (including Jetson Linux R36), the abseil package is `libabsl-dev`. On Ubuntu 24.04+, it may be named `libabseil-dev`. If one isn't found, try the other.
 
@@ -220,7 +220,7 @@ The binary will be at `build/dawn`. Build time varies by platform and optimizati
 ./setup_models.sh
 ```
 
-This downloads Whisper ASR (~142MB). TTS and VAD models are already included.
+This downloads the Whisper ASR model and the embedding model for memory and document search. TTS and VAD models are already included.
 
 **Options**:
 - `--whisper-model tiny` — Faster, less accurate (~75MB)
@@ -271,8 +271,14 @@ provider = "openai"   # or "claude", "gemini", "openrouter"
 
 [webui]
 enabled = true        # the Web UI is off unless enabled
+
+[memory]
+extraction_provider = "claude"        # "openai", "claude" or "openrouter": one you have a key for
+extraction_model = "<model name>"     # a small, fast model of that provider (see the table below)
 ```
-Everything else is optional; the defaults work for most users and can be changed later in the Web UI.
+Set both `[memory]` lines on a cloud-only install: memory extraction defaults to a local model
+server, and without one nothing is learned from conversations. Everything else is optional; the
+defaults work for most users and can be changed later in the Web UI.
 
 > **Tip**: Many settings can be changed live in the Web UI without editing files.
 
@@ -282,11 +288,11 @@ DAWN uses an LLM in three independent roles. They don't have to be the same mode
 
 | Role | `dawn.toml` setting | Recommendation |
 |------|---------------------|----------------|
-| **Chat** — what you actually talk to | `[llm.cloud]` `provider` + `<provider>_models` / `<provider>_default_model_idx` | Your main quality/latency lever; pick a capable current model from your provider. We run `claude-haiku-5-5` (Claude): on DAWN's quality suite it matched `gpt-5.6-luna` on correctness at about the same cost and gave its first word about 3 s sooner (p90), with reasoning off (reasoning on didn't improve it and slowed the first word 2.5×). `gpt-5.6-luna` (OpenAI) remains a strong choice. |
-| **Memory extraction** — background fact-building at session end | `[memory]` `extraction_provider` + `extraction_model` | **`claude-haiku-5-5` with `extraction_effort = "medium"`.** Benchmark-validated (LoCoMo answer accuracy 0.769, against 0.728 for `claude-haiku-4-5`, at about a fifth of its cost). A bigger/"smarter" model does *not* extract better (larger models over-fragment the entity graph and retrieve less reliably), so a small fast model is the correct pick, not a compromise. |
-| **Compaction** — background summarization of long conversations | `[llm]` `compact_provider` + `compact_model` | **`claude-haiku-5-5`**, by the same reasoning — compaction is a summarization pass that doesn't need your top model. (Not separately benchmarked; extraction is.) |
+| **Chat** — what you actually talk to | `[llm.cloud]` `provider` + `<provider>_models` / `<provider>_default_model_idx` | Your main quality/latency lever; pick a capable current model from your provider. A small, fast model with reasoning off answers a voice turn soonest; on DAWN's quality suite a larger model or reasoning did not improve correctness and slowed the first word. |
+| **Memory extraction** — background fact-building at session end | `[memory]` `extraction_provider` + `extraction_model` | **A small, fast model with `extraction_effort = "medium"`**: the one named in `dawn.toml.example`'s `[memory]` section. A bigger/"smarter" model does *not* extract better (larger models over-fragment the entity graph and retrieve less reliably), so a small fast model is the correct pick, not a compromise. |
+| **Compaction** — background summarization of long conversations | `[llm]` `compact_use_session = false` + `compact_provider` + `compact_model` | **The same small model** (named in `dawn.toml.example`'s `[llm]` section), by the same reasoning: compaction is a summarization pass that doesn't need your top model. Compaction uses the conversation's own model until `compact_use_session` is set to `false`. (Not separately benchmarked; extraction is.) |
 
-The two background roles run constantly, so keeping them on a small fast model keeps cost and latency down without hurting quality. If you chat on one provider but want Haiku for extraction/compaction (a common, sensible split), add `claude_api_key` to `secrets.toml` and set the `*_provider` fields to `claude`.
+The two background roles run constantly, so keeping them on a small fast model keeps cost and latency down without hurting quality. If you chat on one provider but want another's small model for extraction/compaction (a common, sensible split), add that provider's key to `secrets.toml` and set the `*_provider` fields to it.
 
 ## 6. Create Admin Account
 
@@ -882,6 +888,8 @@ WebUI and satellites):
 [llm.tools]
 local_enabled = ["email"]
 remote_enabled = ["email"]
+local_disabled = []       # keeps every other tool on: with only the enable
+remote_disabled = []      # lists set, they would be the complete tool list
 ```
 
 #### Add an Email Account
@@ -937,7 +945,7 @@ After linking, just talk — no wake word needed. Send `/new` to reset the conve
 DAWN can place and receive cellular calls and text messages on a real phone number through the **[ECHO](https://github.com/The-OASIS-Project/echo)** daemon, a standalone modem daemon for the Waveshare SIM7600G-H (USB) that talks to DAWN over MQTT. ECHO owns the serial/AT-command traffic; DAWN provides the LLM tool, call state machine, TTS announcements, WebUI incoming-call banner, and the call/SMS log.
 
 1. Set up and run ECHO (modem wiring, SIM, and AT config) — see the [ECHO repo](https://github.com/The-OASIS-Project/echo). DAWN and ECHO must share the same MQTT broker.
-2. Enable the phone tool in `dawn.toml` (list it in `[llm.tools]` too, like any dangerous tool: `local_enabled` / `remote_enabled = ["phone"]`):
+2. Enable the phone tool in `dawn.toml` (list it in `[llm.tools]` too, like any dangerous tool: `local_enabled` / `remote_enabled = ["phone"]`, with `local_disabled = []` / `remote_disabled = []` so the other tools stay on; see [Enable Email](#enable-email)):
 
    ```toml
    [phone]

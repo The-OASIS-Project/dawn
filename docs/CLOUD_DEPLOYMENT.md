@@ -188,7 +188,7 @@ type = "cloud"
 [llm.cloud]
 # the provider your key is for (a key alone selects nothing; none selected = the local LLM)
 provider = "claude"  # or "openai", "gemini", "openrouter"
-claude_models = ["claude-haiku-5-5", "claude-sonnet-5-5"]  # models to choose from
+claude_models = ["<model>", "<another model>"]  # models to choose from, by their API names
 claude_default_model_idx = 0                              # the one used by default
 
 [asr]

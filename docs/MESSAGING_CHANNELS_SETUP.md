@@ -292,7 +292,7 @@ channel:
   seconds before the reply starts.
 - **Effort** — reasoning token budget when Reasoning is on: *Default*, *Low*
   (the shipped default), *Medium*, *High*.
-- **Model** — shown read-only (e.g. `Model: Default (claude-sonnet-4.6)`).
+- **Model** — shown read-only (e.g. `Model: Default (<model name>)`).
   Change it **from within the chat**: ask the assistant, e.g. "switch to Claude"
   or "use the local model". That change persists to the channel's conversation
   and survives restarts. A channel whose conversation resolves to the OpenRouter

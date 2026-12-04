@@ -66,9 +66,7 @@
                                   # (not "hw:1"), PulseAudio the source/sink name (not its index).
                                   # "default" follows the system's default device.
 # output_rate = 44100             # Playback sample rate (44100 or 48000)
-                                  # Env: DAWN_AUDIO_OUTPUT_RATE
 # output_channels = 2             # Playback channels (2 = stereo, required for dmix)
-                                  # Env: DAWN_AUDIO_OUTPUT_CHANNELS
 
 [audio.bargein]
 # enabled = true                  # Allow interrupting TTS with speech
@@ -108,9 +106,9 @@
                                   # Env: DAWN_VAD_CHUNKING_ENABLED
 # pause_duration = 0.30           # Silence duration (seconds) to trigger chunk boundary
                                   # Env: DAWN_VAD_CHUNKING_PAUSE_DURATION
-# min_duration = 1.0              # Minimum chunk duration (seconds)
+# min_chunk_duration = 1.0        # Minimum chunk duration (seconds)
                                   # Env: DAWN_VAD_CHUNKING_MIN_DURATION
-# max_duration = 10.0             # Maximum chunk duration (seconds)
+# max_chunk_duration = 10.0       # Maximum chunk duration (seconds)
                                   # Env: DAWN_VAD_CHUNKING_MAX_DURATION
 
 # =============================================================================
@@ -278,7 +276,6 @@
                                   # Env: DAWN_LLM_LOCAL_VISION_ENABLED
 # provider = "auto"               # "auto", "ollama", "llama_cpp", or "generic"
                                   # "auto" probes endpoint to detect server type
-                                  # Env: DAWN_LLM_LOCAL_PROVIDER
 
 [llm.tools]
 # enabled = true                  # Native tool/function calling on (true) or off (false).
@@ -307,24 +304,18 @@
 [llm.thinking]
 # Extended thinking/reasoning mode for complex queries
 # mode = "disabled"               # "disabled" or "enabled"
-                                  # Env: DAWN_LLM_THINKING_MODE
 # reasoning_effort = "medium"     # "low", "medium", "high" - selects which budget to use
                                   # Maps to provider-specific settings:
                                   # - OpenAI o-series/GPT-5: reasoning_effort parameter
                                   # - Claude: budget_tokens
                                   # - Gemini 2.5+: reasoning_effort (cannot fully disable)
                                   # - Local (llama.cpp): budget_tokens
-                                  # Env: DAWN_LLM_THINKING_REASONING_EFFORT
 # budget_low = 1024               # Token budget for "low" reasoning effort
-                                  # Env: DAWN_LLM_THINKING_BUDGET_LOW
 # budget_medium = 8192            # Token budget for "medium" reasoning effort
-                                  # Env: DAWN_LLM_THINKING_BUDGET_MEDIUM
 # budget_high = 16384             # Token budget for "high" reasoning effort
-                                  # Env: DAWN_LLM_THINKING_BUDGET_HIGH
 # budget_xhigh = 32768            # Token budget for "xhigh" reasoning effort (Claude only)
                                   # gpt-5.2/gpt-5.4 send xhigh natively to the API; older
                                   # OpenAI families and Gemini are clamped to "high".
-                                  # Env: DAWN_LLM_THINKING_BUDGET_XHIGH
                                   # NOTE: Budgets are clamped to 50% of model context size
 
 [llm.silent_observe]
@@ -465,19 +456,11 @@
 
 [webui]
 # enabled = false                 # Enable Web UI server (set true to use browser interface)
-                                  # Env: DAWN_WEBUI_ENABLED
 # port = 3000                     # HTTP/WebSocket port
-                                  # Env: DAWN_WEBUI_PORT
 # bind_address = "0.0.0.0"        # Bind address (0.0.0.0 = all interfaces)
-                                  # Env: DAWN_WEBUI_BIND_ADDRESS
 # max_clients = 4                 # Max concurrent WebSocket clients
-                                  # Env: DAWN_WEBUI_MAX_CLIENTS
 # audio_chunk_ms = 100            # Audio chunk size for streaming (100-500ms)
-                                  # Env: DAWN_WEBUI_AUDIO_CHUNK_MS
-# workers = 1                     # ASR worker threads for voice input
-                                  # Env: DAWN_WEBUI_WORKERS
 # www_path = "www"                # Path to static web files
-                                  # Env: DAWN_WEBUI_WWW_PATH
 # aurora_path = ""                # Absolute path to the Aurora SPA build (its Vite `dist/`).
                                   # When set, DAWN serves that bundle same-origin at /aurora/
                                   # (shared login, cookie, /api, /ws). Empty = disabled (WebUI
@@ -485,11 +468,8 @@
 
 # SSL/HTTPS (required for microphone access from non-localhost)
 # https = false                   # Enable HTTPS
-                                  # Env: DAWN_WEBUI_HTTPS
 # ssl_cert_path = ""              # Path to SSL certificate (.pem or .crt)
-                                  # Env: DAWN_WEBUI_SSL_CERT_PATH
 # ssl_key_path = ""               # Path to SSL private key (.pem or .key)
-                                  # Env: DAWN_WEBUI_SSL_KEY_PATH
 # allowed_origins = ""            # Extra trusted browser origins for the WS/CSRF same-origin
                                   # check, beyond the request's own Host. Comma-separated,
                                   # exact scheme://host[:port] — e.g. a separately-hosted
@@ -526,22 +506,16 @@
 [documents]
 # max_file_size_kb = 10240        # Maximum upload file size in KB (default 10 MB)
                                   # Range: 64-10240
-                                  # Env: DAWN_DOCUMENTS_MAX_FILE_SIZE_KB
 # max_documents = 5               # Maximum documents per upload batch
                                   # Range: 1-20
-                                  # Env: DAWN_DOCUMENTS_MAX_DOCUMENTS
 # max_pages = 100                 # Maximum pages to extract from PDFs
                                   # Range: 1-500
-                                  # Env: DAWN_DOCUMENTS_MAX_PAGES
 # max_extracted_size_kb = 1024    # Maximum extracted text size in KB
                                   # Range: 128-4096
-                                  # Env: DAWN_DOCUMENTS_MAX_EXTRACTED_SIZE_KB
 # max_index_size_kb = 2048        # Maximum text size to index for search in KB
                                   # Range: 128-10240
-                                  # Env: DAWN_DOCUMENTS_MAX_INDEX_SIZE_KB
 # max_indexed_documents = 50      # Maximum documents with search indexes
                                   # Range: 1-500
-                                  # Env: DAWN_DOCUMENTS_MAX_INDEXED_DOCUMENTS
 
 # --- Hybrid document search (v61): lexical BM25 + semantic cosine + phrase bonus ---
 # Document search fuses a keyword (BM25) channel with the semantic (embedding)
@@ -589,7 +563,8 @@
 [memory]
 # enabled = true                  # Enable persistent user memory
 # context_budget_tokens = 800     # Max tokens for memory context in system prompt
-# extraction_provider = "claude"  # Fact-extraction provider: "local", "openai", "claude", "openrouter"
+# extraction_provider = "claude"  # Fact-extraction provider: "local" (the default), "openai", "claude",
+                                  # "openrouter".  Shown here: the recommended setting, not the default.
 # extraction_model = "claude-haiku-5-5"  # RECOMMENDED, with extraction_effort = "medium" below.  A
                                   # "vendor/model" slug when extraction_provider = "openrouter" (empty =
                                   # OpenRouter default). Needs claude_api_key in secrets.toml; for a
@@ -670,15 +645,10 @@ citation_reinforcement_boost = 0.05
 [memory.embeddings]
 # provider = "onnx"               # Embedding provider: "onnx" (local), "ollama", or "openai"
                                   # "onnx" runs on-device with no external dependency
-                                  # Env: DAWN_MEMORY_EMBEDDINGS_PROVIDER
 # model = ""                      # Model name (provider-specific, empty = provider default)
-                                  # Env: DAWN_MEMORY_EMBEDDINGS_MODEL
 # endpoint = ""                   # API endpoint (for "ollama" or "openai" providers)
-                                  # Env: DAWN_MEMORY_EMBEDDINGS_ENDPOINT
 # keyword_weight = 0.30           # Weight for keyword matching in hybrid search (0.0-1.0)
-                                  # Env: DAWN_MEMORY_EMBEDDINGS_KEYWORD_WEIGHT
 # vector_weight = 0.70            # Weight for vector similarity in hybrid search (0.0-1.0)
-                                  # Env: DAWN_MEMORY_EMBEDDINGS_VECTOR_WEIGHT
 # temporal_weight = 0.20          # Boost for date-anchored queries ("last week",
                                   # "in 2023", "summer 2022"). 0 disables. 0.20
                                   # validated on LongMemEval temporal-reasoning
@@ -699,7 +669,6 @@ citation_reinforcement_boost = 0.05
                                   # blind but no regression. Complements (does
                                   # not replace) the soft temporal_weight above.
 # backfill_on_startup = true      # Generate missing embeddings on startup
-                                  # Env: DAWN_MEMORY_EMBEDDINGS_BACKFILL_ON_STARTUP
 # model_id = "bge-small-en-v1.5-int8"
                                   # Human-readable identity string for the current
                                   # embedding model.  Bump this whenever MODEL_PATH
@@ -915,9 +884,11 @@ citation_reinforcement_boost = 0.05
 
 [music]
 # scan_interval_minutes = 60      # Rescan music library for new files (minutes)
-# streaming_enabled = true        # Enable Opus streaming to WebUI and satellites
-# streaming_quality = "standard"  # Opus encoding quality
-# streaming_bitrate_mode = "vbr"  # Bitrate mode: "vbr" or "cbr"
+
+[music.streaming]
+# enabled = true                  # Enable Opus streaming to WebUI and satellites
+# default_quality = "standard"    # Opus encoding quality
+# bitrate_mode = "vbr"            # Bitrate mode: "vbr" or "cbr"
 
 [sfx]
 # sound_path = "sound_assets/"    # Directory containing sound effect files
@@ -952,19 +923,14 @@ citation_reinforcement_boost = 0.05
 
 [calendar]
 # enabled = false                 # Enable CalDAV calendar integration
-                                  # Env: DAWN_CALENDAR_ENABLED
 # sync_interval_sec = 900         # Background sync interval in seconds (15 min)
                                   # Range: 60-86400
-                                  # Env: DAWN_CALENDAR_SYNC_INTERVAL_SEC
 # cache_past_days = 30            # Cache events this many days in the past
                                   # Range: 0-365
-                                  # Env: DAWN_CALENDAR_CACHE_PAST_DAYS
 # cache_future_days = 365         # Cache events this many days in the future
                                   # Range: 7-730
-                                  # Env: DAWN_CALENDAR_CACHE_FUTURE_DAYS
 # default_event_duration_min = 60 # Default event duration in minutes (when not specified)
                                   # Range: 5-480
-                                  # Env: DAWN_CALENDAR_DEFAULT_EVENT_DURATION_MIN
 # Note: Calendar accounts are managed in the WebUI Settings panel.
 #       Account credentials are stored encrypted in the database.
 
@@ -1158,11 +1124,8 @@ citation_reinforcement_boost = 0.05
 
 [paths]
 # data_dir = "~/.local/share/dawn"  # Database storage directory
-                                  # Env: DAWN_PATHS_DATA_DIR
 # music_dir = "~/Music"           # Music library location for playback
                                   # Env: DAWN_PATHS_MUSIC_DIR
-# commands_config = "commands_config_nuevo.json"  # Device/command mappings for MQTT
-                                  # Env: DAWN_PATHS_COMMANDS_CONFIG
 
 # =============================================================================
 # Phone (calls and SMS via ECHO modem daemon)
