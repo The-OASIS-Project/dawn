@@ -946,18 +946,12 @@ int memory_consolidate_batch(const memory_consolidate_input_t *in,
       stop = run_rounds(b);
    }
    const bool partial = stop != MEMORY_CONSOLIDATE_FINISHED && stop != MEMORY_CONSOLIDATE_TRIAGE;
-   const bool capped = !partial && !mc_plan_within_loss_cap(b);
-   if (capped) {
-      OLOG_WARNING("memory_consolidate: conv %lld: the plan retires more stored items than the "
-                   "loss cap allows; only additions applied",
-                   (long long)in->conversation_id);
-   }
    /* The model's round took time: the conversation may have gone private. */
    if (!allowed(in)) {
       return revoke(b);
    }
    res->stop = stop;
-   res->partial = partial || capped;
+   res->partial = partial;
    mc_apply(b, stop, res->partial);
    /* No round, so nothing linked: each new entity's best pair, recorded. */
    if (res->rounds == 0) {

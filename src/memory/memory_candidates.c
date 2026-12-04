@@ -345,6 +345,10 @@ void memory_candidates_free(memory_candidates_t *c) {
  * by an upsert per lookup. */
 #define STORE_ENTITY_MAX 128
 
+/* Open relations a batch remembers having stated.  Beyond this a statement
+ * counts as a mention again, as it would in another batch. */
+#define STORE_STATED_MAX 128
+
 struct memory_store {
    int user_id;
    int64_t conversation_id;
@@ -360,6 +364,17 @@ struct memory_store {
    int entity_count;
    int64_t fresh[STORE_ENTITY_MAX]; /* entities the batch created (link candidates, orphans) */
    int fresh_count;
+   /* The open relations the batch stated, by the upsert's key and the
+    * conversation stating them: stated again from that conversation in this
+    * batch, one is not mentioned again. */
+   struct {
+      int64_t subject;
+      int64_t object;
+      int64_t conv;
+      char relation[MEMORY_RELATION_MAX];
+      char *value; /* the literal object (NULL: an entity) */
+   } stated[STORE_STATED_MAX];
+   int stated_count;
    int facts_total;
    int facts_null_subject;
 };
@@ -577,6 +592,20 @@ static void store_relation(memory_store_t *st,
       return;
    }
 
+   /* Stated before in this batch, from the same conversation: one mention,
+    * the row as the first statement left it. */
+   const int64_t conv = prov ? prov->conv_id : 0;
+   const char *value = (r_obj_id == 0) ? r->object : NULL;
+   const bool open = r->valid_to <= 0;
+   for (int i = 0; open && i < st->stated_count; i++) {
+      if (st->stated[i].subject == r_subj_id && st->stated[i].object == r_obj_id &&
+          st->stated[i].conv == conv && strcmp(st->stated[i].relation, canon_pred) == 0 &&
+          (value ? st->stated[i].value && strcmp(st->stated[i].value, value) == 0
+                 : !st->stated[i].value)) {
+         return;
+      }
+   }
+
    /* The consolidator closes what a new value ends (close_relation). */
    int64_t rel_id = 0;
    bool created = false;
@@ -589,6 +618,16 @@ static void store_relation(memory_store_t *st,
    } else if (created) {
       out->relations_overflow = true;
    }
+   if (open && rel_id > 0 && st->stated_count < STORE_STATED_MAX) {
+      char *copy = value ? strdup(value) : NULL;
+      if (!value || copy) {
+         st->stated[st->stated_count].subject = r_subj_id;
+         st->stated[st->stated_count].object = r_obj_id;
+         st->stated[st->stated_count].conv = conv;
+         safe_strscpy(st->stated[st->stated_count].relation, canon_pred);
+         st->stated[st->stated_count++].value = copy;
+      }
+   }
    if (r->valid_from || r->valid_to) {
       OLOG_INFO("memory_extraction: relation: (%s, %s, %s) valid [%ld..%ld]", r->subject,
                 canon_pred, r->object, (long)r->valid_from, (long)r->valid_to);
@@ -597,8 +636,8 @@ static void store_relation(memory_store_t *st,
    }
 }
 
-/* Store @p text as a new fact, or find the stored fact it says again (exact
- * text, or with opts->paraphrase a paraphrase), into @p out; the origin tag is
+/* Store @p text as a new fact, or find the stored fact it says again (opts->same_as,
+ * exact text, or with opts->paraphrase a paraphrase), into @p out; the origin tag is
  * for the vanished-fact diagnostic. */
 static const char *store_fact_row(memory_store_t *st,
                                   const char *text,
@@ -609,12 +648,23 @@ static const char *store_fact_row(memory_store_t *st,
                                   memory_store_result_t *out) {
    const char *source = c->told ? "explicit" : "inferred";
    int64_t repeat_id = 0;
-   if (memory_db_fact_find_exact(st->user_id, text, &repeat_id) == MEMORY_DB_SUCCESS) {
-      /* Stored before word for word: reinforce it, as a paraphrase hit is
-       * (unless the caller reinforces it itself). */
-      if (memory_db_fact_get(repeat_id, st->user_id, seen) != MEMORY_DB_SUCCESS) {
-         memset(seen, 0, sizeof(*seen));
+   if (opts && opts->same_as > 0) {
+      /* Judged the same by the caller: that fact, while it is current.  The
+       * consolidator checks that first and records why it isn't; this check
+       * and the one its reinforce makes are backstops. */
+      if (memory_db_fact_get(opts->same_as, st->user_id, seen) != MEMORY_DB_SUCCESS ||
+          seen->superseded_by != 0) {
+         return "same_as"; /* nothing stored */
       }
+      repeat_id = opts->same_as;
+   } else if (memory_db_fact_find_exact(st->user_id, text, &repeat_id) != MEMORY_DB_SUCCESS) {
+      repeat_id = 0;
+   } else if (memory_db_fact_get(repeat_id, st->user_id, seen) != MEMORY_DB_SUCCESS) {
+      memset(seen, 0, sizeof(*seen));
+   }
+   if (repeat_id > 0) {
+      /* Stored before word for word (or judged the same): reinforce it, as a
+       * paraphrase hit is (unless the caller reinforces it itself). */
       out->fact_id = repeat_id;
       out->reused = true;
       if (opts && opts->keep_exact) {
@@ -699,20 +749,21 @@ int memory_store_candidate(memory_store_t *st,
       out->reused = false;
       return FAILURE; /* fact insert/match failed */
    }
-   /* Said again and left for the caller to reinforce: as it is now, before
-    * its subject, expiry and relations below change it. */
-   if (out->reused && opts && opts->keep_exact) {
+   /* Said again: as it is now, before its subject, expiry and relations
+    * below change it. */
+   if (out->reused) {
       out->has_prior = memory_db_consolidation_fact_state(st->user_id, out->fact_id,
                                                           prov ? prov->conv_id : 0,
                                                           &out->prior) == MEMORY_DB_SUCCESS;
    }
+   /* A batch that read outside text sets nothing on a stored fact no such
+    * batch taught. */
+   const bool onto_clean = out->reused && prov && outside_is_tainted(prov->outside) &&
+                           !outside_is_tainted(seen.outside);
    /* Expiry the extraction model attached, for a new fact and a stored one
     * said again alike (a transient fact is often stored first by `remember`
-    * and then restated): only ever set, never cleared.  A batch that read
-    * outside text never sets it on a stored fact no such batch taught. */
-   if (g_config.memory.expire_enabled &&
-       !(out->reused && prov && outside_is_tainted(prov->outside) &&
-         !outside_is_tainted(seen.outside))) {
+    * and then restated): only ever set, never cleared. */
+   if (g_config.memory.expire_enabled && !onto_clean) {
       const int64_t ref = (cand->expires_at && *cand->expires_at)
                               ? iso8601_parse_date_utc(cand->expires_at)
                               : 0;
@@ -727,15 +778,19 @@ int memory_store_candidate(memory_store_t *st,
    }
 
    /* The subject the fact is about, as the fact's entity.  Without one the
-    * fact stays reachable by similarity, not through the graph. */
+    * fact stays reachable by similarity, not through the graph.  A stored
+    * fact said again keeps the subject it has; one with none gets it under
+    * the expiry's rule. */
+   const bool keeps_subject = out->reused &&
+                              (onto_clean || !out->has_prior || out->prior.subject_entity_id != 0);
    int64_t subject_entity_id = 0;
-   if (cand->subject && *cand->subject) {
+   if (!keeps_subject && cand->subject && *cand->subject) {
       subject_entity_id = resolve_subject(st, cand->subject);
    }
    st->facts_total++;
    if (subject_entity_id > 0) {
       memory_db_fact_set_subject_entity(out->fact_id, st->user_id, subject_entity_id);
-   } else {
+   } else if (!keeps_subject) {
       st->facts_null_subject++;
       OLOG_WARNING("memory_extraction: fact %lld stored with NULL subject_entity_id "
                    "(subject_text='%s')",
@@ -773,6 +828,9 @@ void memory_store_close(memory_store_t *st) {
    }
    if (st->entity_count > 0) {
       memory_embeddings_invalidate_entity_cache_for_user(st->user_id);
+   }
+   for (int i = 0; i < st->stated_count; i++) {
+      free(st->stated[i].value);
    }
    free(st);
 }

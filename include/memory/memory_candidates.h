@@ -142,9 +142,14 @@ typedef struct {
    /* The fact's provenance (NULL: the batch's): a candidate an earlier batch set
     * aside keeps that batch's conversation, range and outside text. */
    const memory_provenance_t *prov;
-   bool keep_exact;  /* a stored fact it says again: not reinforced (the caller does it);
-                      * its subject, expiry and relations are stored as for a new one */
-   bool paraphrase;  /* a stored fact at paraphrase_dedup_threshold: reinforce it instead */
+   bool keep_exact; /* a stored fact it says again: not reinforced (the caller does it);
+                     * its expiry and relations are stored as for a new one, its subject
+                     * only when it has none (neither from outside text onto a fact
+                     * no such text taught) */
+   bool paraphrase; /* a stored fact at paraphrase_dedup_threshold: reinforce it instead */
+   /* The stored fact the caller judged it says again: that one is said again,
+    * with no lookup (nothing stored when it isn't current). */
+   int64_t same_as;
    const float *vec; /* the text's embedding, when already made (stored with the fact) */
    int dims;
 } memory_store_opts_t;
@@ -156,8 +161,8 @@ typedef struct {
 typedef struct {
    int64_t fact_id; /* the fact stored or said again (0: none) */
    bool reused;     /* a stored fact said again: reinforced, not created */
-   /* A stored fact said again with keep_exact: as it was before this call set
-    * its subject, expiry or relations (what an undo puts back). */
+   /* A stored fact said again: as it was before this call set its subject,
+    * expiry or relations (what an undo puts back). */
    bool has_prior;
    memory_consolidation_fact_state_t prior;
    /* The relations the store created for it (not an open one said again);

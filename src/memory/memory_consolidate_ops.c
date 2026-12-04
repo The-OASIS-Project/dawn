@@ -444,7 +444,8 @@ static void check_merge(mc_batch_t *b, mc_op_t *op, int at) {
       return;
    }
    op->destructive = true;
-   /* The fuller C is kept: it is stored whatever becomes of the merge. */
+   /* The fuller C is kept: the merge refused, it is stored unless a stored
+    * fact already says it. */
    if (!counterpart_ok(b, op, into, at)) {
       return;
    }
@@ -709,20 +710,6 @@ void mc_plan_retire_rejected(mc_batch_t *b) {
    }
 }
 
-bool mc_plan_within_loss_cap(const mc_batch_t *b) {
-   int destructive = 0;
-   for (int i = 0; i < b->n_ops; i++) {
-      destructive += b->ops[i].status == MC_OK && b->ops[i].destructive;
-   }
-   /* Stored facts and relations: entities shown for links don't widen it. */
-   const int shown = b->n_s + b->n_r;
-   int cap = (int)(MC_LOSS_SHARE * (double)shown);
-   if (cap < MC_LOSS_FLOOR) {
-      cap = MC_LOSS_FLOOR;
-   }
-   return destructive <= cap;
-}
-
 /* =============================================================================
  * Recording
  * ============================================================================= */
@@ -952,10 +939,10 @@ static struct json_object *state_json(const memory_consolidation_fact_state_t *f
 }
 
 /* A stored fact said again: reinforced, recorded with what it was before
- * (taken before @p stored's store, when it went through one: confidence,
- * kind, expiry, subject, whether this conversation was a source, its source
- * conversation and range, and the relations the restatement created) so an
- * undo can put all of it back. */
+ * (taken before @p stored's store: confidence, kind, expiry, subject,
+ * whether this conversation was a source, its source conversation and range,
+ * and the relations the restatement created) so an undo can put all of it
+ * back. */
 static int reinforce(mc_batch_t *b,
                      int64_t fact_id,
                      bool told,
@@ -967,7 +954,7 @@ static int reinforce(mc_batch_t *b,
    const memory_provenance_t *p = prov ? prov : b->in->prov;
    const int64_t conv = p ? p->conv_id : 0;
    memory_consolidation_fact_state_t before;
-   if (stored && stored->has_prior) {
+   if (stored->has_prior) {
       before = stored->prior;
    } else if (memory_db_consolidation_fact_state(user_id, fact_id, conv, &before) !=
               MEMORY_DB_SUCCESS) {
@@ -986,10 +973,10 @@ static int reinforce(mc_batch_t *b,
    /* Each with its valid_to as created (one can be created closed). */
    struct json_object *rels = NULL;
    struct json_object *rels_to = NULL;
-   if (!stored || !stored->relations_overflow) {
+   if (!stored->relations_overflow) {
       rels = json_object_new_array();
       rels_to = json_object_new_array();
-      for (int i = 0; stored && i < stored->n_new_relations; i++) {
+      for (int i = 0; i < stored->n_new_relations; i++) {
          json_object_array_add(rels, json_object_new_int64(stored->new_relation_ids[i]));
          json_object_array_add(rels_to, json_object_new_int64(stored->new_relation_valid_to[i]));
       }
@@ -1028,9 +1015,16 @@ static int reinforce(mc_batch_t *b,
 
 /* Store a candidate (once): its fact (or the stored fact it repeats,
  * reinforced), recorded; @p unjudged adds that no plan decided first look for
- * a paraphrase stored (paraphrase_dedup_threshold).  Its fact id, 0 when not
- * stored (recorded why). */
-static int64_t store_slot(mc_batch_t *b, mc_slot_t s, const char *why, bool unjudged) {
+ * a paraphrase stored (paraphrase_dedup_threshold).  With @p same_as, the
+ * stored fact the plan judged it says again is reinforced, its subject, expiry
+ * and relations added as for any restatement; that fact no longer current, it
+ * is set aside for the next batch to judge against what is.  Its fact id, 0
+ * when not stored (recorded why). */
+static int64_t store_slot(mc_batch_t *b,
+                          mc_slot_t s,
+                          const char *why,
+                          bool unjudged,
+                          int64_t same_as) {
    int64_t *fact_id = s.mc ? &s.mc->fact_id : &s.d->fact_id;
    bool *done = s.mc ? &s.mc->stored : &s.d->done;
    if (*done) {
@@ -1042,6 +1036,13 @@ static int64_t store_slot(mc_batch_t *b, mc_slot_t s, const char *why, bool unju
    if (held_near_forgotten(b, s)) {
       *done = true;
       record_candidate(b, s, "deferred", MC_REASON_NEAR_FORGOTTEN);
+      return 0;
+   }
+   memory_fact_t target;
+   if (same_as > 0 && (memory_db_fact_get(same_as, b->in->user_id, &target) != MEMORY_DB_SUCCESS ||
+                       target.superseded_by != 0)) {
+      *done = true;
+      record_candidate(b, s, "deferred", MC_REASON_SAME_AS_GONE);
       return 0;
    }
    if (!d_taken(b, s)) {
@@ -1064,6 +1065,7 @@ static int64_t store_slot(mc_batch_t *b, mc_slot_t s, const char *why, bool unju
                                        * come back as a relation. */
                                       .no_relations = shortened && s.mc->near_forgotten,
                                       .paraphrase = unjudged,
+                                      .same_as = same_as,
                                       .vec = s.mc ? s.mc->vec : NULL,
                                       .dims = s.mc ? s.mc->dims : 0 };
    memory_store_result_t res;
@@ -1107,7 +1109,7 @@ static int64_t store_slot(mc_batch_t *b, mc_slot_t s, const char *why, bool unju
 
 int64_t mc_keep_store(mc_batch_t *b) {
    const mc_ref_t kept = { MC_REF_D, 0 };
-   return b->n_d == 1 ? store_slot(b, slot_of(b, kept), MC_REASON_KEPT, false) : 0;
+   return b->n_d == 1 ? store_slot(b, slot_of(b, kept), MC_REASON_KEPT, false, 0) : 0;
 }
 
 /* The fact id @p ref stands for: an S's, or a candidate's once stored. */
@@ -1115,7 +1117,7 @@ static int64_t fact_of(mc_batch_t *b, mc_ref_t ref, const char *why) {
    if (ref.kind == MC_REF_S) {
       return b->s[ref.i].id;
    }
-   return is_cand(ref) ? store_slot(b, slot_of(b, ref), why, false) : 0;
+   return is_cand(ref) ? store_slot(b, slot_of(b, ref), why, false, 0) : 0;
 }
 
 static void record_refused(mc_batch_t *b, const mc_op_t *op, const char *why) {
@@ -1185,12 +1187,25 @@ static void apply_retire(mc_batch_t *b, const mc_op_t *op, bool merge) {
    }
    const int user_id = b->in->user_id;
    const int64_t from = b->s[op->a.i].id;
+   memory_fact_t from_fact;
+   /* A merge into a candidate is checked before the candidate is stored:
+    * refused, the candidate is stored as an add no plan decided
+    * (apply_unabsorbed).  Any other op is checked on the rows below. */
+   const bool into_cand = merge && is_cand(op->b);
+   if (into_cand && (memory_db_fact_get(from, user_id, &from_fact) != MEMORY_DB_SUCCESS ||
+                     from_fact.superseded_by != 0)) {
+      record_refused(b, op, "a fact changed since it was shown");
+      return;
+   }
+   if (into_cand && outside_is_tainted(from_fact.outside) != ref_tainted(b, op->b)) {
+      record_refused(b, op, "outside text can't retire a stored fact that didn't come from it");
+      return;
+   }
    const int64_t into = fact_of(b, op->b, op->reason);
    if (into <= 0) {
       record_refused(b, op, "the new value wasn't stored");
       return;
    }
-   memory_fact_t from_fact;
    memory_fact_t into_fact;
    if (memory_db_fact_get(from, user_id, &from_fact) != MEMORY_DB_SUCCESS ||
        memory_db_fact_get(into, user_id, &into_fact) != MEMORY_DB_SUCCESS) {
@@ -1349,9 +1364,9 @@ void mc_link_unjudged(mc_batch_t *b) {
    }
 }
 
-/* A candidate that says what something else says: into an S (reinforced; if
- * that one was retired meanwhile, stored instead) or another C (dropped as its
- * copy). */
+/* A candidate that says what something else says: into an S (reinforced, as
+ * a restatement; set aside if that one was retired meanwhile) or another C
+ * (dropped as its copy). */
 static void apply_copy(mc_batch_t *b, const mc_op_t *op) {
    const mc_slot_t s = slot_of(b, op->a);
    if (op->a.kind == MC_REF_D || s.mc->disp == MC_DISP_MERGE_C) {
@@ -1363,20 +1378,7 @@ static void apply_copy(mc_batch_t *b, const mc_op_t *op) {
       record_candidate(b, s, "dropped", op->reason[0] ? op->reason : why);
       return;
    }
-   if (!fits(b, 1)) {
-      return;
-   }
-   const memory_candidate_t *cand = slot_cand(s);
-   s.mc->stored = true;
-   if (held_near_forgotten(b, s)) {
-      record_candidate(b, s, "deferred", MC_REASON_NEAR_FORGOTTEN);
-      return;
-   }
-   if (reinforce(b, b->s[s.mc->merge_into.i].id, cand->told, cand->text, op->reason, NULL, NULL) !=
-       SUCCESS) {
-      s.mc->stored = false;
-      store_slot(b, s, "the stored fact changed since", true);
-   }
+   store_slot(b, s, op->reason, false, b->s[s.mc->merge_into.i].id);
 }
 
 static void apply_suggest(mc_batch_t *b, const mc_op_t *op) {
@@ -1396,7 +1398,8 @@ static void apply_suggest(mc_batch_t *b, const mc_op_t *op) {
 }
 
 /* A refused op (or a destructive one a partial run leaves): recorded refused;
- * what was to absorb or replace the stored item is stored beside it, and a
+ * a new value that was to replace or close the stored item is stored beside
+ * it (a candidate a merge was to absorb waits for apply_unabsorbed), and a
  * candidate refused for being near a forgotten fact is set aside. */
 static void apply_refused(mc_batch_t *b, const mc_op_t *op, const char *why) {
    record_refused(b, op, why);
@@ -1407,11 +1410,43 @@ static void apply_refused(mc_batch_t *b, const mc_op_t *op, const char *why) {
       }
       const mc_slot_t s = slot_of(b, r);
       const mc_disp_t disp = s.mc ? s.mc->disp : s.d->disp;
-      if (disp == MC_DISP_ADD) {
-         store_slot(b, s, "kept beside the stored fact", false);
+      if (disp == MC_DISP_ADD && op->kind != MC_OP_MERGE) {
+         store_slot(b, s, MC_REASON_KEPT_BESIDE, false, 0);
       } else if (disp == MC_DISP_DEFER && !(s.mc ? s.mc->stored : s.d->done)) {
          *(s.mc ? &s.mc->stored : &s.d->done) = true;
          record_candidate(b, s, "deferred", op->why);
+      }
+   }
+}
+
+/* Whether @p o is a planned merge of a stored fact into a candidate. */
+static bool absorbing(const mc_op_t *o) {
+   return (o->status == MC_OK || o->status == MC_REFUSED) && o->kind == MC_OP_MERGE &&
+          o->a.kind == MC_REF_S && is_cand(o->b);
+}
+
+/* Whether a merge of a stored fact into candidate @p r is planned: the
+ * candidate is stored by that merge, or, every such merge refused, by
+ * apply_unabsorbed; never before them by an add, which skips the check for a
+ * stored fact that already says it. */
+static bool absorbs(const mc_batch_t *b, mc_ref_t r) {
+   for (int i = 0; i < b->n_ops; i++) {
+      const mc_op_t *o = &b->ops[i];
+      if (absorbing(o) && o->b.kind == r.kind && o->b.i == r.i) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/* A candidate a merge was to absorb that none did (each refused, whatever
+ * the order the plan gave them in): stored as an add no plan decided, so one
+ * that says no more than a stored fact reinforces that fact, and one that
+ * says more is kept beside it. */
+static void apply_unabsorbed(mc_batch_t *b) {
+   for (int i = 0; i < b->n_ops; i++) {
+      if (absorbing(&b->ops[i])) {
+         store_slot(b, slot_of(b, b->ops[i].b), MC_REASON_MERGE_REFUSED, true, 0);
       }
    }
 }
@@ -1427,14 +1462,15 @@ static void apply_op(mc_batch_t *b,
    if (partial && op->destructive) {
       char why[96];
       snprintf(why, sizeof(why), "not applied: the run ended %s",
-               stop == MEMORY_CONSOLIDATE_FINISHED ? "over the loss cap"
-                                                   : memory_consolidate_stop_name(stop));
+               memory_consolidate_stop_name(stop));
       apply_refused(b, op, why);
       return;
    }
    switch (op->kind) {
       case MC_OP_ADD:
-         store_slot(b, slot_of(b, op->a), op->reason, false);
+         if (!absorbs(b, op->a)) {
+            store_slot(b, slot_of(b, op->a), op->reason, false, 0);
+         }
          break;
       case MC_OP_MERGE:
          if (is_cand(op->a)) {
@@ -1474,12 +1510,12 @@ static void apply_triage(mc_batch_t *b) {
       if (mc->triage == MC_TRI_REINFORCE) {
          /* Through the store, so its subject, expiry and relations are kept;
           * retired meanwhile, it is stored. */
-         store_slot(b, s, MC_REASON_TRIAGE_SAME, false);
+         store_slot(b, s, MC_REASON_TRIAGE_SAME, false, 0);
       } else if (mc->triage == MC_TRI_FORGOTTEN) {
          mc->stored = true;
          record_forgotten(b, s, MC_REASON_TRIAGE_FORGOTTEN);
       } else if (mc->triage == MC_TRI_NEW) {
-         store_slot(b, s, MC_REASON_TRIAGE_NEW, false);
+         store_slot(b, s, MC_REASON_TRIAGE_NEW, false, 0);
       }
    }
 }
@@ -1499,10 +1535,10 @@ static void apply_undisposed(mc_batch_t *b) {
             mc->stored = true;
             record_candidate(b, s, "deferred", MC_REASON_NOT_REACHED);
          } else {
-            store_slot(b, s, MC_REASON_NOT_REACHED, true);
+            store_slot(b, s, MC_REASON_NOT_REACHED, true, 0);
          }
       } else if (mc->disp == MC_DISP_ADD) {
-         store_slot(b, s, NULL, false);
+         store_slot(b, s, NULL, false, 0);
       }
    }
 }
@@ -1630,7 +1666,7 @@ int mc_apply(mc_batch_t *b, memory_consolidate_stop_t stop, bool partial) {
    apply_unshown(b);
    apply_triage(b);
    /* What can't lose a stored item first, then what retires one (all of it
-    * refused when the run didn't finish, or past the loss cap). */
+    * refused when the run didn't finish). */
    for (int pass = 0; pass < 2; pass++) {
       for (int i = 0; i < b->n_ops; i++) {
          const mc_op_t *op = &b->ops[i];
@@ -1640,6 +1676,7 @@ int mc_apply(mc_batch_t *b, memory_consolidate_stop_t stop, bool partial) {
          }
       }
    }
+   apply_unabsorbed(b);
    apply_undisposed(b);
    apply_prefs(b);
    return SUCCESS;

@@ -265,6 +265,34 @@ void test_undo_reinforced_puts_back_what_the_restatement_set(void) {
    TEST_ASSERT_EQUAL_INT64(fact, current(CELLO)); /* the fact itself stays */
 }
 
+/* The same for a reinforce the plan decided (a candidate merged into a
+ * stored fact with other words): its undo takes back what it set. */
+void test_undo_planned_reinforce_puts_back_what_the_restatement_set(void) {
+   g_config.memory.expire_enabled = true;
+   const int64_t fact = stored(CELLO, "inferred");
+   script("{\"ops\": [{\"op\": \"merge\", \"c\": \"C1\", \"into\": \"S1\"}], "
+          "\"finish\": true}");
+   const int64_t batch = run("{\"facts\": [{\"text\": \"" CELLO " every evening\", \"subject\": "
+                             "\"Jonathan Smith\", \"expires_at\": \"2099-01-01\", \"relations\": "
+                             "[{\"subject\": \"Jonathan Smith\", \"predicate\": \"plays\", "
+                             "\"object\": \"cello\"}]}]}",
+                             0);
+   const int64_t op = op_of(batch, "reinforced");
+   TEST_ASSERT_TRUE(op > 0);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT expires_at IS NOT NULL AND subject_entity_id IS NOT NULL "
+                              "FROM memory_facts WHERE id = ?1",
+                              fact, NULL));
+   TEST_ASSERT_EQUAL_INT(1,
+                         q("SELECT COUNT(*) FROM memory_relations WHERE fact_id = ?1", fact, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT expires_at IS NULL AND subject_entity_id IS NULL AND "
+                              "ABS(confidence - 0.7) < 0.001 FROM memory_facts WHERE id = ?1",
+                              fact, NULL));
+   TEST_ASSERT_EQUAL_INT(0,
+                         q("SELECT COUNT(*) FROM memory_relations WHERE fact_id = ?1", fact, NULL));
+   TEST_ASSERT_EQUAL_INT64(fact, current(CELLO));
+}
+
 void test_undo_merged_restores_the_duplicate(void) {
    const int64_t short_one = stored("Jonathan Smith works at Acme", "explicit");
    script("{\"ops\": [{\"op\": \"merge\", \"from\": \"S1\", \"into\": \"C1\"}], \"finish\": true}");
@@ -2710,10 +2738,103 @@ void test_the_record_queries_use_their_indexes(void) {
              "idx_mco_rel");
 }
 
+/* ---- a relation stated twice in one batch is one mention ---- */
+
+#define PLAYS_CELLO                                                                           \
+   "\"relations\": [{\"subject\": \"Jonathan Smith\", \"predicate\": \"plays\", \"object\": " \
+   "\"cello\"}]"
+#define TWO_CELLO_FACTS(a, b)                                                             \
+   "{\"facts\": [{\"text\": \"" a "\", \"subject\": \"Jonathan Smith\", \"expires_at\": " \
+   "\"2099-01-01\", " PLAYS_CELLO "}, {\"text\": \"" b                                    \
+   "\", \"subject\": \"Jonathan Smith\", " PLAYS_CELLO "}]}"
+#define CELLO_EVENINGS "Jonathan Smith plays the cello every evening"
+#define CELLO_WEEKENDS "Jonathan Smith practices cello on weekends"
+
+static int64_t plays_mentions(void) {
+   return q("SELECT mention_count FROM memory_relations WHERE user_id = ?1 AND relation = 'plays'",
+            s_user, NULL);
+}
+
+/* A stored fact restated by one candidate, a new fact added by another, both
+ * stating the same relation: one mention, and both ops undo. */
+static int64_t reinforced_and_added(int64_t *fact) {
+   g_config.memory.expire_enabled = true;
+   int64_t ids[2];
+   convs(ids, 2);
+   *fact = stored_in(ids[0], CELLO);
+   script("{\"ops\": [{\"op\": \"merge\", \"c\": \"C1\", \"into\": \"S1\"}, {\"op\": \"add\", "
+          "\"c\": \"C2\"}], \"finish\": true}");
+   const int64_t batch = run(TWO_CELLO_FACTS(CELLO_EVENINGS, CELLO_WEEKENDS), 0);
+   TEST_ASSERT_TRUE(op_of(batch, "reinforced") > 0 && op_of(batch, "added") > 0);
+   TEST_ASSERT_EQUAL_INT(1, plays_relations());
+   TEST_ASSERT_EQUAL_INT(1, plays_mentions());
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_relations WHERE fact_id = ?1", *fact,
+                              NULL));
+   return batch;
+}
+
+void test_undo_all_of_a_reinforce_and_an_add_stating_one_relation(void) {
+   int64_t fact = 0;
+   const int64_t batch = reinforced_and_added(&fact);
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_OK, io.status);
+   TEST_ASSERT_EQUAL_INT(0, io.n_stale);
+   TEST_ASSERT_EQUAL_INT(0, plays_relations());
+   TEST_ASSERT_EQUAL_INT(0, current(CELLO_WEEKENDS));
+   TEST_ASSERT_EQUAL_INT64(fact, current(CELLO));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT expires_at IS NULL AND subject_entity_id IS NULL AND "
+                              "source = 'inferred' AND ABS(confidence - 0.7) < 0.001 FROM "
+                              "memory_facts WHERE id = ?1",
+                              fact, NULL));
+   char conv[24];
+   snprintf(conv, sizeof(conv), "%lld", (long long)s_conv);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT source_msg_id_end = 3 AND source_conversation_id != "
+                              "CAST(?2 AS INTEGER) FROM memory_facts WHERE id = ?1",
+                              fact, conv));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_fact_sources WHERE fact_id = ?1", fact,
+                              NULL));
+}
+
+void test_undo_of_a_reinforce_whose_relation_a_later_add_stated(void) {
+   int64_t fact = 0;
+   const int64_t batch = reinforced_and_added(&fact);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "reinforced")));
+   TEST_ASSERT_EQUAL_INT(0,
+                         q("SELECT COUNT(*) FROM memory_relations WHERE fact_id = ?1", fact, NULL));
+   TEST_ASSERT_TRUE(current(CELLO_WEEKENDS) > 0);
+   /* The relation was the reinforce's: it goes with it, as it does with the
+    * first of two adds that state one. */
+   TEST_ASSERT_EQUAL_INT(0, plays_relations());
+}
+
+/* Two adds stating one relation: one mention, owned by the first; undoing the
+ * second leaves it. */
+void test_two_adds_stating_one_relation_are_one_mention(void) {
+   script("{\"ops\": [{\"op\": \"add\", \"c\": \"C1\"}, {\"op\": \"add\", \"c\": \"C2\"}], "
+          "\"finish\": true}");
+   const int64_t batch = run(TWO_CELLO_FACTS(CELLO_EVENINGS, CELLO_WEEKENDS), 0);
+   TEST_ASSERT_EQUAL_INT(1, plays_relations());
+   TEST_ASSERT_EQUAL_INT(1, plays_mentions());
+   const int64_t first_fact = current(CELLO_EVENINGS);
+   const int64_t second_fact = current(CELLO_WEEKENDS);
+   TEST_ASSERT_TRUE(first_fact > 0 && second_fact > 0);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_relations WHERE fact_id = ?1",
+                              first_fact, NULL));
+   const int64_t second_op = q("SELECT id FROM memory_consolidation_ops WHERE op = 'added' AND "
+                               "fact_id = ?1",
+                               second_fact, NULL);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, second_op));
+   TEST_ASSERT_EQUAL_INT(0, current(CELLO_WEEKENDS));
+   TEST_ASSERT_EQUAL_INT(1, plays_relations());
+   TEST_ASSERT_EQUAL_INT(1, plays_mentions());
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_undo_added_deletes_the_fact_and_is_idempotent);
    RUN_TEST(test_undo_reinforced_puts_back_what_the_restatement_set);
+   RUN_TEST(test_undo_planned_reinforce_puts_back_what_the_restatement_set);
    RUN_TEST(test_undo_merged_restores_the_duplicate);
    RUN_TEST(test_undo_replaced_restores_the_old_value);
    RUN_TEST(test_undo_whole_batch_reopens_a_closed_relation);
@@ -2819,5 +2940,8 @@ int main(void) {
    RUN_TEST(test_restoring_a_merge_a_third_conversation_built_on_frees_the_add);
    RUN_TEST(test_restoring_a_merge_its_own_batch_built_on_leaves_the_add_undoable);
    RUN_TEST(test_undo_all_marks_only_what_changed);
+   RUN_TEST(test_undo_all_of_a_reinforce_and_an_add_stating_one_relation);
+   RUN_TEST(test_undo_of_a_reinforce_whose_relation_a_later_add_stated);
+   RUN_TEST(test_two_adds_stating_one_relation_are_one_mention);
    return UNITY_END();
 }
