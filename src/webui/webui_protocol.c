@@ -97,6 +97,10 @@ static const char *const s_features[] = {
     * the music scan has made it, else the full cover cached for an hour.  Not
     * advertised by a build that can't make thumbnails. */
    "music_art_sizes",
+   /* size=256 is a thumbnail size too, with the same rules as 64 and 128.
+    * Each size added later gets its own flag, so a client asks only for the
+    * sizes the daemon makes. */
+   "music_art_size_256",
 #endif
 };
 
