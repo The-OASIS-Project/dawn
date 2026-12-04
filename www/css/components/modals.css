@@ -241,29 +241,39 @@
    flex: 1 1 auto;
 }
 
+/* A solid light button with dark text: it has to read as a button on every
+ * toast colour, where a translucent one in the toast's own text colour was
+ * taken for part of the message. */
 .toast-action {
    display: inline-block;
-   margin-left: 0.5rem;
-   padding: 0.2rem 0.5rem;
-   background: rgba(255, 255, 255, 0.25);
-   border: 1px solid rgba(255, 255, 255, 0.5);
+   margin-left: 0.6rem;
+   padding: 0.25rem 0.65rem;
+   background: #fff;
+   border: 1px solid #fff;
    border-radius: 4px;
-   color: #fff;
+   color: #1f2937;
    font-size: 0.8rem;
+   font-weight: 600;
+   white-space: nowrap;
    cursor: pointer;
    font-family: inherit;
 }
 
-.toast-action:hover {
-   background: rgba(255, 255, 255, 0.4);
+/* The attention toast is a flex row with its own gap. */
+.toast-attention .toast-action {
+   margin-left: 0;
 }
 
-/* Undo/action buttons are a primary keyboard target — give them an explicit
- * focus ring (mirrors .toast:focus-visible) so it's not lost on the translucent
- * toast surfaces. */
+.toast-action:hover {
+   background: rgba(255, 255, 255, 0.85);
+}
+
+/* Undo/action buttons are a primary keyboard target: a dark ring inside the
+ * white button, which shows on every toast colour (a white one outside it is
+ * lost on the amber and green toasts). */
 .toast-action:focus-visible {
-   outline: 2px solid #fff;
-   outline-offset: 2px;
+   outline: 2px solid #1f2937;
+   outline-offset: -4px;
 }
 
 .toast-fade-out {
