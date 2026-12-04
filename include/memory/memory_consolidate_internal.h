@@ -71,12 +71,6 @@ struct json_object;
 #define MC_REASON_KEPT_BESIDE "kept beside the stored fact"
 #define MC_REASON_KEPT "kept by the user"
 
-/* A loss cap: destructive ops on stored items over max(MC_LOSS_FLOOR,
- * MC_LOSS_SHARE of the stored facts and relations shown) apply nothing
- * destructive. */
-#define MC_LOSS_FLOOR 2
-#define MC_LOSS_SHARE 0.25
-
 /* Cosine at or above which two candidates of a batch may say the same, so
  * neither is stored by triage alone: bge-small's 5th percentile for a fact
  * and its re-extraction (MEMORY_FORGOTTEN_CANDIDATE's measure). */
@@ -260,9 +254,6 @@ void mc_plan_problems(const mc_batch_t *b, strbuf_t *out);
 
 /** Rejected ops stand down for the repair round's answers. */
 void mc_plan_retire_rejected(mc_batch_t *b);
-
-/** Whether the plan's destructive ops pass the loss cap. */
-bool mc_plan_within_loss_cap(const mc_batch_t *b);
 
 /**
  * @brief Store and record the batch: triage's decisions and the plan's ops;

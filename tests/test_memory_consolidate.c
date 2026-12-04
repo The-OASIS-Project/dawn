@@ -18,7 +18,7 @@
  *
  * Unit tests for the consolidator on a real schema, with the model's replies
  * scripted: triage, the ids the model may name, the repair round, each stop,
- * the loss cap, the forgotten and wording guards, the assistant-subject rule,
+ * plans applied in full, the forgotten and wording guards, the assistant-subject rule,
  * outside text (a batch or a counterpart that read it retires nothing that
  * didn't), the re-check at apply, the privacy re-check before storing, the
  * record, its forget scrub and its prune.  Every test also checks that each
@@ -452,27 +452,6 @@ void test_an_incomplete_plan_over_the_output_budget_stops(void) {
    one_disposition_each(res.batch_id, 1);
 }
 
-/* ---- the loss cap ---- */
-
-void test_loss_cap_over_three_neighbours(void) {
-   const int64_t a = stored("Jonathan Smith works at Acme", "explicit", 0);
-   const int64_t b = stored("Jonathan Smith works at Acme Corp", "explicit", 0);
-   const int64_t c = stored("Jonathan Smith works at Acme in sales", "explicit", 0);
-   script("{\"ops\": [{\"op\": \"merge\", \"from\": \"S2\", \"into\": \"S1\"}, "
-          "{\"op\": \"merge\", \"from\": \"S3\", \"into\": \"S1\"}, "
-          "{\"op\": \"replace\", \"old\": \"S1\", \"by\": \"C1\"}], \"finish\": true}",
-          NULL);
-   const memory_consolidate_result_t res = run(ONE_FACT("Jonathan Smith works at Initech"), 0, 0);
-   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATE_FINISHED, res.stop);
-   TEST_ASSERT_TRUE(res.partial); /* 3 destructive over max(2, 25% of 3) */
-   TEST_ASSERT_EQUAL_INT(0, superseded_by(a));
-   TEST_ASSERT_EQUAL_INT(0, superseded_by(b));
-   TEST_ASSERT_EQUAL_INT(0, superseded_by(c));
-   TEST_ASSERT_EQUAL_INT(3, res.refused);
-   TEST_ASSERT_TRUE(current("Jonathan Smith works at Initech") > 0);
-   one_disposition_each(res.batch_id, 1);
-}
-
 /* ---- forgotten facts ---- */
 
 void test_near_a_forgotten_fact_is_deferred_never_added_on_a_partial_run(void) {
@@ -650,7 +629,7 @@ static int shown_as(const char *text) {
    return 0;
 }
 
-static char s_plan[512];
+static char s_plan[1024];
 static void merge_copy_into_keeper(int call) {
    if (call == 0) {
       const int copy = shown_as("Jonathan Smith lives in Springfield");
@@ -950,6 +929,94 @@ void test_a_clean_fact_is_not_merged_into_a_candidate_stored_from_outside_text(v
    TEST_ASSERT_TRUE(current(ACME_FULL) > 0);
    TEST_ASSERT_EQUAL_INT(0, superseded_by(clean));
    TEST_ASSERT_EQUAL_INT(1, rows(res.batch_id, "merged", "refused"));
+}
+
+#define CELLO_EVENINGS "Jonathan Smith plays the cello with Jon Smith every evening"
+
+/* The ordinary plan: two candidates added, the three stored facts that say
+ * the same merged into them, one entity pair linked.  All of it applied. */
+void test_an_ordinary_plan_is_applied_in_full(void) {
+   g_config.memory.entity_merge_auto_threshold = 0.0f;
+   g_config.memory.entity_merge_review_threshold = 0.0f;
+   bool created = false;
+   int64_t id = 0;
+   memory_db_entity_upsert(s_user, "Jon Smith", "person", "jon smith", &created, &id);
+   memory_db_entity_upsert(s_user, "Jonathan Smith", "person", "jonathan smith", &created, &id);
+   const int64_t a = stored("Jonathan Smith works at Acme", "explicit", 0);
+   const int64_t b = stored("Jonathan Smith is an engineer at Acme", "explicit", 0);
+   const int64_t c = stored("Jonathan Smith plays the cello", "explicit", 0);
+   s_full_texts[0] = "Jonathan Smith works at Acme";
+   s_full_texts[1] = "Jonathan Smith is an engineer at Acme";
+   s_full_texts[2] = "Jonathan Smith plays the cello";
+   s_full_texts[3] = NULL;
+   s_full_fmt = "{\"ops\": [{\"op\": \"add\", \"c\": \"C1\"}, {\"op\": \"add\", \"c\": "
+                "\"C2\"}, {\"op\": \"merge\", \"from\": \"S%d\", \"into\": \"C1\"}, "
+                "{\"op\": \"merge\", \"from\": \"S%d\", \"into\": \"C1\"}, {\"op\": "
+                "\"merge\", \"from\": \"S%d\", \"into\": \"C2\"}, {\"op\": \"link\", "
+                "\"e\": \"E1\", \"same_as\": \"E2\"}], \"finish\": true}";
+   s_before_call = plan_by_text;
+   script(NULL, NULL);
+   const memory_consolidate_result_t res = run(
+       "{\"facts\": [{\"text\": \"" ACME_FULL "\", \"subject\": \"Jonathan Smith\"}, "
+       "{\"text\": \"" CELLO_EVENINGS "\", \"subject\": \"Jonathan Smith\", \"relations\": "
+       "[{\"subject\": \"Jonathan Smith\", \"predicate\": \"plays_music_with\", \"object\": "
+       "\"Jon Smith\"}]}]}",
+       0, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATE_FINISHED, res.stop);
+   TEST_ASSERT_FALSE(res.partial);
+   TEST_ASSERT_EQUAL_INT(0, res.refused);
+   const int64_t full = current(ACME_FULL);
+   const int64_t cello = current(CELLO_EVENINGS);
+   TEST_ASSERT_TRUE(full > 0 && cello > 0);
+   TEST_ASSERT_EQUAL_INT64(full, superseded_by(a));
+   TEST_ASSERT_EQUAL_INT64(full, superseded_by(b));
+   TEST_ASSERT_EQUAL_INT64(cello, superseded_by(c));
+   TEST_ASSERT_EQUAL_INT(3, rows(res.batch_id, "merged", "applied"));
+   TEST_ASSERT_EQUAL_INT(1, rows(res.batch_id, "linked", "applied"));
+   one_disposition_each(res.batch_id, 2);
+}
+
+/* A larger plan: five stored facts retired, four merged and one replaced. */
+void test_a_larger_plan_is_applied_in_full(void) {
+   const int64_t a = stored("Jonathan Smith works at Acme", "explicit", 0);
+   const int64_t b = stored("Jonathan Smith is an engineer at Acme", "explicit", 0);
+   const int64_t c = stored("Jonathan Smith plays the cello", "explicit", 0);
+   const int64_t d = stored("Jonathan Smith plays cello in the evening", "explicit", 0);
+   const int64_t e = stored("Jonathan Smith lives in Portland", "explicit", 0);
+   s_full_texts[0] = "Jonathan Smith works at Acme";
+   s_full_texts[1] = "Jonathan Smith is an engineer at Acme";
+   s_full_texts[2] = "Jonathan Smith plays the cello";
+   s_full_texts[3] = "Jonathan Smith plays cello in the evening";
+   s_full_texts[4] = "Jonathan Smith lives in Portland";
+   s_full_texts[5] = NULL;
+   s_full_fmt = "{\"ops\": [{\"op\": \"merge\", \"from\": \"S%d\", \"into\": \"C1\"}, "
+                "{\"op\": \"merge\", \"from\": \"S%d\", \"into\": \"C1\"}, {\"op\": "
+                "\"merge\", \"from\": \"S%d\", \"into\": \"C2\"}, {\"op\": \"merge\", "
+                "\"from\": \"S%d\", \"into\": \"C2\"}, {\"op\": \"replace\", \"old\": "
+                "\"S%d\", \"by\": \"C3\"}], \"finish\": true}";
+   s_before_call = plan_by_text;
+   script(NULL, NULL);
+   const memory_consolidate_result_t res = run(
+       "{\"facts\": [{\"text\": \"" ACME_FULL "\", \"subject\": \"Jonathan Smith\"}, "
+       "{\"text\": \"Jonathan Smith plays the cello every evening\", \"subject\": \"Jonathan "
+       "Smith\"}, {\"text\": \"Jonathan Smith lives in Springfield\", \"subject\": "
+       "\"Jonathan Smith\"}]}",
+       0, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATE_FINISHED, res.stop);
+   TEST_ASSERT_FALSE(res.partial);
+   TEST_ASSERT_EQUAL_INT(0, res.refused);
+   const int64_t full = current(ACME_FULL);
+   const int64_t cello = current("Jonathan Smith plays the cello every evening");
+   const int64_t home = current("Jonathan Smith lives in Springfield");
+   TEST_ASSERT_TRUE(full > 0 && cello > 0 && home > 0);
+   TEST_ASSERT_EQUAL_INT64(full, superseded_by(a));
+   TEST_ASSERT_EQUAL_INT64(full, superseded_by(b));
+   TEST_ASSERT_EQUAL_INT64(cello, superseded_by(c));
+   TEST_ASSERT_EQUAL_INT64(cello, superseded_by(d));
+   TEST_ASSERT_EQUAL_INT64(home, superseded_by(e));
+   TEST_ASSERT_EQUAL_INT(4, rows(res.batch_id, "merged", "applied"));
+   TEST_ASSERT_EQUAL_INT(1, rows(res.batch_id, "replaced", "applied"));
+   one_disposition_each(res.batch_id, 3);
 }
 
 void test_close_relation_ends_an_open_value(void) {
@@ -1459,7 +1526,7 @@ void test_a_repeated_candidate_with_forgotten_words_is_recorded_without_them(voi
 }
 
 /* Entity merging off: a planned link is rejected at the check (and named in
- * the repair), never counted toward the loss cap; the lead offers no link. */
+ * the repair); the lead offers no link. */
 void test_a_link_with_merging_off_is_rejected_and_not_counted(void) {
    g_config.memory.entity_merge_enabled = false;
    stored("Jonathan Smith lives in Portland", "explicit", 0);
@@ -1472,7 +1539,7 @@ void test_a_link_with_merging_off_is_rejected_and_not_counted(void) {
                                                0);
    TEST_ASSERT_NOT_NULL(strstr(s_last_user, "entity merging is off"));
    TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATE_FINISHED, res.stop);
-   TEST_ASSERT_FALSE(res.partial); /* two destructive ops: within the cap */
+   TEST_ASSERT_FALSE(res.partial);
    TEST_ASSERT_EQUAL_INT(1, res.rejected);
    TEST_ASSERT_EQUAL_INT(0, rows(res.batch_id, "linked", NULL));
    TEST_ASSERT_TRUE(current("Jonathan Smith lives in Springfield") > 0);
@@ -1767,7 +1834,6 @@ int main(void) {
    RUN_TEST(test_samples_over_the_old_budget_still_get_their_round);
    RUN_TEST(test_a_request_over_the_ceiling_gets_no_round);
    RUN_TEST(test_an_incomplete_plan_over_the_output_budget_stops);
-   RUN_TEST(test_loss_cap_over_three_neighbours);
    RUN_TEST(test_near_a_forgotten_fact_is_deferred_never_added_on_a_partial_run);
    RUN_TEST(test_a_shortened_text_that_is_forgotten_is_refused);
    RUN_TEST(test_a_shortened_text_may_only_delete_words);
@@ -1792,6 +1858,8 @@ int main(void) {
    RUN_TEST(test_two_merges_into_one_candidate_refused_first);
    RUN_TEST(test_two_merges_into_one_candidate_applied_first);
    RUN_TEST(test_a_clean_fact_is_not_merged_into_a_candidate_stored_from_outside_text);
+   RUN_TEST(test_an_ordinary_plan_is_applied_in_full);
+   RUN_TEST(test_a_larger_plan_is_applied_in_full);
    RUN_TEST(test_close_relation_ends_an_open_value);
    RUN_TEST(test_forgetting_a_fact_scrubs_its_batch_record);
    RUN_TEST(test_a_conversation_made_private_loses_its_batches);

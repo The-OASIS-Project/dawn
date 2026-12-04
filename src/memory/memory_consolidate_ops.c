@@ -710,20 +710,6 @@ void mc_plan_retire_rejected(mc_batch_t *b) {
    }
 }
 
-bool mc_plan_within_loss_cap(const mc_batch_t *b) {
-   int destructive = 0;
-   for (int i = 0; i < b->n_ops; i++) {
-      destructive += b->ops[i].status == MC_OK && b->ops[i].destructive;
-   }
-   /* Stored facts and relations: entities shown for links don't widen it. */
-   const int shown = b->n_s + b->n_r;
-   int cap = (int)(MC_LOSS_SHARE * (double)shown);
-   if (cap < MC_LOSS_FLOOR) {
-      cap = MC_LOSS_FLOOR;
-   }
-   return destructive <= cap;
-}
-
 /* =============================================================================
  * Recording
  * ============================================================================= */
@@ -1476,8 +1462,7 @@ static void apply_op(mc_batch_t *b,
    if (partial && op->destructive) {
       char why[96];
       snprintf(why, sizeof(why), "not applied: the run ended %s",
-               stop == MEMORY_CONSOLIDATE_FINISHED ? "over the loss cap"
-                                                   : memory_consolidate_stop_name(stop));
+               memory_consolidate_stop_name(stop));
       apply_refused(b, op, why);
       return;
    }
@@ -1681,7 +1666,7 @@ int mc_apply(mc_batch_t *b, memory_consolidate_stop_t stop, bool partial) {
    apply_unshown(b);
    apply_triage(b);
    /* What can't lose a stored item first, then what retires one (all of it
-    * refused when the run didn't finish, or past the loss cap). */
+    * refused when the run didn't finish). */
    for (int pass = 0; pass < 2; pass++) {
       for (int i = 0; i < b->n_ops; i++) {
          const mc_op_t *op = &b->ops[i];
