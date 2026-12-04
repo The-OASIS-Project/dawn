@@ -199,7 +199,7 @@ static const char *status_of(int64_t op_id) {
 }
 
 static int undo(int64_t batch, int64_t op) {
-   return memory_db_consolidation_undo_op(s_user, batch, op, NULL);
+   return memory_db_consolidation_undo_op(s_user, batch, op, NULL, NULL);
 }
 
 static void outcome(memory_consolidation_outcome_t *io,
@@ -401,8 +401,9 @@ void test_undo_pref_set_puts_the_old_source_back(void) {
    script(NULL);
    const int64_t batch = run(PREF_REPLY("oat latte"), 0);
    memory_consolidation_undo_effect_t eff = { 0 };
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_consolidation_undo_op(
-                                                s_user, batch, op_of(batch, "pref_set"), &eff));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_consolidation_undo_op(s_user, batch, op_of(batch, "pref_set"),
+                                                         &eff, NULL));
    TEST_ASSERT_TRUE(eff.memory_bodies);
    TEST_ASSERT_EQUAL_INT64(conv_a, q("SELECT source_conversation_id FROM memory_preferences WHERE "
                                      "user_id = ?1 AND category = ?2",
@@ -443,7 +444,7 @@ void test_undo_pref_after_forgetting_the_old_values_conversation(void) {
                             "AND pre_image LIKE '%espresso%'",
                             op, NULL);
    memory_consolidation_undo_effect_t eff = { 0 };
-   (void)memory_db_consolidation_undo_op(s_user, batch, op, &eff);
+   (void)memory_db_consolidation_undo_op(s_user, batch, op, &eff, NULL);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_pref_get(s_user, "coffee", &p));
    TEST_ASSERT_NOT_EQUAL_MESSAGE(0, strcmp("espresso", p.value),
                                  "undo brought back a forgotten conversation's preference");
@@ -459,8 +460,9 @@ void test_undo_created_pref_drops_its_sources(void) {
                               "conversation_id = ?1",
                               s_conv, NULL));
    memory_consolidation_undo_effect_t eff = { 0 };
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_consolidation_undo_op(
-                                                s_user, batch, op_of(batch, "pref_set"), &eff));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_consolidation_undo_op(s_user, batch, op_of(batch, "pref_set"),
+                                                         &eff, NULL));
    TEST_ASSERT_TRUE(eff.memory_bodies);
    TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_preference_sources", 0, NULL));
    TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_preferences WHERE user_id = ?1", s_user,
@@ -481,7 +483,7 @@ void test_undo_pref_old_pre_image(void) {
         "'$.origin_unsourced') WHERE op = 'pref_set'");
    memory_consolidation_undo_effect_t eff = { 0 };
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_consolidation_undo_op(s_user, batch, op, &eff));
+                         memory_db_consolidation_undo_op(s_user, batch, op, &eff, NULL));
    memory_preference_t p;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_pref_get(s_user, "coffee", &p));
    TEST_ASSERT_EQUAL_STRING("espresso", p.value);
@@ -504,7 +506,7 @@ void test_undo_pref_reinforcement(void) {
    TEST_ASSERT_EQUAL_INT(2, q("SELECT COUNT(*) FROM memory_preference_sources", 0, NULL));
    memory_consolidation_undo_effect_t eff = { 0 };
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_consolidation_undo_op(s_user, batch, op, &eff));
+                         memory_db_consolidation_undo_op(s_user, batch, op, &eff, NULL));
    TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_preference_sources WHERE "
                               "conversation_id = ?1",
                               conv_a, NULL));
@@ -599,6 +601,13 @@ void test_undo_pref_after_deleting_the_old_values_conversation(void) {
 static void assert_stale(int64_t batch, int64_t op) {
    TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_STALE, undo(batch, op));
    TEST_ASSERT_EQUAL_STRING("stale", status_of(op));
+}
+
+/* Refused because later work stands on it (@p why: this batch's or a later
+ * one's): nothing done, and the op not marked, so a later try checks again. */
+static void assert_blocked(int64_t batch, int64_t op, int why) {
+   TEST_ASSERT_EQUAL_INT(why, undo(batch, op));
+   TEST_ASSERT_EQUAL_STRING("applied", status_of(op));
 }
 
 /* Forget A clears the pre-image's own source to 0; B, the last remaining
@@ -919,32 +928,27 @@ void test_stale_reinforced_learned_unsourced_since(void) {
 
 /* Two batches of one conversation say the same preference: the second is
  * recorded, so undoing the first can't remove what the second confirmed. */
-void test_stale_pref_restated_by_a_later_batch(void) {
+void test_a_preference_a_later_batch_restated_waits(void) {
    script(NULL);
    const int64_t first = run(PREF_REPLY("oat latte"), 0);
    const int64_t second = run(PREF_REPLY("oat latte"), 0);
    TEST_ASSERT_TRUE(op_of(second, "pref_set") > 0);
-   assert_stale(first, op_of(first, "pref_set"));
+   assert_blocked(first, op_of(first, "pref_set"), MEMORY_CONSOLIDATION_BLOCKED_LATER);
    memory_preference_t p;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_pref_get(s_user, "coffee", &p));
 }
 
-void test_stale_merged_restored_since(void) {
-   const int64_t short_one = stored("Jonathan Smith works at Acme", "explicit");
-   script("{\"ops\": [{\"op\": \"merge\", \"from\": \"S1\", \"into\": \"C1\"}], \"finish\": true}");
-   const int64_t batch = run(ONE_FACT("Jonathan Smith works at Acme as a senior engineer"), 0);
-   memory_db_fact_restore(s_user, short_one, NULL);
-   assert_stale(batch, op_of(batch, "merged"));
-}
-
-void test_stale_replaced_replaced_again_since(void) {
+/* Restored, then replaced again outside the record: the batch's replace is
+ * undone already, and the newer replace stands. */
+void test_a_replace_restored_and_replaced_again_stays(void) {
    const int64_t old = stored("Jonathan Smith lives in Portland", "explicit");
    script("{\"ops\": [{\"op\": \"replace\", \"old\": \"S1\", \"by\": \"C1\"}], \"finish\": true}");
    const int64_t batch = run(ONE_FACT("Jonathan Smith lives in Springfield"), 0);
    memory_db_fact_restore(s_user, old, NULL);
    const int64_t third = stored("Jonathan Smith lives in Shelbyville", "explicit");
    memory_db_fact_replace(old, third, s_user);
-   assert_stale(batch, op_of(batch, "replaced"));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "replaced")));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(op_of(batch, "replaced")));
    TEST_ASSERT_EQUAL_INT64(third, superseded_by(old));
 }
 
@@ -952,7 +956,9 @@ void test_stale_closed_reopened_since(void) {
    const int64_t blue = blue_relation();
    script(CLOSE_PLAN);
    const int64_t batch = run(GREEN_REPLY, 0);
-   memory_db_relation_reopen(s_user, blue);
+   /* Reopened outside the record (the API refuses beside an open value). */
+   q("UPDATE memory_relations SET valid_to = NULL, closed_by_fact_id = NULL WHERE id = ?1", blue,
+     NULL);
    assert_stale(batch, op_of(batch, "closed"));
 }
 
@@ -996,10 +1002,16 @@ void test_whole_batch_undo_partial_lists_the_stale_ops(void) {
                            io.stale[0]);
    TEST_ASSERT_EQUAL_INT(0, superseded_by(old));
    TEST_ASSERT_TRUE(current(CELLO) > 0);
-   /* Again: nothing left to undo, nothing changed. */
+   /* Again: checked again, still changed, nothing undone. */
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_NONE_UNDONE, io.status);
+   TEST_ASSERT_EQUAL_INT(0, io.n_undone);
+   /* That conversation gone, the add is as the batch left it: undone now. */
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_delete(conv2, s_user));
    outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
    TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_OK, io.status);
-   TEST_ASSERT_EQUAL_INT(0, io.n_undone);
+   TEST_ASSERT_EQUAL_INT(1, io.n_undone);
+   TEST_ASSERT_EQUAL_INT(0, current(CELLO));
 }
 
 void test_an_undo_with_everything_changed_since_is_stale(void) {
@@ -1010,7 +1022,7 @@ void test_an_undo_with_everything_changed_since_is_stale(void) {
    memory_db_fact_provenance_extend(current(CELLO), s_user, conv2, 7, 9);
    memory_consolidation_outcome_t io;
    outcome(&io, MEMORY_CONSOLIDATION_UNDO_OP, s_user, batch, op_of(batch, "added"));
-   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_ALL_STALE, io.status);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_NONE_UNDONE, io.status);
    TEST_ASSERT_EQUAL_STRING("This memory changed since; nothing was undone.", io.error);
 }
 
@@ -1021,7 +1033,7 @@ void test_a_user_can_only_act_on_their_own_batches(void) {
    const int64_t batch = run(ONE_FACT(CELLO), 0);
    const int64_t added = op_of(batch, "added");
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_NOT_FOUND,
-                         memory_db_consolidation_undo_op(s_other_user, batch, added, NULL));
+                         memory_db_consolidation_undo_op(s_other_user, batch, added, NULL, NULL));
    memory_consolidation_outcome_t io;
    outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_other_user, batch, 0);
    TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_ERROR, io.status);
@@ -1665,51 +1677,62 @@ void test_the_altered_source_column_removes_rows_with_their_conversation(void) {
 /* ---- review cases: a later change found, whatever made it ---- */
 
 /* An add a later batch of the same conversation said again: that batch's
- * reinforce would go with it, so the add is stale. */
-void test_an_add_a_later_batch_restated_is_stale(void) {
+ * reinforce would go with it, so the add waits; refused, it is not marked,
+ * and once the later batch is undone the same undo goes through. */
+void test_an_add_a_later_batch_restated_waits_for_it(void) {
    script(NULL);
    const int64_t b1 = run(ONE_FACT(CELLO), 0);
    const int64_t fact = current(CELLO);
    script(NULL);
    const int64_t b2 = run(ONE_FACT(CELLO), 0);
    TEST_ASSERT_TRUE(op_of(b2, "reinforced") > 0);
-   assert_stale(b1, op_of(b1, "added"));
+   assert_blocked(b1, op_of(b1, "added"), MEMORY_CONSOLIDATION_BLOCKED_LATER);
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_OP, s_user, b1, op_of(b1, "added"));
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_NONE_UNDONE, io.status);
+   TEST_ASSERT_EQUAL_INT(1, io.n_blocked);
+   TEST_ASSERT_EQUAL_INT(0, io.n_stale);
+   TEST_ASSERT_EQUAL_STRING("A later conversation built on this. Undo that one first.", io.error);
+   TEST_ASSERT_EQUAL_INT(1, io.n_blocked_by); /* where to go first */
+   TEST_ASSERT_EQUAL_INT64(b2, io.blocked_by[0].batch_id);
+   TEST_ASSERT_EQUAL_INT64(s_conv, io.blocked_by[0].conversation_id);
    TEST_ASSERT_EQUAL_INT64(fact, current(CELLO));
-   /* The later batch undone first, the add can go. */
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b2, op_of(b2, "reinforced")));
-   exec("UPDATE memory_consolidation_ops SET status = 'applied' WHERE op = 'added'");
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b1, op_of(b1, "added")));
    TEST_ASSERT_EQUAL_INT(0, current(CELLO));
 }
 
-/* One closed op undone while the value that closed it is open: a one-at-a-
- * time relation never gets two open values. */
-void test_a_close_undone_beside_the_newer_value_is_stale(void) {
+/* One closed op undone while the value that closed it is current: it waits
+ * for that value, so a one-at-a-time relation never gets two open values. */
+void test_a_close_undone_beside_the_newer_value_waits(void) {
    blue_relation();
    script(CLOSE_PLAN);
    const int64_t batch = run(GREEN_REPLY, 0);
-   assert_stale(batch, op_of(batch, "closed"));
+   assert_blocked(batch, op_of(batch, "closed"), MEMORY_CONSOLIDATION_BLOCKED);
    TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_relations WHERE relation = ?2 AND "
                               "valid_to IS NULL AND user_id = ?1",
                               s_user, "favorite_color"));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "added")));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "closed")));
 }
 
 /* A preference set back to what this batch set: a later batch's value. */
-void test_a_preference_a_later_batch_set_again_is_stale(void) {
+void test_a_preference_a_later_batch_set_again_waits(void) {
    script(NULL);
    const int64_t b1 = run(PREF_REPLY("oat latte"), 0);
    script(NULL);
    run(PREF_REPLY("cortado"), 0);
    script(NULL);
    run(PREF_REPLY("oat latte"), 0);
-   assert_stale(b1, op_of(b1, "pref_set"));
+   assert_blocked(b1, op_of(b1, "pref_set"), MEMORY_CONSOLIDATION_BLOCKED_LATER);
    memory_preference_t p;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_pref_get(s_user, "coffee", &p));
    TEST_ASSERT_EQUAL_STRING("oat latte", p.value);
 }
 
-/* Restored and merged into the same fact again: another merge, stale. */
-void test_a_merge_restored_and_merged_again_is_stale(void) {
+/* Restored and merged into the same fact again outside the record: the
+ * batch's merge is undone already; the newer one stands. */
+void test_a_merge_restored_and_merged_again_stays(void) {
    const int64_t short_one = stored("Jonathan Smith works at Acme", "explicit");
    script("{\"ops\": [{\"op\": \"merge\", \"from\": \"S1\", \"into\": \"C1\"}], \"finish\": true}");
    const int64_t batch = run(ONE_FACT("Jonathan Smith works at Acme as a senior engineer"), 0);
@@ -1717,7 +1740,7 @@ void test_a_merge_restored_and_merged_again_is_stale(void) {
    TEST_ASSERT_TRUE(keeper > 0);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, short_one, NULL));
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_merge(short_one, keeper, s_user));
-   assert_stale(batch, op_of(batch, "merged"));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "merged")));
    TEST_ASSERT_EQUAL_INT64(keeper, superseded_by(short_one));
 }
 
@@ -1730,7 +1753,7 @@ void test_a_batch_with_every_op_stale_is_not_undone(void) {
    memory_db_fact_provenance_extend(current(CELLO), s_user, conv2, 7, 9);
    memory_consolidation_outcome_t io;
    outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
-   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_ALL_STALE, io.status);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_NONE_UNDONE, io.status);
    TEST_ASSERT_EQUAL_INT(0, q("SELECT undone_at IS NOT NULL FROM memory_consolidation_batches "
                               "WHERE id = ?1",
                               batch, NULL));
@@ -1862,19 +1885,23 @@ void test_a_private_conversations_batch_is_not_listed(void) {
 
 /* ---- second review cases ---- */
 
-/* A later batch's restatement left in place (its own undo found it stale)
- * still counts: the add stays. */
-void test_a_later_restatement_left_stale_still_counts(void) {
+/* A later batch's restatement refused while a still later one stood: it
+ * still counts for the add, and once the last is undone it goes, then the
+ * add.  A refusal never ends what can be undone. */
+void test_a_refused_restatement_is_undone_once_its_blocker_is(void) {
    script(NULL);
    const int64_t b1 = run(ONE_FACT(CELLO), 0);
    script(NULL);
    const int64_t b2 = run(ONE_FACT(CELLO), 0);
    script(NULL);
    const int64_t b3 = run(ONE_FACT(CELLO), 0);
-   assert_stale(b2, op_of(b2, "reinforced"));
+   assert_blocked(b2, op_of(b2, "reinforced"), MEMORY_CONSOLIDATION_BLOCKED_LATER);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b3, op_of(b3, "reinforced")));
-   assert_stale(b1, op_of(b1, "added"));
+   assert_blocked(b1, op_of(b1, "added"), MEMORY_CONSOLIDATION_BLOCKED_LATER);
    TEST_ASSERT_TRUE(current(CELLO) > 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b2, op_of(b2, "reinforced")));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b1, op_of(b1, "added")));
+   TEST_ASSERT_EQUAL_INT(0, current(CELLO));
 }
 
 /* A merge outside any batch made the keeper tainted: undoing the batch's
@@ -1893,9 +1920,9 @@ void test_undoing_a_merge_leaves_the_keepers_taint(void) {
    TEST_ASSERT_EQUAL_INT(3, q("SELECT outside FROM memory_facts WHERE id = ?1", keeper, NULL));
 }
 
-/* A later batch restated the fact a merge kept: the merge is stale (its undo
- * would take that batch's source with it). */
-void test_a_merge_whose_keeper_a_later_batch_restated_is_stale(void) {
+/* A later batch restated the fact a merge kept: the merge waits for it (its
+ * undo would take that batch's source with it). */
+void test_a_merge_whose_keeper_a_later_batch_restated_waits(void) {
    int64_t old_conv = 0;
    conv_db_create(s_user, "Older", &old_conv);
    memory_provenance_t prov = { .conv_id = old_conv, .msg_id_start = 1, .msg_id_end = 1 };
@@ -1911,7 +1938,7 @@ void test_a_merge_whose_keeper_a_later_batch_restated_is_stale(void) {
    const int64_t b2 = run(ONE_FACT("Jonathan Smith works at Acme as a senior engineer"), 0);
    s_conv = main_conv;
    TEST_ASSERT_TRUE(op_of(b2, "reinforced") > 0);
-   assert_stale(b1, op_of(b1, "merged"));
+   assert_blocked(b1, op_of(b1, "merged"), MEMORY_CONSOLIDATION_BLOCKED_LATER);
    TEST_ASSERT_EQUAL_INT(1, (int)q("SELECT COUNT(*) FROM memory_fact_sources WHERE fact_id = ?1 "
                                    "AND conversation_id = (SELECT id FROM conversations WHERE "
                                    "title = 'Older')",
@@ -1988,8 +2015,8 @@ void test_an_add_undo_keeps_an_entity_linked_as_an_alias(void) {
 }
 
 /* Two candidates of one batch restating one fact, one making it told: the
- * first undone alone is stale (the second's work stays); the whole batch, the
- * last first, undoes both. */
+ * first undone alone waits for the second (whose work stays); the whole
+ * batch, the last first, undoes both. */
 #define TOLD_THEN_SAID                                                                    \
    "{\"facts\": [{\"text\": \"" CELLO "\", \"subject\": \"Jonathan Smith\", \"source\": " \
    "\"explicit\"}, {\"text\": \"Jonathan Smith plays cello\", \"subject\": \"Jonathan "   \
@@ -2015,7 +2042,7 @@ void test_an_op_undone_alone_sees_its_batchs_later_restatement(void) {
    int64_t first = 0;
    int64_t second = 0;
    const int64_t batch = told_then_said(&first, &second);
-   assert_stale(batch, first);
+   assert_blocked(batch, first, MEMORY_CONSOLIDATION_BLOCKED);
    TEST_ASSERT_EQUAL_STRING("applied", status_of(second));
    TEST_ASSERT_EQUAL_INT(1, q("SELECT source = 'explicit' FROM memory_facts WHERE id = ?1",
                               current(CELLO), NULL));
@@ -2136,13 +2163,507 @@ void test_cross_batch_undo_keeps_a_relation_taught_later(void) {
    TEST_ASSERT_EQUAL_INT(1, plays_relations());
 }
 
-/* Another conversation restating the fact and its relation makes the earlier
- * restatement's undo stale. */
+/* Another conversation restating the fact and its relation: the earlier
+ * restatement's undo waits for that one. */
 void test_cross_batch_undo_keeps_a_relation_restated_later(void) {
    int64_t batch = 0;
    const int64_t rein = restated_then_taught(CELLO_REL(CELLO), &batch);
-   assert_stale(batch, rein);
+   assert_blocked(batch, rein, MEMORY_CONSOLIDATION_BLOCKED_LATER);
    TEST_ASSERT_EQUAL_INT(1, plays_relations());
+}
+
+/* Restored from the Merged list: the merge reads as undone (its effect is
+ * gone), and undoing it again changes nothing. */
+void test_a_merge_restored_since_reads_undone(void) {
+   const int64_t short_one = stored("Jonathan Smith works at Acme", "explicit");
+   script("{\"ops\": [{\"op\": \"merge\", \"from\": \"S1\", \"into\": \"C1\"}], \"finish\": true}");
+   const int64_t batch = run(ONE_FACT("Jonathan Smith works at Acme as a senior engineer"), 0);
+   const int64_t merged = op_of(batch, "merged");
+   s_n_notified = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, short_one, NULL));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(merged));
+   TEST_ASSERT_TRUE(notified(batch)); /* its tabs redraw the row */
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, merged));
+   TEST_ASSERT_EQUAL_INT(0, superseded_by(short_one));
+}
+
+#define MERGE_INTO_NEW \
+   "{\"ops\": [{\"op\": \"merge\", \"from\": \"S1\", \"into\": \"C1\"}], \"finish\": true}"
+#define ACME "Jonathan Smith works at Acme"
+#define ACME_SENIOR "Jonathan Smith works at Acme as a senior engineer"
+
+/* A fact of another conversation merged into a fact this batch adds: the
+ * panel's one row for the add.  *merged: the merge's op. */
+static int64_t added_with_merge(int64_t *short_one, int64_t *merged) {
+   int64_t older = 0;
+   conv_db_create(s_user, "Older", &older);
+   *short_one = stored_in(older, ACME);
+   script(MERGE_INTO_NEW);
+   const int64_t batch = run(ONE_FACT(ACME_SENIOR), 0);
+   *merged = op_of(batch, "merged");
+   TEST_ASSERT_TRUE(*merged > 0);
+   TEST_ASSERT_EQUAL_INT64(current(ACME_SENIOR), superseded_by(*short_one));
+   return batch;
+}
+
+/* Undo on the add takes back the merge into it first, in one step. */
+void test_undoing_an_add_takes_back_the_merge_into_it(void) {
+   int64_t short_one = 0;
+   int64_t merged = 0;
+   const int64_t batch = added_with_merge(&short_one, &merged);
+   const int64_t added = op_of(batch, "added");
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_OP, s_user, batch, added);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_OK, io.status);
+   TEST_ASSERT_EQUAL_INT(2, io.n_undone);
+   TEST_ASSERT_EQUAL_INT64(merged, io.undone[0]);
+   TEST_ASSERT_EQUAL_INT64(added, io.undone[1]);
+   TEST_ASSERT_EQUAL_INT(0, current(ACME_SENIOR));
+   TEST_ASSERT_EQUAL_INT64(short_one, current(ACME));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(merged));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(added));
+}
+
+/* The same for a replace by the added value. */
+void test_undoing_an_add_takes_back_the_replace_by_it(void) {
+   const int64_t old = stored("Jonathan Smith lives in Portland", "explicit");
+   script("{\"ops\": [{\"op\": \"replace\", \"old\": \"S1\", \"by\": \"C1\"}], \"finish\": true}");
+   const int64_t batch = run(ONE_FACT("Jonathan Smith lives in Springfield"), 0);
+   TEST_ASSERT_TRUE(superseded_by(old) > 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "added")));
+   TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith lives in Springfield"));
+   TEST_ASSERT_EQUAL_INT(0, superseded_by(old));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(op_of(batch, "replaced")));
+}
+
+#define REPLACE_BLUE \
+   "{\"ops\": [{\"op\": \"replace\", \"old\": \"S1\", \"by\": \"C1\"}], \"finish\": true}"
+
+/* A value with a one-at-a-time relation replaced by an added value with its
+ * own: the old relation closed by the new fact.  *blue: the old relation. */
+static int64_t green_replaces_blue(int64_t *blue) {
+   *blue = blue_relation();
+   script(REPLACE_BLUE);
+   const int64_t batch = run(GREEN_REPLY, 0);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NOT NULL FROM memory_relations WHERE id = ?1",
+                              *blue, NULL));
+   return batch;
+}
+
+/* Blue current again with its relation open; green and its relation gone. */
+static void assert_blue_back(int64_t blue) {
+   TEST_ASSERT_TRUE(current("Jonathan Smith's favorite color is blue") > 0);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NULL AND closed_by_fact_id IS NULL FROM "
+                              "memory_relations WHERE id = ?1",
+                              blue, NULL));
+   TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith's favorite color is green"));
+   TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_relations WHERE object_value = "
+                              "'green'",
+                              0, NULL));
+}
+
+/* Undo on the add takes the replace with it: the old value's relation, kept
+ * closed while the new one was open, opens once that is gone. */
+void test_undoing_an_add_reopens_the_relation_its_replace_closed(void) {
+   int64_t blue = 0;
+   const int64_t batch = green_replaces_blue(&blue);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "added")));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(op_of(batch, "replaced")));
+   assert_blue_back(blue);
+}
+
+void test_undo_all_reopens_the_relation_a_replace_closed(void) {
+   int64_t blue = 0;
+   const int64_t batch = green_replaces_blue(&blue);
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_OK, io.status);
+   assert_blue_back(blue);
+}
+
+/* An add and the close it made, all undone at once: the add leaves the close
+ * to its own op, which reopens the relation and reads undone. */
+void test_undo_all_of_an_add_and_its_close_reopens_through_the_close(void) {
+   const int64_t blue = blue_relation();
+   script(CLOSE_PLAN);
+   const int64_t batch = run(GREEN_REPLY, 0);
+   const int64_t closed = op_of(batch, "closed");
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_OK, io.status);
+   TEST_ASSERT_EQUAL_INT(0, current("Jonathan Smith's favorite color is green"));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NULL FROM memory_relations WHERE id = ?1", blue,
+                              NULL));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(closed));
+}
+
+/* The replace undone alone first: the relation stays closed beside the new
+ * value's, and opens when the add is undone later. */
+void test_undoing_the_replace_then_the_add_reopens_the_relation(void) {
+   int64_t blue = 0;
+   const int64_t batch = green_replaces_blue(&blue);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "replaced")));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NOT NULL FROM memory_relations WHERE id = ?1",
+                              blue, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "added")));
+   assert_blue_back(blue);
+}
+
+/* The same for a restatement with a stored duplicate merged into it. */
+void test_undoing_a_reinforce_takes_back_the_merge_into_it(void) {
+   const int64_t fact = stored(ACME, "inferred");
+   const int64_t dup = stored("Jonathan Smith is employed at Acme", "inferred");
+   script("{\"ops\": [{\"op\": \"merge\", \"from\": \"C1\", \"into\": \"S1\"}, {\"op\": "
+          "\"merge\", \"from\": \"S2\", \"into\": \"S1\"}], \"finish\": true}");
+   const int64_t batch = run(ONE_FACT("Jonathan Smith works at Acme, he said"), 0);
+   const int64_t rein = op_of(batch, "reinforced");
+   TEST_ASSERT_TRUE(rein > 0);
+   TEST_ASSERT_EQUAL_INT64(fact, superseded_by(dup));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, rein));
+   TEST_ASSERT_EQUAL_INT(0, superseded_by(dup));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(op_of(batch, "merged")));
+   TEST_ASSERT_EQUAL_INT64(fact, current(ACME));
+}
+
+/* The merge into the add restored from the Merged list: what it gave the
+ * add goes with it, so Undo on the add works. */
+void test_restoring_the_merged_fact_frees_the_add(void) {
+   int64_t short_one = 0;
+   int64_t merged = 0;
+   const int64_t batch = added_with_merge(&short_one, &merged);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, short_one, NULL));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(merged));
+   TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_fact_sources WHERE fact_id = ?1 AND "
+                              "conversation_id = (SELECT id FROM conversations WHERE title = "
+                              "'Older')",
+                              current(ACME_SENIOR), NULL)); /* the source it gave goes back */
+   const int64_t added = op_of(batch, "added");
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, added));
+   TEST_ASSERT_EQUAL_INT(0, current(ACME_SENIOR));
+   TEST_ASSERT_EQUAL_INT64(short_one, current(ACME));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT undone_at IS NOT NULL FROM memory_consolidation_batches "
+                              "WHERE id = ?1",
+                              batch, NULL));
+}
+
+/* A merge restored from the Merged list after a later batch restated the
+ * fact kept from the merged fact's conversation: the merge reads undone, the
+ * fact kept keeps its sources while that batch stands, and once its
+ * restatement is undone the add is undone too (its own merge explains the
+ * source left). */
+void test_restoring_a_merge_a_later_batch_built_on_keeps_the_source(void) {
+   int64_t short_one = 0;
+   int64_t merged = 0;
+   const int64_t b1 = added_with_merge(&short_one, &merged);
+   const int64_t keeper = current(ACME_SENIOR);
+   const int64_t main_conv = s_conv;
+   s_conv = q("SELECT id FROM conversations WHERE title = 'Older'", 0, NULL);
+   script(NULL);
+   const int64_t b2 = run(ONE_FACT(ACME_SENIOR), 0);
+   s_conv = main_conv;
+   TEST_ASSERT_TRUE(op_of(b2, "reinforced") > 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, short_one, NULL));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(merged));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_fact_sources WHERE fact_id = ?1 AND "
+                              "conversation_id = (SELECT id FROM conversations WHERE title = "
+                              "'Older')",
+                              keeper, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b2, op_of(b2, "reinforced")));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b1, op_of(b1, "added")));
+   TEST_ASSERT_EQUAL_INT(0, current(ACME_SENIOR));
+}
+
+/* The same, a conversation no merge of the batch recorded teaching the fact
+ * kept since: the add's undo still finds it changed. */
+void test_restoring_a_merge_then_an_unrecorded_source_keeps_the_add(void) {
+   int64_t short_one = 0;
+   int64_t merged = 0;
+   const int64_t b1 = added_with_merge(&short_one, &merged);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, short_one, NULL));
+   int64_t stray = 0;
+   conv_db_create(s_user, "Stray", &stray);
+   memory_db_fact_provenance_extend(current(ACME_SENIOR), s_user, stray, 7, 9);
+   assert_stale(b1, op_of(b1, "added"));
+   TEST_ASSERT_TRUE(current(ACME_SENIOR) > 0);
+}
+
+/* Five later batches of five conversations restated the fact kept, the
+ * merged fact's conversation the last: a restore takes none of its sources. */
+void test_restoring_a_merge_five_later_batches_built_on_keeps_every_source(void) {
+   int64_t short_one = 0;
+   int64_t merged = 0;
+   added_with_merge(&short_one, &merged);
+   const int64_t keeper = current(ACME_SENIOR);
+   const int64_t main_conv = s_conv;
+   static const char *const TITLES[] = { "Later 1", "Later 2", "Later 3", "Later 4" };
+   for (int i = 0; i < 5; i++) {
+      if (i < 4) {
+         conv_db_create(s_user, TITLES[i], &s_conv);
+      } else {
+         s_conv = q("SELECT id FROM conversations WHERE title = 'Older'", 0, NULL);
+      }
+      script(NULL);
+      TEST_ASSERT_TRUE(op_of(run(ONE_FACT(ACME_SENIOR), 0), "reinforced") > 0);
+   }
+   s_conv = main_conv;
+   static const char *const SOURCES = "SELECT COUNT(*) FROM memory_fact_sources WHERE fact_id = ?1";
+   const int before = (int)q(SOURCES, keeper, NULL);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, short_one, NULL));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(merged));
+   TEST_ASSERT_EQUAL_INT(before, q(SOURCES, keeper, NULL));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_fact_sources WHERE fact_id = ?1 AND "
+                              "conversation_id = (SELECT id FROM conversations WHERE title = "
+                              "'Older')",
+                              keeper, NULL));
+}
+
+/* A restatement whose batch also merged a fact of another conversation into
+ * it, that merge restored while a later batch stands on the fact: once the
+ * later batch is undone, the restatement's undo goes through (its own merge
+ * explains the source left). */
+void test_restoring_a_merge_into_a_restatement_leaves_it_undoable(void) {
+   int64_t older = 0;
+   conv_db_create(s_user, "Older", &older);
+   const int64_t fact = stored(ACME, "inferred");
+   const int64_t dup = stored_in(older, "Jonathan Smith is employed at Acme");
+   script("{\"ops\": [{\"op\": \"merge\", \"from\": \"C1\", \"into\": \"S1\"}, {\"op\": "
+          "\"merge\", \"from\": \"S2\", \"into\": \"S1\"}], \"finish\": true}");
+   const int64_t b1 = run(ONE_FACT("Jonathan Smith works at Acme, he said"), 0);
+   TEST_ASSERT_EQUAL_INT64(fact, superseded_by(dup));
+   const int64_t main_conv = s_conv;
+   conv_db_create(s_user, "Third", &s_conv);
+   script(NULL);
+   const int64_t b2 = run(ONE_FACT(ACME), 0);
+   s_conv = main_conv;
+   TEST_ASSERT_TRUE(op_of(b2, "reinforced") > 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, dup, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b2, op_of(b2, "reinforced")));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b1, op_of(b1, "reinforced")));
+}
+
+/* Fact @p id left with no live source: no source rows, no own conversation. */
+static void unsource(int64_t id) {
+   char sql[160];
+   snprintf(sql, sizeof(sql),
+            "DELETE FROM memory_fact_sources WHERE fact_id = %lld; UPDATE memory_facts SET "
+            "source_conversation_id = NULL WHERE id = %lld",
+            (long long)id, (long long)id);
+   exec(sql);
+}
+
+/* A fact with no live source merged into an add marks the fact kept learned
+ * outside any conversation; that merge restored while a later batch stands
+ * leaves the mark, and the add's undo still goes through once the later
+ * batch is undone (its own merge explains the mark). */
+void test_restoring_a_sourceless_merge_a_later_batch_built_on_frees_the_add(void) {
+   int64_t older = 0;
+   conv_db_create(s_user, "Older", &older);
+   const int64_t short_one = stored_in(older, ACME);
+   unsource(short_one);
+   script(MERGE_INTO_NEW);
+   const int64_t b1 = run(ONE_FACT(ACME_SENIOR), 0);
+   const int64_t keeper = current(ACME_SENIOR);
+   TEST_ASSERT_EQUAL_INT64(keeper, superseded_by(short_one));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT origin_unsourced FROM memory_facts WHERE id = ?1", keeper,
+                              NULL));
+   const int64_t main_conv = s_conv;
+   conv_db_create(s_user, "Third", &s_conv);
+   script(NULL);
+   const int64_t b2 = run(ONE_FACT(ACME_SENIOR), 0);
+   s_conv = main_conv;
+   TEST_ASSERT_TRUE(op_of(b2, "reinforced") > 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, short_one, NULL));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT origin_unsourced FROM memory_facts WHERE id = ?1", keeper,
+                              NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b2, op_of(b2, "reinforced")));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b1, op_of(b1, "added")));
+   TEST_ASSERT_EQUAL_INT(0, current(ACME_SENIOR));
+}
+
+/* The same for a restatement its batch recorded before merging a fact with
+ * no live source into it. */
+void test_restoring_a_sourceless_merge_into_a_restatement_leaves_it_undoable(void) {
+   const int64_t fact = stored(ACME, "inferred");
+   const int64_t dup = stored("Jonathan Smith is employed at Acme", "inferred");
+   unsource(dup);
+   script("{\"ops\": [{\"op\": \"merge\", \"from\": \"C1\", \"into\": \"S1\"}, {\"op\": "
+          "\"merge\", \"from\": \"S2\", \"into\": \"S1\"}], \"finish\": true}");
+   const int64_t b1 = run(ONE_FACT("Jonathan Smith works at Acme, he said"), 0);
+   TEST_ASSERT_EQUAL_INT64(fact, superseded_by(dup));
+   TEST_ASSERT_EQUAL_INT(1,
+                         q("SELECT origin_unsourced FROM memory_facts WHERE id = ?1", fact, NULL));
+   const int64_t main_conv = s_conv;
+   conv_db_create(s_user, "Third", &s_conv);
+   script(NULL);
+   const int64_t b2 = run(ONE_FACT(ACME), 0);
+   s_conv = main_conv;
+   TEST_ASSERT_TRUE(op_of(b2, "reinforced") > 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, dup, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b2, op_of(b2, "reinforced")));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b1, op_of(b1, "reinforced")));
+}
+
+/* Learned outside any conversation since, no merge of the batch behind it:
+ * the add's undo finds it changed. */
+void test_stale_added_learned_unsourced_since(void) {
+   script(NULL);
+   const int64_t batch = run(ONE_FACT(CELLO), 0);
+   exec("UPDATE memory_facts SET origin_unsourced = 1");
+   assert_stale(batch, op_of(batch, "added"));
+   TEST_ASSERT_TRUE(current(CELLO) > 0);
+}
+
+/* Undo all of an add and the close it made, the add held by a later batch's
+ * restatement: the close stays too (else two values would be current), and
+ * both are reported as waiting. */
+void test_undo_all_keeps_a_close_while_its_value_stays(void) {
+   const int64_t blue = blue_relation();
+   script(CLOSE_PLAN);
+   const int64_t batch = run(GREEN_REPLY, 0);
+   script(NULL);
+   const int64_t b2 = run(GREEN_REPLY, 0);
+   TEST_ASSERT_TRUE(op_of(b2, "reinforced") > 0);
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_NONE_UNDONE, io.status);
+   TEST_ASSERT_EQUAL_INT(0, io.n_undone);
+   TEST_ASSERT_EQUAL_INT(2, io.n_blocked);
+   TEST_ASSERT_EQUAL_INT64(op_of(batch, "closed"), io.blocked[1]);
+   TEST_ASSERT_EQUAL_STRING("applied", status_of(op_of(batch, "closed")));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NOT NULL FROM memory_relations WHERE id = ?1",
+                              blue, NULL));
+   TEST_ASSERT_TRUE(current("Jonathan Smith's favorite color is green") > 0);
+}
+
+#define GREEN_AGAIN                                                                        \
+   "{\"facts\": [{\"text\": \"Jonathan Smith likes green best now\", \"subject\": "        \
+   "\"Jonathan Smith\", \"relations\": [{\"subject\": \"Jonathan Smith\", \"predicate\": " \
+   "\"favorite_color\", \"object\": \"green\"}]}]}"
+
+/* A relation closed by a fact stored before the batch: that fact stays
+ * current for good, so it never holds the close's undo back. */
+static int64_t closed_by_stored(int64_t *blue) {
+   *blue = blue_relation();
+   const int64_t green = stored("Jonathan Smith's favorite color is green", "explicit");
+   script("{\"ops\": [{\"op\": \"drop\", \"c\": \"C1\"}, {\"op\": \"close_relation\", "
+          "\"r\": \"R1\", \"valid_to\": \"2026-10-01\", \"by\": \"S1\"}], \"finish\": true}");
+   const int64_t batch = run(GREEN_AGAIN, 0);
+   const int64_t closed = op_of(batch, "closed");
+   TEST_ASSERT_TRUE(closed > 0);
+   TEST_ASSERT_EQUAL_INT64(green, q("SELECT other_fact_id FROM memory_consolidation_ops WHERE id "
+                                    "= ?1",
+                                    closed, NULL));
+   return batch;
+}
+
+void test_a_close_by_a_fact_stored_before_is_undone(void) {
+   int64_t blue = 0;
+   const int64_t batch = closed_by_stored(&blue);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "closed")));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NULL FROM memory_relations WHERE id = ?1", blue,
+                              NULL));
+}
+
+void test_undo_all_reopens_a_close_by_a_fact_stored_before(void) {
+   int64_t blue = 0;
+   const int64_t batch = closed_by_stored(&blue);
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_OK, io.status);
+   TEST_ASSERT_EQUAL_INT(0, io.n_blocked);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT valid_to IS NULL FROM memory_relations WHERE id = ?1", blue,
+                              NULL));
+}
+
+/* A merge restored from the Merged list after a batch of a third
+ * conversation restated the fact kept: its sources are left while that batch
+ * stands, and once the restatement is undone the add is undone too. */
+void test_restoring_a_merge_a_third_conversation_built_on_frees_the_add(void) {
+   int64_t short_one = 0;
+   int64_t merged = 0;
+   const int64_t b1 = added_with_merge(&short_one, &merged);
+   const int64_t keeper = current(ACME_SENIOR);
+   const int64_t main_conv = s_conv;
+   int64_t third = 0;
+   conv_db_create(s_user, "Third", &third);
+   s_conv = third;
+   script(NULL);
+   const int64_t b2 = run(ONE_FACT(ACME_SENIOR), 0);
+   s_conv = main_conv;
+   TEST_ASSERT_TRUE(op_of(b2, "reinforced") > 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, short_one, NULL));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(merged));
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_fact_sources WHERE fact_id = ?1 AND "
+                              "conversation_id = (SELECT id FROM conversations WHERE title = "
+                              "'Older')",
+                              keeper, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b2, op_of(b2, "reinforced")));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(b1, op_of(b1, "added")));
+   TEST_ASSERT_EQUAL_INT(0, current(ACME_SENIOR));
+}
+
+/* Two stored facts of two conversations merged into one add: the first
+ * merge restored while the later one stands leaves the fact kept as it is,
+ * and Undo on the add then takes back the later merge and the add. */
+void test_restoring_a_merge_its_own_batch_built_on_leaves_the_add_undoable(void) {
+   int64_t older = 0;
+   int64_t other = 0;
+   conv_db_create(s_user, "Older", &older);
+   conv_db_create(s_user, "Other", &other);
+   stored_in(older, ACME);
+   stored_in(other, "Jonathan Smith is employed at Acme");
+   script("{\"ops\": [{\"op\": \"merge\", \"from\": \"S1\", \"into\": \"C1\"}, {\"op\": "
+          "\"merge\", \"from\": \"S2\", \"into\": \"C1\"}], \"finish\": true}");
+   const int64_t batch = run(ONE_FACT(ACME_SENIOR), 0);
+   TEST_ASSERT_EQUAL_INT(2, q("SELECT COUNT(*) FROM memory_consolidation_ops WHERE batch_id = ?1 "
+                              "AND op = 'merged' AND status = 'applied'",
+                              batch, NULL));
+   const int64_t first = op_of(batch, "merged");
+   const int64_t fact = q("SELECT fact_id FROM memory_consolidation_ops WHERE id = ?1", first,
+                          NULL);
+   /* The fact kept holds the first merged fact's conversation as a source. */
+   static const char *const COPIED =
+       "SELECT COUNT(*) FROM memory_fact_sources s JOIN memory_consolidation_ops o ON o.id = ?1 "
+       "JOIN memory_facts f ON f.id = o.fact_id WHERE s.fact_id = o.other_fact_id AND "
+       "s.conversation_id = f.source_conversation_id";
+   TEST_ASSERT_EQUAL_INT(1, q(COPIED, first, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_restore(s_user, fact, NULL));
+   TEST_ASSERT_EQUAL_STRING("undone", status_of(first));
+   TEST_ASSERT_EQUAL_INT(1, q(COPIED, first, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op_of(batch, "added")));
+   TEST_ASSERT_EQUAL_INT(0, current(ACME_SENIOR));
+}
+
+/* Undo all with one op really changed since: the rest goes, the add the
+ * changed merge sits on stays unmarked, and each is counted as what it is. */
+void test_undo_all_marks_only_what_changed(void) {
+   int64_t older = 0;
+   conv_db_create(s_user, "Older", &older);
+   const int64_t short_one = stored_in(older, ACME);
+   script("{\"ops\": [{\"op\": \"merge\", \"from\": \"S1\", \"into\": \"C1\"}, {\"op\": "
+          "\"add\", \"c\": \"C2\"}], \"finish\": true}");
+   const int64_t batch = run(TWO_FACTS(ACME_SENIOR, CELLO), 0);
+   const int64_t merged = op_of(batch, "merged");
+   const int64_t added = q("SELECT id FROM memory_consolidation_ops WHERE fact_id = ?1 AND op = "
+                           "'added'",
+                           current(ACME_SENIOR), NULL);
+   TEST_ASSERT_EQUAL_INT64(current(ACME_SENIOR), superseded_by(short_one));
+   TEST_ASSERT_TRUE(merged > 0 && added > 0);
+   /* Restored and retired again since (its own time): really changed. */
+   exec("UPDATE memory_facts SET superseded_at = superseded_at + 1 WHERE superseded_by IS NOT "
+        "NULL");
+   memory_consolidation_outcome_t io;
+   outcome(&io, MEMORY_CONSOLIDATION_UNDO_BATCH, s_user, batch, 0);
+   TEST_ASSERT_EQUAL_INT(MEMORY_CONSOLIDATION_PARTIAL, io.status);
+   TEST_ASSERT_EQUAL_INT(1, io.n_undone); /* the cello */
+   TEST_ASSERT_EQUAL_INT(1, io.n_stale);
+   TEST_ASSERT_EQUAL_INT64(merged, io.stale[0]);
+   TEST_ASSERT_EQUAL_INT(1, io.n_blocked);
+   TEST_ASSERT_EQUAL_INT64(added, io.blocked[0]);
+   TEST_ASSERT_EQUAL_STRING("stale", status_of(merged));
+   TEST_ASSERT_EQUAL_STRING("applied", status_of(added));
+   TEST_ASSERT_EQUAL_INT(0, current(CELLO));
+   TEST_ASSERT_TRUE(current(ACME_SENIOR) > 0);
 }
 
 /* The plans: one conversation's batches through idx_mcb_conv; a later change
@@ -2222,9 +2743,9 @@ int main(void) {
    RUN_TEST(test_undo_reinforced_after_forgetting_one_teacher_and_deleting_the_other);
    RUN_TEST(test_stale_reinforced_after_forgetting_the_old_source_with_a_later_teacher);
    RUN_TEST(test_stale_reinforced_learned_unsourced_since);
-   RUN_TEST(test_stale_pref_restated_by_a_later_batch);
-   RUN_TEST(test_stale_merged_restored_since);
-   RUN_TEST(test_stale_replaced_replaced_again_since);
+   RUN_TEST(test_a_preference_a_later_batch_restated_waits);
+   RUN_TEST(test_a_merge_restored_since_reads_undone);
+   RUN_TEST(test_a_replace_restored_and_replaced_again_stays);
    RUN_TEST(test_stale_closed_reopened_since);
    RUN_TEST(test_stale_linked_unlinked_since);
    RUN_TEST(test_stale_pref_set_changed_since);
@@ -2251,10 +2772,10 @@ int main(void) {
    RUN_TEST(test_the_record_caps_text_on_a_character_boundary);
    RUN_TEST(test_prune_removes_old_batches_with_their_ops);
    RUN_TEST(test_the_altered_source_column_removes_rows_with_their_conversation);
-   RUN_TEST(test_an_add_a_later_batch_restated_is_stale);
-   RUN_TEST(test_a_close_undone_beside_the_newer_value_is_stale);
-   RUN_TEST(test_a_preference_a_later_batch_set_again_is_stale);
-   RUN_TEST(test_a_merge_restored_and_merged_again_is_stale);
+   RUN_TEST(test_an_add_a_later_batch_restated_waits_for_it);
+   RUN_TEST(test_a_close_undone_beside_the_newer_value_waits);
+   RUN_TEST(test_a_preference_a_later_batch_set_again_waits);
+   RUN_TEST(test_a_merge_restored_and_merged_again_stays);
    RUN_TEST(test_a_batch_with_every_op_stale_is_not_undone);
    RUN_TEST(test_undoing_a_merge_takes_back_the_sources_it_copied);
    RUN_TEST(test_a_batch_at_the_cap_undoes_fully);
@@ -2262,9 +2783,9 @@ int main(void) {
    RUN_TEST(test_the_record_says_who_wrote_each_reason);
    RUN_TEST(test_deleting_a_preference_removes_its_record_rows);
    RUN_TEST(test_a_private_conversations_batch_is_not_listed);
-   RUN_TEST(test_a_later_restatement_left_stale_still_counts);
+   RUN_TEST(test_a_refused_restatement_is_undone_once_its_blocker_is);
    RUN_TEST(test_undoing_a_merge_leaves_the_keepers_taint);
-   RUN_TEST(test_a_merge_whose_keeper_a_later_batch_restated_is_stale);
+   RUN_TEST(test_a_merge_whose_keeper_a_later_batch_restated_waits);
    RUN_TEST(test_a_batch_that_fills_its_record_stops_cleanly);
    RUN_TEST(test_keeping_what_is_already_stored_only_marks_it_kept);
    RUN_TEST(test_an_add_undo_keeps_an_entity_linked_as_an_alias);
@@ -2277,5 +2798,26 @@ int main(void) {
    RUN_TEST(test_cross_batch_undo_keeps_a_relation_restated_later);
    RUN_TEST(test_the_record_queries_use_their_indexes);
    RUN_TEST(test_forget_keeps_the_subject_a_pre_image_holds);
+   RUN_TEST(test_undoing_an_add_takes_back_the_merge_into_it);
+   RUN_TEST(test_undoing_an_add_takes_back_the_replace_by_it);
+   RUN_TEST(test_undoing_an_add_reopens_the_relation_its_replace_closed);
+   RUN_TEST(test_undo_all_reopens_the_relation_a_replace_closed);
+   RUN_TEST(test_undo_all_of_an_add_and_its_close_reopens_through_the_close);
+   RUN_TEST(test_undoing_the_replace_then_the_add_reopens_the_relation);
+   RUN_TEST(test_undoing_a_reinforce_takes_back_the_merge_into_it);
+   RUN_TEST(test_restoring_the_merged_fact_frees_the_add);
+   RUN_TEST(test_restoring_a_merge_a_later_batch_built_on_keeps_the_source);
+   RUN_TEST(test_restoring_a_merge_then_an_unrecorded_source_keeps_the_add);
+   RUN_TEST(test_restoring_a_merge_five_later_batches_built_on_keeps_every_source);
+   RUN_TEST(test_restoring_a_merge_into_a_restatement_leaves_it_undoable);
+   RUN_TEST(test_restoring_a_sourceless_merge_a_later_batch_built_on_frees_the_add);
+   RUN_TEST(test_restoring_a_sourceless_merge_into_a_restatement_leaves_it_undoable);
+   RUN_TEST(test_stale_added_learned_unsourced_since);
+   RUN_TEST(test_undo_all_keeps_a_close_while_its_value_stays);
+   RUN_TEST(test_a_close_by_a_fact_stored_before_is_undone);
+   RUN_TEST(test_undo_all_reopens_a_close_by_a_fact_stored_before);
+   RUN_TEST(test_restoring_a_merge_a_third_conversation_built_on_frees_the_add);
+   RUN_TEST(test_restoring_a_merge_its_own_batch_built_on_leaves_the_add_undoable);
+   RUN_TEST(test_undo_all_marks_only_what_changed);
    return UNITY_END();
 }

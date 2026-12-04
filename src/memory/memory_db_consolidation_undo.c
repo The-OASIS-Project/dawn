@@ -27,7 +27,6 @@
 #include <json-c/json.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "auth/auth_db_internal.h"
 #include "logging.h"
@@ -37,9 +36,6 @@
 #include "memory/memory_embeddings.h"
 #include "memory/memory_embeddings_internal.h"
 #include "utils/string_utils.h"
-
-/* Ops whose undo puts something back, as a SQL list. */
-#define UNDOABLE_SQL "'added', 'reinforced', 'merged', 'replaced', 'closed', 'linked', 'pref_set'"
 
 /* =============================================================================
  * Images
@@ -79,6 +75,13 @@ static bool is_op(const char *op, const char *name) {
    return strcmp(op, name) == 0;
 }
 
+/* Still in effect as the record knows: applied, or found changed by an
+ * earlier undo (each undo checks again).  The same rule as
+ * MEMORY_CONSOLIDATION_OPEN_SQL. */
+static bool is_open(const char *status) {
+   return is_op(status, "applied") || is_op(status, "stale");
+}
+
 /* Whether @p op is recorded with what undoing it needs (rows recorded before
  * an image held it have no undo). */
 static bool images_suffice(const char *op,
@@ -110,7 +113,7 @@ static bool images_suffice(const char *op,
 }
 
 bool memory_consolidation_op_undoable(const memory_consolidation_op_row_t *o) {
-   if (!o || strcmp(o->status, "applied") != 0) {
+   if (!o || !is_open(o->status)) {
       return false;
    }
    struct json_object *pre = parse_object(o->pre_image);
@@ -220,6 +223,23 @@ static int exec_ok(const char *sql, int user_id, int64_t a, int64_t b) {
                                                                             : MEMORY_DB_FAILURE;
 }
 
+/* A source of fact f its batch (?5) explains: a merge of that batch into f
+ * recorded copying it, whatever became of the merge since (a restore with
+ * later work standing on f leaves it there). */
+#define NOT_OWN_MERGE_SOURCE                                                                   \
+   "s.conversation_id NOT IN (SELECT j.value FROM memory_consolidation_ops m, "                \
+   "json_each(m.pre_image, '$.added_sources') j WHERE m.batch_id = ?5 AND m.user_id = ?1 AND " \
+   "m.op = 'merged' AND m.other_fact_id = f.id)"
+
+/* Fact f's origin_unsourced its batch (?5) doesn't explain: no merge of that
+ * batch into f recorded setting it (a fact with no live source merged in),
+ * whatever became of the merge since. */
+#define NOT_OWN_MERGE_UNSOURCED                                                      \
+   "NOT EXISTS (SELECT 1 FROM memory_consolidation_ops m WHERE m.batch_id = ?5 AND " \
+   "m.user_id = ?1 AND m.op = 'merged' AND m.other_fact_id = f.id AND "              \
+   "COALESCE(json_extract(m.pre_image, '$.keeper_origin_unsourced'), 0) = 0 AND "    \
+   "json_extract(m.post_image, '$.keeper_origin_unsourced') = 1)"
+
 /* added: the fact deleted, unless anything but this batch has a hand in it
  * since (a merge or replace landed on it, another conversation taught it, the
  * user remembered it on request). */
@@ -230,16 +250,17 @@ static int undo_added(int user_id,
    sqlite3_stmt *st = NULL;
    int rc = sqlite3_prepare_v2(
        s_db.db,
-       "SELECT fact_text, superseded_by IS NOT NULL, origin_unsourced, "
-       "COALESCE(source_conversation_id, 0), EXISTS (SELECT 1 FROM "
+       "SELECT fact_text, superseded_by IS NOT NULL, origin_unsourced AND " NOT_OWN_MERGE_UNSOURCED
+       ", COALESCE(source_conversation_id, 0), EXISTS (SELECT 1 FROM "
        "memory_facts m WHERE m.superseded_by = f.id), EXISTS (SELECT 1 FROM "
-       "memory_fact_sources s WHERE s.fact_id = f.id AND s.conversation_id "
-       "!= ?3) FROM memory_facts f WHERE user_id = ?1 AND id = ?2",
+       "memory_fact_sources s WHERE s.fact_id = f.id AND s.conversation_id != ?3 "
+       "AND " NOT_OWN_MERGE_SOURCE ") FROM memory_facts f WHERE user_id = ?1 AND id = ?2",
        -1, &st, NULL);
    if (rc == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);
       sqlite3_bind_int64(st, 2, r->row.fact_id);
       sqlite3_bind_int64(st, 3, r->conversation_id);
+      sqlite3_bind_int64(st, 5, r->row.batch_id);
       rc = sqlite3_step(st);
    }
    bool stale = rc != SQLITE_ROW;
@@ -258,6 +279,26 @@ static int undo_added(int user_id,
    if (stale) {
       return MEMORY_CONSOLIDATION_STALE;
    }
+   /* What its arrival closed on facts current again (a replace by it undone,
+    * the old value's relation kept closed beside its own): reopened once its
+    * own relations are gone, unless another value is open.  A close a
+    * close_relation op still holds is that op's to undo. */
+   int ok = exec_ok("CREATE TEMP TABLE IF NOT EXISTS undo_reopen(id INTEGER PRIMARY KEY)", 0, 0, 0);
+   if (ok == MEMORY_DB_SUCCESS) {
+      ok = exec_ok("DELETE FROM undo_reopen", 0, 0, 0);
+   }
+   if (ok == MEMORY_DB_SUCCESS) {
+      ok = exec_ok("INSERT INTO undo_reopen SELECT r.id FROM memory_relations r JOIN memory_facts "
+                   "f ON f.id = r.fact_id AND f.user_id = r.user_id WHERE r.user_id = ?1 AND "
+                   "r.closed_by_fact_id = ?2 AND r.valid_to IS NOT NULL AND f.superseded_by IS "
+                   "NULL AND NOT EXISTS (SELECT 1 FROM memory_consolidation_ops o WHERE o.user_id "
+                   "= ?1 AND o.op = 'closed' AND o.relation_id = r.id AND o.status IN "
+                   "(" MEMORY_CONSOLIDATION_OPEN_SQL "))",
+                   user_id, r->row.fact_id, 0);
+   }
+   if (ok != MEMORY_DB_SUCCESS) {
+      return MEMORY_DB_FAILURE;
+   }
    int entities_gone = 0;
    bool deleted = false;
    if (memory_db_internal_fact_delete_locked(user_id, r->row.fact_id, stems, &entities_gone,
@@ -266,7 +307,17 @@ static int undo_added(int user_id,
    }
    eff->facts = eff->facts || deleted;
    eff->entities = eff->entities || entities_gone > 0;
-   return deleted ? MEMORY_DB_SUCCESS : MEMORY_CONSOLIDATION_STALE;
+   if (!deleted) {
+      return MEMORY_CONSOLIDATION_STALE;
+   }
+   sqlite3_stmt *sel = NULL;
+   if (sqlite3_prepare_v2(s_db.db, MEMORY_REOPEN_SELECT "AND id IN (SELECT id FROM undo_reopen)",
+                          -1, &sel, NULL) == SQLITE_OK) {
+      sqlite3_bind_int(sel, 1, user_id);
+   }
+   int reopened = 0;
+   int kept_closed = 0;
+   return memory_db_internal_reopen_rows_locked(user_id, sel, &reopened, &kept_closed);
 }
 
 /* The relations a restatement created, still as it left them: none closed
@@ -396,10 +447,11 @@ static int undo_reinforced(int user_id,
    int rc = sqlite3_prepare_v2(
        s_db.db,
        "SELECT confidence, source, COALESCE(expires_at, 0), COALESCE(subject_entity_id, 0), "
-       "superseded_by IS NOT NULL, COALESCE(source_conversation_id, 0), origin_unsourced, "
-       "EXISTS (SELECT 1 FROM memory_fact_sources s WHERE s.fact_id = f.id AND s.conversation_id "
-       "!= ?3 AND s.conversation_id NOT IN (SELECT value FROM json_each(?4))) FROM memory_facts "
-       "f WHERE user_id = ?1 AND id = ?2",
+       "superseded_by IS NOT NULL, COALESCE(source_conversation_id, 0), "
+       "origin_unsourced AND " NOT_OWN_MERGE_UNSOURCED
+       ", EXISTS (SELECT 1 FROM memory_fact_sources s WHERE s.fact_id = f.id AND s.conversation_id "
+       "!= ?3 AND s.conversation_id NOT IN (SELECT value FROM json_each(?4)) "
+       "AND " NOT_OWN_MERGE_SOURCE ") FROM memory_facts f WHERE user_id = ?1 AND id = ?2",
        -1, &st, NULL);
    if (rc == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);
@@ -410,6 +462,7 @@ static int undo_reinforced(int user_id,
                             ? json_object_to_json_string_ext(post_sources, JSON_C_TO_STRING_PLAIN)
                             : "[]",
                         -1, SQLITE_TRANSIENT);
+      sqlite3_bind_int64(st, 5, r->row.batch_id);
       rc = sqlite3_step(st);
    }
    if (rc != SQLITE_ROW) {
@@ -487,52 +540,6 @@ static int undo_reinforced(int user_id,
    return ok;
 }
 
-/* A merge also gave the fact kept the duplicate's sources (and, from those,
- * its having been learned outside any conversation): what the merge's
- * pre-image says it added is taken back off @p keeper. */
-static int merge_sources_back(int user_id, const undo_row_t *r, int64_t keeper) {
-   struct json_object *added = NULL;
-   if (!is_op(r->row.op, "merged") || !r->pre ||
-       !json_object_object_get_ex(r->pre, "added_sources", &added) ||
-       !json_object_is_type(added, json_type_array)) {
-      return MEMORY_DB_SUCCESS; /* recorded without them: the sources stay */
-   }
-   int ok = MEMORY_DB_SUCCESS;
-   for (size_t i = 0; ok == MEMORY_DB_SUCCESS && i < json_object_array_length(added); i++) {
-      bool removed = false;
-      ok = memory_db_internal_fact_source_remove_locked(
-               keeper, user_id, json_object_get_int64(json_object_array_get_idx(added, i)),
-               &removed) == SQLITE_DONE
-               ? MEMORY_DB_SUCCESS
-               : MEMORY_DB_FAILURE;
-   }
-   /* Learned outside any conversation: back only when this merge made it so
-    * (before and after differ, and it still reads as the merge left it).  The
-    * keeper's outside kind is left alone: a batch's merge never changes it
-    * (it joins only items of one class), and putting it back could un-taint
-    * what a later merge outside the record made tainted. */
-   const int64_t before = get_i64(r->pre, "keeper_origin_unsourced");
-   if (ok == MEMORY_DB_SUCCESS && has(r->post, "keeper_origin_unsourced") &&
-       get_i64(r->post, "keeper_origin_unsourced") != before) {
-      sqlite3_stmt *st = NULL;
-      ok = sqlite3_prepare_v2(s_db.db,
-                              "UPDATE memory_facts SET origin_unsourced = ?3 WHERE user_id = ?1 "
-                              "AND id = ?2 AND origin_unsourced = ?4",
-                              -1, &st, NULL) == SQLITE_OK
-               ? MEMORY_DB_SUCCESS
-               : MEMORY_DB_FAILURE;
-      if (ok == MEMORY_DB_SUCCESS) {
-         sqlite3_bind_int(st, 1, user_id);
-         sqlite3_bind_int64(st, 2, keeper);
-         sqlite3_bind_int(st, 3, (int)before);
-         sqlite3_bind_int(st, 4, (int)get_i64(r->post, "keeper_origin_unsourced"));
-         ok = sqlite3_step(st) == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
-      }
-      sqlite3_finalize(st);
-   }
-   return ok;
-}
-
 /* merged / replaced: the fact current again (memory_db_fact_restore). */
 static int undo_retired(int user_id, const undo_row_t *r, memory_consolidation_undo_effect_t *eff) {
    sqlite3_stmt *st = NULL;
@@ -562,8 +569,9 @@ static int undo_retired(int user_id, const undo_row_t *r, memory_consolidation_u
    if (restored == MEMORY_DB_NOT_FOUND) {
       return MEMORY_CONSOLIDATION_STALE;
    }
+   /* A merge also gave the fact kept the duplicate's sources: taken back. */
    if (restored == MEMORY_DB_SUCCESS) {
-      restored = merge_sources_back(user_id, r, keeper);
+      restored = memory_db_consolidation_merge_back_locked(user_id, r->row.id, keeper);
    }
    eff->facts = eff->facts || restored == MEMORY_DB_SUCCESS;
    return restored;
@@ -577,7 +585,31 @@ static bool fact_exists_locked(int user_id, int64_t fact_id) {
    return rc == SQLITE_ROW;
 }
 
-/* closed: the relation open again, unless another value is open now. */
+/* Whether @p fact_id is current and the fact of an add of batch @p batch_id
+ * still in effect. */
+static bool batch_add_stands_locked(int user_id, int64_t batch_id, int64_t fact_id) {
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(s_db.db,
+                               "SELECT 1 FROM memory_facts f JOIN memory_consolidation_ops o ON "
+                               "o.fact_id = f.id AND o.user_id = f.user_id WHERE f.user_id = ?1 "
+                               "AND f.id = ?2 AND f.superseded_by IS NULL AND o.batch_id = ?3 AND "
+                               "o.op = 'added' AND o.status IN (" MEMORY_CONSOLIDATION_OPEN_SQL ")",
+                               -1, &st, NULL);
+   if (rc == SQLITE_OK) {
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, fact_id);
+      sqlite3_bind_int64(st, 3, batch_id);
+      rc = sqlite3_step(st);
+   }
+   sqlite3_finalize(st);
+   return rc == SQLITE_ROW;
+}
+
+/* closed: the relation open again, unless another value is open now.  While
+ * the fact that closed it is one this batch added and that add stands,
+ * reopening would leave two current values: the add goes first (a batch's
+ * undo takes closes back last).  A fact stored before the batch closing it
+ * stays current for good, so it never holds the reopen back. */
 static int undo_closed(int user_id, const undo_row_t *r) {
    sqlite3_stmt *st = NULL;
    const int rc = read_row(&st,
@@ -598,6 +630,9 @@ static int undo_closed(int user_id, const undo_row_t *r) {
    sqlite3_finalize(st);
    if (stale) {
       return MEMORY_CONSOLIDATION_STALE;
+   }
+   if (want > 0 && batch_add_stands_locked(user_id, r->row.batch_id, want)) {
+      return MEMORY_CONSOLIDATION_BLOCKED;
    }
    bool reopened = false;
    if (memory_db_internal_relation_reopen_locked(user_id, r->row.relation_id, &reopened) !=
@@ -762,96 +797,14 @@ static int undo_pref(int user_id, const undo_row_t *r, memory_consolidation_undo
    return ok;
 }
 
-/* The op's status, and its batch undone once nothing of it stays applied. */
-static int mark_locked(int user_id, const undo_row_t *r, const char *status) {
-   sqlite3_stmt *st = NULL;
-   int rc = sqlite3_prepare_v2(s_db.db,
-                               "UPDATE memory_consolidation_ops SET status = ?4, undone_at = ?5 "
-                               "WHERE id = ?1 AND batch_id = ?2 AND user_id = ?3",
-                               -1, &st, NULL);
-   const int64_t now = (int64_t)time(NULL);
-   if (rc == SQLITE_OK) {
-      sqlite3_bind_int64(st, 1, r->row.id);
-      sqlite3_bind_int64(st, 2, r->row.batch_id);
-      sqlite3_bind_int(st, 3, user_id);
-      sqlite3_bind_text(st, 4, status, -1, SQLITE_STATIC);
-      sqlite3_bind_int64(st, 5, now);
-      rc = sqlite3_step(st);
-   }
-   sqlite3_finalize(st);
-   if (rc != SQLITE_DONE) {
-      return MEMORY_DB_FAILURE;
-   }
-   /* The batch is undone when all of it is: nothing left applied or found
-    * changed since. */
-   return exec_ok("UPDATE memory_consolidation_batches SET undone_at = strftime('%s', 'now') "
-                  "WHERE id = ?2 AND user_id = ?1 AND undone_at IS NULL AND NOT EXISTS (SELECT 1 "
-                  "FROM memory_consolidation_ops o WHERE o.batch_id = ?2 AND o.status IN "
-                  "('applied', 'stale') AND o.op IN (" UNDOABLE_SQL ")) AND EXISTS (SELECT 1 FROM "
-                  "memory_consolidation_ops o WHERE o.batch_id = ?2 AND o.status = 'undone')",
-                  user_id, r->row.batch_id, 0);
-}
-
-/* An op recorded after ?2 (batch ?3, seq ?9) and still in effect: of another
- * batch, or of the same one after it in the order the batch's undo takes back
- * (seq, then id, last first), so one undone alone sees its batch's later work
- * too.  A closed relation of the batch doesn't count: the batch's undo takes
- * it back last. */
-#define LATER_OP                                                                      \
-   "l.status IN ('applied', 'stale') AND l.op != 'suggested_forget' AND ((l.id > ?2 " \
-   "AND l.batch_id != ?3) OR (l.batch_id = ?3 AND l.op IN (" UNDOABLE_SQL ") AND "    \
-   "l.op != 'closed' AND (l.seq > ?9 OR (l.seq = ?9 AND l.id > ?2))))"
-
-/* Whether later work has a hand in what @p r changed: an op recorded after
- * it (LATER_OP) and still in effect (applied, or found changed since and so
- * left as it is), naming the same fact (as its own or its
- * counterpart; for a merge, the fact kept too), relation, link or preference.
- * Undoing @p r would take that batch's work back with it (a restatement in
- * the same conversation, a value set back to what it was).  One indexed probe
- * per kind (idx_mco_fact, idx_mco_other, idx_mco_rel); a link or preference
- * reads the ops after @p r.  SQLITE_ROW with *later, or the error. */
-static int later_change_locked(int user_id, const undo_row_t *r, bool *later) {
-   *later = false;
-   sqlite3_stmt *st = NULL;
-   int rc = sqlite3_prepare_v2(
-       s_db.db,
-       "SELECT (?4 > 0 AND EXISTS (SELECT 1 FROM memory_consolidation_ops l WHERE l.user_id = ?1 "
-       "AND l.fact_id IN (?4, ?8) AND " LATER_OP ")) OR (?4 > 0 AND EXISTS (SELECT 1 FROM "
-       "memory_consolidation_ops l WHERE l.user_id = ?1 AND l.other_fact_id IN (?4, ?8) "
-       "AND " LATER_OP ")) OR (?5 > 0 AND EXISTS (SELECT 1 FROM memory_consolidation_ops l WHERE "
-       "l.user_id = ?1 AND "
-       "l.relation_id = ?5 AND " LATER_OP ")) OR (?6 > 0 AND EXISTS (SELECT 1 FROM "
-       "memory_consolidation_ops l WHERE " LATER_OP " AND +l.user_id = ?1 AND l.link_id = ?6)) OR "
-       "(?7 IS NOT NULL AND EXISTS (SELECT 1 FROM memory_consolidation_ops l WHERE " LATER_OP
-       " AND +l.user_id = ?1 AND l.op = 'pref_set' AND json_extract(l.post_image, '$.category') = "
-       "?7))",
-       -1, &st, NULL);
-   if (rc == SQLITE_OK) {
-      const bool pref = is_op(r->row.op, "pref_set");
-      const int64_t fact = pref ? 0 : r->row.fact_id;
-      sqlite3_bind_int(st, 1, user_id);
-      sqlite3_bind_int64(st, 2, r->row.id);
-      sqlite3_bind_int64(st, 3, r->row.batch_id);
-      sqlite3_bind_int64(st, 4, fact);
-      sqlite3_bind_int64(st, 5, r->row.relation_id);
-      sqlite3_bind_int64(st, 6, r->row.link_id);
-      const char *category = pref ? get_str(r->pre, "category") : NULL;
-      if (category) {
-         sqlite3_bind_text(st, 7, category, -1, SQLITE_TRANSIENT);
-      } else {
-         sqlite3_bind_null(st, 7);
-      }
-      /* A merge's undo also takes back what it gave the fact kept. */
-      sqlite3_bind_int64(st, 8,
-                         is_op(r->row.op, "merged") && r->row.other_fact_id > 0
-                             ? r->row.other_fact_id
-                             : fact);
-      sqlite3_bind_int(st, 9, r->row.seq);
-      rc = sqlite3_step(st);
-      *later = rc == SQLITE_ROW && sqlite3_column_int(st, 0) != 0;
-   }
-   sqlite3_finalize(st);
-   return rc;
+/* Whether later work stands on @p r (memory_db_consolidation_later_work_locked).
+ * MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE. */
+static int later_change_locked(int user_id,
+                               const undo_row_t *r,
+                               int *blocked,
+                               memory_consolidation_undone_t *out) {
+   const char *category = is_op(r->row.op, "pref_set") ? get_str(r->pre, "category") : NULL;
+   return memory_db_consolidation_later_work_locked(user_id, &r->row, category, blocked, out);
 }
 
 static int undo_kind(int user_id,
@@ -877,13 +830,90 @@ static int undo_kind(int user_id,
    return undo_pref(user_id, r, eff);
 }
 
-/* Lock held: check, write and mark in one savepoint. */
+/* The next op of @p r's batch, after it, that landed on its fact and still
+ * stands there (a merge into it or a replace by it, its fact still retired
+ * into @p r's): the last first.  *next 0: none.  Lock held. */
+static int landed_next_locked(int user_id, const undo_row_t *r, int64_t *next) {
+   *next = 0;
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(
+       s_db.db,
+       "SELECT o.id FROM memory_consolidation_ops o WHERE o.user_id = ?1 AND o.other_fact_id = ?3 "
+       "AND o.batch_id = ?2 AND o.op IN ('merged', 'replaced') AND o.status IN "
+       "(" MEMORY_CONSOLIDATION_OPEN_SQL
+       ") AND (o.seq > ?4 OR (o.seq = ?4 AND o.id > ?5)) AND " MEMORY_CONSOLIDATION_STANDS_SQL(
+           "o") " ORDER BY o.seq DESC, o.id DESC LIMIT 1",
+       -1, &st, NULL);
+   if (rc == SQLITE_OK) {
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, r->row.batch_id);
+      sqlite3_bind_int64(st, 3, r->row.fact_id);
+      sqlite3_bind_int(st, 4, r->row.seq);
+      sqlite3_bind_int64(st, 5, r->row.id);
+      rc = sqlite3_step(st);
+      *next = rc == SQLITE_ROW ? sqlite3_column_int64(st, 0) : 0;
+   }
+   sqlite3_finalize(st);
+   return rc == SQLITE_ROW || rc == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+}
+
+/* @p r undone, and first what of its batch landed on its fact after it
+ * (landed_next_locked), each the same way.  Lock held, in the caller's
+ * savepoint, which it rolls back on anything but success; @p out gets each op
+ * undone, or the one found changed since (MEMORY_CONSOLIDATION_STALE). */
+static int undo_with_landed_locked(int user_id,
+                                   const undo_row_t *r,
+                                   const char *stems,
+                                   memory_consolidation_undo_effect_t *eff,
+                                   memory_consolidation_undone_t *out) {
+   const char *op = r->row.op;
+   const bool lands = r->row.fact_id > 0 && (is_op(op, "added") || is_op(op, "reinforced") ||
+                                             is_op(op, "merged") || is_op(op, "replaced"));
+   int rc = MEMORY_DB_SUCCESS;
+   int64_t next = 0;
+   while (lands && rc == MEMORY_DB_SUCCESS &&
+          (rc = landed_next_locked(user_id, r, &next)) == MEMORY_DB_SUCCESS && next > 0) {
+      undo_row_t m;
+      rc = load_locked(user_id, r->row.batch_id, next, &m) == MEMORY_DB_SUCCESS ? MEMORY_DB_SUCCESS
+                                                                                : MEMORY_DB_FAILURE;
+      if (rc == MEMORY_DB_SUCCESS) {
+         /* One recorded without its undo holds this one in place. */
+         rc = images_suffice(m.row.op, m.pre, m.post, &m.row)
+                  ? undo_with_landed_locked(user_id, &m, "", eff, out)
+                  : MEMORY_CONSOLIDATION_BLOCKED;
+      }
+      undo_row_free(&m);
+   }
+   if (rc != MEMORY_DB_SUCCESS) {
+      return rc;
+   }
+   int blocked = 0;
+   if (later_change_locked(user_id, r, &blocked, out) != MEMORY_DB_SUCCESS) {
+      return MEMORY_DB_FAILURE;
+   }
+   if (blocked) {
+      return blocked;
+   }
+   rc = undo_kind(user_id, r, stems, eff);
+   if (rc == MEMORY_CONSOLIDATION_STALE) {
+      out->changed = r->row.id;
+   } else if (rc == MEMORY_DB_SUCCESS) {
+      rc = memory_db_consolidation_mark_locked(user_id, r->row.batch_id, r->row.id, "undone");
+      if (rc == MEMORY_DB_SUCCESS && out->n < MEMORY_CONSOLIDATION_OPS_MAX) {
+         out->ids[out->n++] = r->row.id;
+      }
+   }
+   return rc;
+}
+
+/* Lock held: check, write and mark in one savepoint, all of it or none. */
 static int undo_locked(int user_id,
                        int64_t batch_id,
                        int64_t op_id,
                        int64_t fact_id,
                        const char *stems,
-                       memory_consolidation_undo_effect_t *eff) {
+                       memory_consolidation_undo_effect_t *eff,
+                       memory_consolidation_undone_t *out) {
    undo_row_t r;
    int rc = load_locked(user_id, batch_id, op_id, &r);
    if (rc != MEMORY_DB_SUCCESS) {
@@ -892,13 +922,10 @@ static int undo_locked(int user_id,
    }
    if (is_op(r.row.status, "undone")) {
       undo_row_free(&r);
+      out->ids[out->n++] = op_id;
       return MEMORY_DB_SUCCESS; /* undone before: nothing more to do */
    }
-   if (is_op(r.row.status, "stale")) {
-      undo_row_free(&r);
-      return MEMORY_CONSOLIDATION_STALE; /* found changed before: still nothing done */
-   }
-   if (!is_op(r.row.status, "applied") || !images_suffice(r.row.op, r.pre, r.post, &r.row) ||
+   if (!is_open(r.row.status) || !images_suffice(r.row.op, r.pre, r.post, &r.row) ||
        r.row.fact_id != fact_id) {
       undo_row_free(&r);
       return MEMORY_CONSOLIDATION_NOTHING;
@@ -908,48 +935,41 @@ static int undo_locked(int user_id,
       return MEMORY_DB_FAILURE;
    }
    memory_consolidation_undo_effect_t local = { 0 };
-   bool later = false;
-   if (later_change_locked(user_id, &r, &later) != SQLITE_ROW) {
-      rc = MEMORY_DB_FAILURE;
-   } else {
-      rc = later ? MEMORY_CONSOLIDATION_STALE : undo_kind(user_id, &r, stems, &local);
-   }
-   if (rc == MEMORY_CONSOLIDATION_STALE) {
-      /* Nothing it wrote stays: only the mark. */
-      auth_db_savepoint_end_locked(AUTH_DB_FAILURE, "consolidation_undo");
-      memset(&local, 0, sizeof(local));
-      if (auth_db_savepoint_begin_locked("consolidation_undo") != AUTH_DB_SUCCESS) {
-         undo_row_free(&r);
+   rc = undo_with_landed_locked(user_id, &r, stems, &local, out);
+   undo_row_free(&r);
+   if (rc == MEMORY_DB_SUCCESS) {
+      if (auth_db_savepoint_end_locked(AUTH_DB_SUCCESS, "consolidation_undo") != AUTH_DB_SUCCESS) {
+         out->n = 0;
          return MEMORY_DB_FAILURE;
       }
-   }
-   int marked = MEMORY_DB_SUCCESS;
-   if (rc == MEMORY_DB_SUCCESS || rc == MEMORY_CONSOLIDATION_STALE) {
-      marked = mark_locked(user_id, &r, rc == MEMORY_DB_SUCCESS ? "undone" : "stale");
-   }
-   const bool keep = (rc == MEMORY_DB_SUCCESS || rc == MEMORY_CONSOLIDATION_STALE) &&
-                     marked == MEMORY_DB_SUCCESS;
-   if (auth_db_savepoint_end_locked(keep ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE,
-                                    "consolidation_undo") != AUTH_DB_SUCCESS ||
-       !keep) {
-      undo_row_free(&r);
-      return MEMORY_DB_FAILURE;
-   }
-   if (rc == MEMORY_DB_SUCCESS) {
       eff->facts = eff->facts || local.facts;
       eff->entities = eff->entities || local.entities;
       eff->memory_bodies = eff->memory_bodies || local.memory_bodies;
+      return MEMORY_DB_SUCCESS;
    }
-   undo_row_free(&r);
+   /* Nothing it wrote stays; an op found changed is marked so. */
+   auth_db_savepoint_end_locked(AUTH_DB_FAILURE, "consolidation_undo");
+   out->n = 0;
+   if (rc == MEMORY_CONSOLIDATION_STALE &&
+       memory_db_consolidation_mark_locked(user_id, batch_id, out->changed, "stale") !=
+           MEMORY_DB_SUCCESS) {
+      return MEMORY_DB_FAILURE;
+   }
    return rc;
 }
 
 int memory_db_consolidation_undo_op(int user_id,
                                     int64_t batch_id,
                                     int64_t op_id,
-                                    memory_consolidation_undo_effect_t *effect) {
+                                    memory_consolidation_undo_effect_t *effect,
+                                    memory_consolidation_undone_t *undone) {
    memory_consolidation_undo_effect_t local = { 0 };
    memory_consolidation_undo_effect_t *eff = effect ? effect : &local;
+   memory_consolidation_undone_t scratch;
+   memory_consolidation_undone_t *out = undone ? undone : &scratch;
+   out->n = 0;
+   out->changed = 0;
+   out->n_blocked_by = 0;
    if (user_id <= 0 || batch_id <= 0 || op_id <= 0) {
       return MEMORY_DB_NOT_FOUND;
    }
@@ -973,7 +993,7 @@ int memory_db_consolidation_undo_op(int user_id,
    }
 
    AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
-   rc = undo_locked(user_id, batch_id, op_id, fact_id, stems, eff);
+   rc = undo_locked(user_id, batch_id, op_id, fact_id, stems, eff, out);
    AUTH_DB_UNLOCK();
 
    /* The caches hold current facts and entities: drop them off the lock. */
@@ -983,9 +1003,16 @@ int memory_db_consolidation_undo_op(int user_id,
    if (eff->entities) {
       memory_embeddings_invalidate_entity_cache_for_user(user_id);
    }
-   if (rc == MEMORY_DB_SUCCESS || rc == MEMORY_CONSOLIDATION_STALE) {
-      OLOG_INFO("memory_db: user %d batch %lld op %lld %s", user_id, (long long)batch_id,
-                (long long)op_id, rc == MEMORY_DB_SUCCESS ? "undone" : "stale: not undone");
+   if (rc == MEMORY_DB_SUCCESS) {
+      OLOG_INFO("memory_db: user %d batch %lld op %lld undone (%d op(s))", user_id,
+                (long long)batch_id, (long long)op_id, out->n);
+   } else if (rc == MEMORY_CONSOLIDATION_STALE) {
+      OLOG_INFO("memory_db: user %d batch %lld op %lld not undone: op %lld changed since", user_id,
+                (long long)batch_id, (long long)op_id, (long long)out->changed);
+   } else if (rc == MEMORY_CONSOLIDATION_BLOCKED || rc == MEMORY_CONSOLIDATION_BLOCKED_LATER) {
+      OLOG_INFO("memory_db: user %d batch %lld op %lld not undone: later work of %s stands on it",
+                user_id, (long long)batch_id, (long long)op_id,
+                rc == MEMORY_CONSOLIDATION_BLOCKED ? "its batch" : "another batch");
    }
    return rc;
 }
@@ -1009,7 +1036,8 @@ int memory_db_consolidation_undo_ids(int user_id,
                            "SELECT id, op, COALESCE(fact_id, 0), COALESCE(relation_id, 0), "
                            "COALESCE(link_id, 0), pre_image, post_image FROM "
                            "memory_consolidation_ops WHERE user_id = ?1 AND batch_id = ?2 AND "
-                           "status = 'applied' AND op IN (" UNDOABLE_SQL ") ORDER BY op = "
+                           "status IN (" MEMORY_CONSOLIDATION_OPEN_SQL
+                           ") AND op IN (" MEMORY_CONSOLIDATION_UNDOABLE_SQL ") ORDER BY op = "
                            "'closed', seq DESC, id DESC LIMIT ?3",
                            -1, &st, NULL);
    int k = 0;

@@ -72,7 +72,7 @@ void memory_consolidation_view(const memory_consolidation_op_row_t *rows,
       v->link = proposed || is(o->op, "linked");
       v->action = action_of(o, undoable);
       undone += is(o->status, "undone");
-      open += undoable || is(o->status, "stale");
+      open += undoable;
    }
    batch->status = undone == 0 ? "applied" : open == 0 ? "undone" : "partial";
 }
