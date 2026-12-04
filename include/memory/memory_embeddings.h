@@ -188,6 +188,7 @@ int memory_embeddings_nearest_fact(int user_id,
  * @param out_scores Caller-allocated, >= @p max entries; matched cosine scores.
  * @param max        Capacity of the out arrays (<= MEMORY_BAND_NEIGHBORS_MAX).
  * @param out_count  Set to the number of neighbors returned (>= 0); zeroed on error.
+ * @param out_in_band How many facts the band holds, past @p max too (may be NULL).
  * @return MEMORY_DB_SUCCESS (including the 0-neighbor case), or MEMORY_DB_FAILURE
  *         on cache load error / dim mismatch.
  */
@@ -199,7 +200,8 @@ int memory_embeddings_band_neighbors(int user_id,
                                      int64_t *out_ids,
                                      float *out_scores,
                                      int max,
-                                     int *out_count);
+                                     int *out_count,
+                                     int *out_in_band);
 
 /**
  * @brief Pure top-K band filter over caller-supplied embeddings.
@@ -223,6 +225,7 @@ int memory_embeddings_band_neighbors(int user_id,
  * @param out_scores Caller-allocated, >= @p max entries; matched cosine scores.
  * @param max        Capacity of the out arrays.
  * @param out_count  Set to the number of neighbors returned; zeroed on error.
+ * @param out_in_band How many facts the band holds, past @p max too (may be NULL).
  * @return MEMORY_DB_SUCCESS (including the 0-neighbor case), or MEMORY_DB_FAILURE
  *         on bad args.
  */
@@ -238,7 +241,8 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
                                           int64_t *out_ids,
                                           float *out_scores,
                                           int max,
-                                          int *out_count);
+                                          int *out_count,
+                                          int *out_in_band);
 
 /**
  * @brief Copy the vectors of @p ids out of a set: each one found in @p src_ids

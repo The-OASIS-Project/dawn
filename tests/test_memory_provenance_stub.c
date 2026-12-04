@@ -28,6 +28,7 @@
 #include "auth/auth_db.h"
 #include "auth/auth_db_internal.h"
 #include "config/dawn_config.h"
+#include "test_memory_provenance_fixture.h"
 
 auth_db_state_t s_db = {
    .db = NULL,
@@ -104,11 +105,10 @@ float memory_embeddings_cosine_with_norms(const float *a,
    return 0.0f;
 }
 
-/* The forgotten-fact checks (memory_forgotten.c): embeddings for a test that
- * sets it (a fixed vector), and the live fact the nearest-fact lookup finds
- * (0: none). */
+/* The forgotten-fact checks (memory_forgotten.c) and a forget's embedding
+ * scan: embeddings for a test that sets it (a fixed vector); the scan's finds
+ * in g_stub_band_* (test_memory_provenance_fixture.h). */
 bool g_stub_embeddings = false;
-int64_t g_stub_nearest = 0;
 
 bool memory_embeddings_available(void) {
    return g_stub_embeddings;
@@ -126,17 +126,35 @@ int memory_embeddings_embed(const char *text, float *out, int *out_dims) {
    return 0;
 }
 
-int memory_embeddings_nearest_fact(int user_id,
-                                   const float *query_vec,
-                                   int query_dims,
-                                   float threshold,
-                                   int64_t *matched_id_out,
-                                   float *score_out) {
+int64_t g_stub_band_ids[STUB_BAND_MAX];
+float g_stub_band_scores[STUB_BAND_MAX];
+int g_stub_band_n = 0;
+
+int memory_embeddings_band_neighbors(int user_id,
+                                     const float *query_vec,
+                                     int query_dims,
+                                     float low,
+                                     float high,
+                                     int64_t *out_ids,
+                                     float *out_scores,
+                                     int max,
+                                     int *out_count,
+                                     int *out_in_band) {
    (void)user_id;
    (void)query_vec;
    (void)query_dims;
-   (void)threshold;
-   *matched_id_out = g_stub_nearest;
-   *score_out = g_stub_nearest ? 1.0f : 0.0f;
+   int n = 0;
+   int in_band = 0;
+   for (int i = 0; i < g_stub_band_n; i++) {
+      if (g_stub_band_scores[i] >= low && g_stub_band_scores[i] < high) {
+         in_band++;
+         if (n < max) {
+            out_ids[n] = g_stub_band_ids[i];
+            out_scores[n++] = g_stub_band_scores[i];
+         }
+      }
+   }
+   *out_count = n;
+   *out_in_band = in_band;
    return 0;
 }

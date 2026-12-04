@@ -614,9 +614,12 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
                                           int64_t *out_ids,
                                           float *out_scores,
                                           int max,
-                                          int *out_count) {
+                                          int *out_count,
+                                          int *out_in_band) {
    if (out_count)
       *out_count = 0;
+   if (out_in_band)
+      *out_in_band = 0;
    if (!ids || !embs || !norms || !query_vec || count < 0 || dims <= 0 || !out_ids || !out_scores ||
        max <= 0)
       return MEMORY_DB_FAILURE;
@@ -627,6 +630,7 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
     * top-@p max by descending score.  max <= MEMORY_BAND_NEIGHBORS_MAX keeps the
     * per-insert shift cheap (no heap, no full sort). */
    int n = 0;
+   int in_band = 0;
    for (int i = 0; i < count; i++) {
       if (norms[i] < 1e-6f)
          continue; /* no embedding yet (pre-swap row) */
@@ -634,6 +638,7 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
                                                          dims, query_norm, norms[i]);
       if (cosine < low || cosine >= high)
          continue;
+      in_band++;
       if (n == max && cosine <= out_scores[n - 1])
          continue; /* window full and weaker than the current weakest — skip */
       /* Insertion-sort into the descending-score window, dropping the weakest. */
@@ -651,6 +656,8 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
 
    if (out_count)
       *out_count = n;
+   if (out_in_band)
+      *out_in_band = in_band;
    return MEMORY_DB_SUCCESS;
 }
 
@@ -662,9 +669,12 @@ int memory_embeddings_band_neighbors(int user_id,
                                      int64_t *out_ids,
                                      float *out_scores,
                                      int max,
-                                     int *out_count) {
+                                     int *out_count,
+                                     int *out_in_band) {
    if (out_count)
       *out_count = 0;
+   if (out_in_band)
+      *out_in_band = 0;
    if (!query_vec || query_dims <= 0 || !out_ids || !out_scores || max <= 0)
       return MEMORY_DB_FAILURE;
 
@@ -689,7 +699,7 @@ int memory_embeddings_band_neighbors(int user_id,
    int rc = memory_embeddings_band_neighbors_scan(s_cache.ids, s_cache.embeddings, s_cache.norms,
                                                   s_cache.count, s_cache.dims, query_vec,
                                                   query_norm, low, high, out_ids, out_scores, max,
-                                                  out_count);
+                                                  out_count, out_in_band);
    pthread_mutex_unlock(&s_cache.mutex);
    return rc;
 }

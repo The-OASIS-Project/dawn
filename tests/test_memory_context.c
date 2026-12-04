@@ -75,6 +75,34 @@ float memory_embeddings_cosine_with_norms(const float *a,
    return 0.9f;
 }
 
+/* A forget's embedding scan finds nothing: no embeddings here. */
+bool memory_embeddings_available(void) {
+   return false;
+}
+
+int memory_embeddings_band_neighbors(int user_id,
+                                     const float *query_vec,
+                                     int query_dims,
+                                     float low,
+                                     float high,
+                                     int64_t *out_ids,
+                                     float *out_scores,
+                                     int max,
+                                     int *out_count,
+                                     int *out_in_band) {
+   (void)user_id;
+   (void)query_vec;
+   (void)query_dims;
+   (void)low;
+   (void)high;
+   (void)out_ids;
+   (void)out_scores;
+   (void)max;
+   *out_count = 0;
+   *out_in_band = 0;
+   return 0;
+}
+
 void setUp(void) {
    memset(&g_config, 0, sizeof(g_config));
    g_config.memory.enabled = true;

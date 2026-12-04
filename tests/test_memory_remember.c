@@ -25,6 +25,8 @@
 #define AUTH_DB_INTERNAL_ALLOWED
 
 #include <json-c/json.h>
+#include <math.h>
+#include <pthread.h>
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,16 +37,19 @@
 #include "auth/auth_db_messages.h"
 #include "bench_prompt_pieces.h"
 #include "config/dawn_config.h"
+#include "core/embedding_engine.h"
 #include "core/outside_kind.h"
 #include "core/session_manager.h"
 #include "dawn_error.h"
 #include "llm/llm_third_party.h"
 #include "memory/memory_db.h"
 #include "memory/memory_db_entities.h"
+#include "memory/memory_embeddings.h"
 #include "memory/memory_extraction.h"
 #include "prompts.h"
 #include "tools/tool_registry.h"
 #include "unity.h"
+#include "utils/string_utils.h"
 
 char *memoryCallback(const char *actionName, char *value, int *should_respond);
 
@@ -111,6 +116,7 @@ void setUp(void) {
    auth_db_get_user("rememberer", &user);
    s_user = user.id;
    memset(&s_session, 0, sizeof(s_session));
+   pthread_mutex_init(&s_session.history_mutex, NULL);
    s_session.type = SESSION_TYPE_WEBUI;
    s_session.metrics.user_id = s_user;
    g_stub_command_context = &s_session;
@@ -122,6 +128,7 @@ void setUp(void) {
 
 void tearDown(void) {
    g_stub_command_context = NULL;
+   pthread_mutex_destroy(&s_session.history_mutex);
    auth_db_shutdown();
 }
 
@@ -365,6 +372,171 @@ void test_forget_reports_already_merged(void) {
    free(forget(b, "duplicate_of", a));
    char *r = forget(b, "duplicate_of", c);
    TEST_ASSERT_NOT_NULL(strstr(r, "already merged or replaced"));
+   free(r);
+}
+
+/* A forget's reply names what went by id only: it lands in this conversation
+ * and in its extraction, so it never quotes the forgotten text. */
+void test_forget_reply_carries_no_forgotten_text(void) {
+   int64_t id = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_fact_create(s_user, "My locker combination is 12-34", 0.9f,
+                                               "explicit", NULL, &id));
+   char *r = forget(id, NULL, 0);
+   TEST_ASSERT_NULL(strstr(r, "12-34"));
+   TEST_ASSERT_NOT_NULL(strstr(r, "Forgotten (ID"));
+   TEST_ASSERT_NOT_NULL(strstr(r, "without repeating the text the user asked to forget"));
+   free(r);
+}
+
+/* A copy in the same words goes with the fact and the reply says so; named in
+ * the same call too, it counts once, as one of the facts asked for. */
+void test_forget_counts_a_named_copy_once(void) {
+   int64_t a = 0, b = 0, c = 0, d = 0;
+   memory_db_fact_create(s_user, "My dog is named Rex", 0.9f, "explicit", NULL, &a);
+   memory_db_fact_create(s_user, "my dog is named rex.", 0.9f, "explicit", NULL, &b);
+   memory_db_fact_create(s_user, "My cat is named Tom", 0.9f, "explicit", NULL, &c);
+   memory_db_fact_create(s_user, "my cat is  named Tom", 0.9f, "explicit", NULL, &d);
+   char value[96];
+   snprintf(value, sizeof(value), "%lld,%lld", (long long)a, (long long)b);
+   int respond = 0;
+   char *r = memoryCallback("forget", value, &respond);
+   TEST_ASSERT_NOT_NULL(strstr(r, "Forgotten 2 facts"));
+   TEST_ASSERT_NULL(strstr(r, "not found"));
+   TEST_ASSERT_NULL(strstr(r, "stored cop"));
+   free(r);
+   r = forget(c, NULL, 0);
+   char want[96];
+   snprintf(want, sizeof(want), "with 1 stored copy in the same words (ID %lld)", (long long)d);
+   TEST_ASSERT_NOT_NULL(strstr(r, want));
+   free(r);
+   TEST_ASSERT_EQUAL_INT64(0, fact_id_of("my cat is  named Tom"));
+}
+
+/* A fact merged into a keeper in the same words, named with the keeper in one
+ * call, in either order: two facts forgotten, nothing missing, no copy. */
+void test_forget_child_and_keeper_in_either_order(void) {
+   for (int order = 0; order < 2; order++) {
+      int64_t keeper = 0, child = 0;
+      memory_db_fact_create(s_user, "I hate okra", 0.9f, "explicit", NULL, &keeper);
+      memory_db_fact_create(s_user, "i hate okra", 0.9f, "explicit", NULL, &child);
+      TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_merge(child, keeper, s_user));
+      char value[96];
+      snprintf(value, sizeof(value), "%lld,%lld", (long long)(order ? keeper : child),
+               (long long)(order ? child : keeper));
+      int respond = 0;
+      char *r = memoryCallback("forget", value, &respond);
+      TEST_ASSERT_NOT_NULL(strstr(r, "Forgotten 2 facts"));
+      TEST_ASSERT_NULL(strstr(r, "not found"));
+      TEST_ASSERT_NULL(strstr(r, "stored cop"));
+      free(r);
+      TEST_ASSERT_EQUAL_INT64(0, fact_id_of("I hate okra"));
+      TEST_ASSERT_EQUAL_INT64(0, fact_id_of("i hate okra"));
+   }
+}
+
+/* The user's facts with these texts and unit vectors at these angles from the
+ * first (cosine = x), embedded; ids into @p ids. */
+static void embedded_facts(const char *const *texts, const float *x, int n, int64_t *ids) {
+   safe_strscpy(g_config.memory.embedding_provider, "onnx");
+   TEST_ASSERT_EQUAL_INT(0, embedding_engine_init());
+   memory_embeddings_invalidate_all();
+   for (int i = 0; i < n; i++) {
+      TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_create(s_user, texts[i], 0.9f,
+                                                                     "explicit", NULL, &ids[i]));
+      const float y = sqrtf(1.0f - x[i] * x[i]);
+      const float v[4] = { x[i], y, 0.0f, 0.0f };
+      TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                            memory_embeddings_store_precomputed(s_user, ids[i], v, 4));
+   }
+}
+
+static void embeddings_off(void) {
+   embedding_engine_cleanup();
+   memory_embeddings_invalidate_all();
+}
+
+/* A forget lists the similar memories it kept, with their kind and text as a
+ * search shows them, and asks the model to forget those that state the same
+ * thing; a copy in the same words went with it, named by id only. */
+void test_forget_reply_lists_close_facts(void) {
+   const char *texts[] = { "My favorite tea is jasmine", "my favorite tea is jasmine.",
+                           "My favourite tea is jasmine", "My favorite tea is oolong",
+                           "My car is red" };
+   const float x[] = { 1.0f, 0.999f, 0.99f, 0.90f, 0.0f };
+   int64_t ids[5];
+   embedded_facts(texts, x, 5, ids);
+   char *r = forget(ids[0], NULL, 0);
+   embeddings_off();
+   char want[128];
+   snprintf(want, sizeof(want), "with 1 stored copy in the same words (ID %lld)",
+            (long long)ids[1]);
+   TEST_ASSERT_NOT_NULL(strstr(r, want));
+   snprintf(want, sizeof(want), "- [ID:%lld] (told) My favourite tea is jasmine\n",
+            (long long)ids[2]);
+   TEST_ASSERT_NOT_NULL(strstr(r, want));
+   snprintf(want, sizeof(want), "- [ID:%lld] (told) My favorite tea is oolong\n",
+            (long long)ids[3]);
+   TEST_ASSERT_NOT_NULL(strstr(r, want));
+   TEST_ASSERT_NOT_NULL(strstr(r, "Forget now, without asking"));
+   TEST_ASSERT_NOT_NULL(strstr(r, "another phone number"));
+   TEST_ASSERT_NULL(strstr(r, "My favorite tea is jasmine"));
+   TEST_ASSERT_NULL(strstr(r, "car"));
+   TEST_ASSERT_NULL(strstr(r, "more similar"));
+   free(r);
+   TEST_ASSERT_EQUAL_INT64(0, fact_id_of("my favorite tea is jasmine."));
+   TEST_ASSERT_TRUE(fact_id_of("My favourite tea is jasmine") > 0);
+}
+
+/* Past what one reply lists, it says how many more there were. */
+void test_forget_reply_says_how_many_more(void) {
+   enum {
+      CLOSE = 13
+   };
+   const char *texts[CLOSE + 1];
+   char bufs[CLOSE + 1][48];
+   float x[CLOSE + 1];
+   for (int i = 0; i <= CLOSE; i++) {
+      snprintf(bufs[i], sizeof(bufs[i]), "My bike has gear number %d", i);
+      texts[i] = bufs[i];
+      x[i] = i == 0 ? 1.0f : 0.95f - 0.01f * (float)i;
+   }
+   int64_t ids[CLOSE + 1];
+   embedded_facts(texts, x, CLOSE + 1, ids);
+   char *r = forget(ids[0], NULL, 0);
+   embeddings_off();
+   char want[64];
+   snprintf(want, sizeof(want), "(and about %d more similar ones not shown)",
+            CLOSE - (MEMORY_FORGET_NEAR_MAX - 1));
+   TEST_ASSERT_NOT_NULL(strstr(r, want));
+   free(r);
+}
+
+/* Only a forget the user asked for lists similar memories: one that names only
+ * facts an earlier reply in this turn listed comes back with none (no chain of
+ * forgets), and the next turn lists again. */
+void test_forget_does_not_chain_within_a_turn(void) {
+   const char *texts[] = { "My gym is downtown", "My gym is on Main Street", "My gym opens at six",
+                           "My gym has a pool" };
+   const float x[] = { 1.0f, 0.95f, 0.90f, 0.85f };
+   int64_t ids[4];
+   embedded_facts(texts, x, 4, ids);
+   s_session.turn_number = 7;
+   char *r = forget(ids[0], NULL, 0);
+   TEST_ASSERT_NOT_NULL(strstr(r, "Forget now, without asking"));
+   free(r);
+   r = forget(ids[1], NULL, 0);
+   TEST_ASSERT_NULL(strstr(r, "Similar memories"));
+   TEST_ASSERT_NULL(strstr(r, "Forget now"));
+   TEST_ASSERT_NOT_NULL(strstr(r, "Forgotten (ID"));
+   free(r);
+   s_session.turn_number = 8;
+   r = forget(ids[2], NULL, 0);
+   embeddings_off();
+   char want[64];
+   snprintf(want, sizeof(want), "- [ID:%lld]", (long long)ids[3]);
+   TEST_ASSERT_NOT_NULL(strstr(r, want));
+   TEST_ASSERT_NOT_NULL(strstr(r, "Forget now, without asking"));
    free(r);
 }
 
@@ -689,6 +861,12 @@ int main(void) {
    RUN_TEST(test_forget_refuses_conflicting_or_malformed_keepers);
    RUN_TEST(test_list_merged_and_restore);
    RUN_TEST(test_forget_reports_already_merged);
+   RUN_TEST(test_forget_reply_carries_no_forgotten_text);
+   RUN_TEST(test_forget_counts_a_named_copy_once);
+   RUN_TEST(test_forget_child_and_keeper_in_either_order);
+   RUN_TEST(test_forget_reply_lists_close_facts);
+   RUN_TEST(test_forget_reply_says_how_many_more);
+   RUN_TEST(test_forget_does_not_chain_within_a_turn);
    RUN_TEST(test_search_shows_relations_only_when_asked);
    RUN_TEST(test_search_marks_an_outside_preference);
    RUN_TEST(test_remember_takes_the_turn_outside_kind);

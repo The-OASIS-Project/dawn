@@ -21,15 +21,18 @@
  */
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "auth/auth_db_withdraw.h"
+#include "core/session_manager.h"
 #include "core/session_prefix.h"
 #include "core/strbuf.h"
 #include "memory/memory_callback_internal.h"
+#include "memory/memory_citation.h"
 #include "memory/memory_db.h"
 #include "memory/memory_extraction.h"
 #include "tools/tool_registry.h"
@@ -106,14 +109,15 @@ int memory_parse_id_list(const char *s, int64_t *out, int max, int *invalid_out,
 }
 
 /* Sizes of a forget's reply: the first fact's text (shown up to
- * FORGET_FIRST_TEXT_SHOW characters), the id lists, the one-fact and batch
- * replies. */
+ * FORGET_FIRST_TEXT_SHOW characters), the id lists, the one-fact reply (with
+ * room for a full list of copies) and the batch reply. */
 enum {
    FORGET_FIRST_TEXT_SZ = 256,
    FORGET_FIRST_TEXT_SHOW = 200,
    FORGET_IDS_SZ = 400,
-   FORGET_ONE_MSG_SZ = 384,
+   FORGET_ONE_MSG_SZ = 544,
    FORGET_MSG_SZ = 1600,
+   FORGET_MORE_SZ = 32, /* " and <n> more" */
 };
 
 /* Room an id list keeps for one more ", <id>" (an int64 is 20 digits). */
@@ -121,23 +125,34 @@ enum {
 
 /* What a forget call did, id by id. */
 typedef struct {
-   int done;    /* forgotten, merged or filed */
-   int missing; /* no such fact of the user's */
-   int already; /* already merged or replaced (a merge or replace refused) */
+   int done;          /* forgotten, merged or filed */
+   int missing;       /* no such fact of the user's */
+   int already;       /* already merged or replaced (a merge or replace refused) */
+   int copies;        /* facts not named in the same words, forgotten with them */
+   int copies_listed; /* those in copy_ids */
    char first_text[FORGET_FIRST_TEXT_SZ];
    bool first_cut;
    char done_ids[FORGET_IDS_SZ];
    char missing_ids[FORGET_IDS_SZ];
    char already_ids[FORGET_IDS_SZ];
+   char copy_ids[FORGET_IDS_SZ];
    int64_t back_ids[FORGET_BACK_MAX]; /* the values brought back */
    int back_count;
+   /* Close facts kept, nearest first, for the model to judge (the call's
+    * own ids never among them), and how many more there were. */
+   int64_t near_ids[MEMORY_FORGET_NEAR_MAX];
+   int near_count;
+   int near_more;
 } forget_tally_t;
 
-static void id_list_add(char *list, int64_t id) {
+/* Add @p id to @p list; false when it is full (the id is left out). */
+static bool id_list_add(char *list, int64_t id) {
    const size_t len = strlen(list);
-   if (len + FORGET_ID_ROOM < FORGET_IDS_SZ) {
-      snprintf(list + len, FORGET_IDS_SZ - len, "%s%lld", len ? ", " : "", (long long)id);
+   if (len + FORGET_ID_ROOM >= FORGET_IDS_SZ) {
+      return false;
    }
+   snprintf(list + len, FORGET_IDS_SZ - len, "%s%lld", len ? ", " : "", (long long)id);
+   return true;
 }
 
 /* Count what forgetting, merging or filing @p id did (@p rc; @p fact NULL
@@ -171,13 +186,75 @@ static void forget_tally(forget_tally_t *t,
    }
 }
 
+/* The copies and close facts a forget reported (@p fr), into @p t. */
+static void forget_tally_more(forget_tally_t *t, const memory_forget_result_t *fr) {
+   t->copies += fr->copies;
+   for (int k = 0; k < fr->copies && k < MEMORY_FORGET_COPY_IDS_MAX; k++) {
+      t->copies_listed += id_list_add(t->copy_ids, fr->copy_ids[k]);
+   }
+   t->near_more += fr->near_more;
+   for (int k = 0; k < fr->near; k++) {
+      if (memory_ids_have(t->near_ids, t->near_count, fr->near_ids[k])) {
+         continue;
+      }
+      if (t->near_count < MEMORY_FORGET_NEAR_MAX) {
+         t->near_ids[t->near_count++] = fr->near_ids[k];
+      } else {
+         t->near_more++;
+      }
+   }
+}
+
+/* Fact @p id into @p f when it is still a current fact of the user's and not
+ * a note's gloss (a later id of the call may have forgotten it). */
+static bool current_fact(int user_id, int64_t id, memory_fact_t *f) {
+   return memory_db_fact_get(id, user_id, f) == MEMORY_DB_SUCCESS && f->superseded_by == 0 &&
+          f->note_doc_id == 0;
+}
+
+/* Whether a delete of @p ids may list close facts: not when it names only
+ * facts an earlier forget's reply listed in this same turn (the model working
+ * through that list), so one forget can't chain into the next.  A new turn,
+ * or a caller with no session, lists them. */
+static bool forget_may_list_near(const int64_t *ids, int n) {
+   session_t *s = session_get_command_context();
+   if (!s) {
+      return true;
+   }
+   pthread_mutex_lock(&s->history_mutex);
+   bool fresh = s->forget_offered_turn != s->turn_number;
+   for (int i = 0; !fresh && i < n; i++) {
+      fresh = !memory_ids_have(s->forget_offered_ids, s->forget_offered_count, ids[i]);
+   }
+   pthread_mutex_unlock(&s->history_mutex);
+   return fresh;
+}
+
+/* Remember, for the rest of this turn, the close facts a reply listed. */
+static void forget_note_listed(const int64_t *ids, int n) {
+   session_t *s = session_get_command_context();
+   if (!s || n == 0) {
+      return;
+   }
+   pthread_mutex_lock(&s->history_mutex);
+   if (s->forget_offered_turn != s->turn_number) {
+      s->forget_offered_turn = s->turn_number;
+      s->forget_offered_count = 0;
+   }
+   for (int i = 0; i < n && s->forget_offered_count < SESSION_FORGET_OFFERED_MAX; i++) {
+      if (!memory_ids_have(s->forget_offered_ids, s->forget_offered_count, ids[i])) {
+         s->forget_offered_ids[s->forget_offered_count++] = ids[i];
+      }
+   }
+   pthread_mutex_unlock(&s->history_mutex);
+}
+
 /* The values brought back, named if still current (a later id in the call
  * may have forgotten one). */
 static void forget_back_text(int user_id, const forget_tally_t *t, strbuf_t *back) {
    for (int k = 0; k < t->back_count; k++) {
       memory_fact_t f;
-      if (memory_db_fact_get(t->back_ids[k], user_id, &f) == MEMORY_DB_SUCCESS &&
-          f.superseded_by == 0) {
+      if (current_fact(user_id, t->back_ids[k], &f)) {
          strbuf_appendf(back, "%s[%lld] \"%.120s\"", back->len ? "; " : "", (long long)f.id,
                         f.fact_text);
       }
@@ -200,9 +277,17 @@ static char *forget_one_reply(const forget_tally_t *t, int64_t id, int64_t keepe
       snprintf(msg, FORGET_ONE_MSG_SZ,
                "Merged ID %lld into ID %lld (hidden from recall, recoverable): \"%s%s\"",
                (long long)id, (long long)keeper_id, t->first_text, cut);
+   } else if (t->copies > 0) {
+      char more[FORGET_MORE_SZ] = "";
+      if (t->copies > t->copies_listed) {
+         snprintf(more, sizeof(more), " and %d more", t->copies - t->copies_listed);
+      }
+      snprintf(msg, FORGET_ONE_MSG_SZ,
+               "Forgotten (ID %lld), with %d stored cop%s in the same words (ID%s %s%s)",
+               (long long)id, t->copies, t->copies == 1 ? "y" : "ies", t->copies == 1 ? "" : "s",
+               t->copy_ids, more);
    } else {
-      snprintf(msg, FORGET_ONE_MSG_SZ, "Forgotten (ID %lld): \"%s%s\"", (long long)id,
-               t->first_text, cut);
+      snprintf(msg, FORGET_ONE_MSG_SZ, "Forgotten (ID %lld)", (long long)id);
    }
    return msg;
 }
@@ -227,6 +312,14 @@ static char *forget_batch_reply(const forget_tally_t *t,
                      keeper_id > 0 ? " (IDs %s; hidden from recall, recoverable)" : " (IDs %s)",
                      t->done_ids);
    }
+   if (t->copies > 0) {
+      strbuf_appendf(&out, ", with %d stored cop%s in the same words (ID%s %s", t->copies,
+                     t->copies == 1 ? "y" : "ies", t->copies == 1 ? "" : "s", t->copy_ids);
+      if (t->copies > t->copies_listed) {
+         strbuf_appendf(&out, " and %d more", t->copies - t->copies_listed);
+      }
+      strbuf_append(&out, ")");
+   }
    if (t->already > 0) {
       strbuf_appendf(&out, "; %d already merged or replaced, so left as they are (%s)", t->already,
                      t->already_ids);
@@ -243,6 +336,47 @@ static char *forget_batch_reply(const forget_tally_t *t,
    }
    char *msg = strbuf_steal(&out);
    return msg ? msg : strdup("Memory updated.");
+}
+
+/* @p msg (taken) closed as a delete's reply.  With @p list_near, the close
+ * facts kept, for the model to weigh in this turn: the list is how a reworded
+ * copy is caught, since only the same words go without asking.  The reply
+ * itself carries none of the forgotten text. */
+static char *forget_delete_reply(char *msg, int user_id, const forget_tally_t *t, bool list_near) {
+   if (!msg) {
+      return NULL;
+   }
+   strbuf_t out;
+   strbuf_init(&out, strlen(msg) + FORGET_MSG_SZ);
+   strbuf_append(&out, msg);
+   free(msg);
+   int64_t listed[MEMORY_FORGET_NEAR_MAX];
+   int n_listed = 0;
+   for (int k = 0; list_near && k < t->near_count; k++) {
+      memory_fact_t f;
+      if (!current_fact(user_id, t->near_ids[k], &f)) {
+         continue;
+      }
+      strbuf_append(&out, n_listed == 0 ? ". Similar memories, still stored:\n" : "");
+      memory_append_fact_line(&out, &f);
+      memory_citation_record_tool_fact_current(f.id);
+      listed[n_listed++] = f.id;
+   }
+   if (n_listed > 0) {
+      if (t->near_more > 0) {
+         strbuf_appendf(&out, "(and about %d more similar ones not shown)\n", t->near_more);
+      }
+      strbuf_append(&out, "Forget now, without asking, each of these that states the same thing "
+                          "as what the user asked to forget; leave one that is only related, or "
+                          "a different value of the same kind (another phone number, another "
+                          "date), and tell the user which you removed.");
+      forget_note_listed(listed, n_listed);
+   } else {
+      strbuf_append(&out, ".");
+   }
+   strbuf_append(&out, " Confirm briefly, without repeating the text the user asked to forget.");
+   char *result = strbuf_steal(&out);
+   return result ? result : strdup("Memory updated.");
 }
 
 /* Why the kept fact can't keep @p ids, or NULL when it can: it must be the
@@ -300,15 +434,31 @@ static char *forget_ids(int user_id, const char *fact_text, int64_t keeper_id, b
    }
    forget_tally_t t;
    memset(&t, 0, sizeof(t));
+   const bool list_near = del && forget_may_list_near(ids, n);
+   /* A fact a delete takes can be named later in the same call (a copy, a
+    * merged duplicate): known up front, so it counts as forgotten, not missing. */
+   bool was_mine[MEMORY_FORGET_IDS_MAX];
+   for (int i = 0; i < n; i++) {
+      memory_fact_t fact;
+      was_mine[i] = del && memory_db_fact_get(ids[i], user_id, &fact) == MEMORY_DB_SUCCESS;
+   }
    for (int i = 0; i < n; i++) {
       memory_fact_t fact;
       memory_forget_result_t fr = { 0 };
       const bool mine = memory_db_fact_get(ids[i], user_id, &fact) == MEMORY_DB_SUCCESS;
+      if (!mine && was_mine[i]) {
+         t.done++; /* gone with an earlier id of this call */
+         id_list_add(t.done_ids, ids[i]);
+         continue;
+      }
       const int rc = !mine   ? MEMORY_DB_NOT_FOUND
-                     : del   ? memory_db_fact_forget(ids[i], user_id, &fr)
+                     : del   ? memory_db_fact_forget_named(ids[i], ids, n, user_id, &fr)
                      : newer ? memory_db_fact_replace(ids[i], keeper_id, user_id)
                              : memory_db_fact_merge(ids[i], keeper_id, user_id);
       forget_tally(&t, ids[i], mine ? &fact : NULL, rc, keeper_id, &fr);
+      if (rc == MEMORY_DB_SUCCESS) {
+         forget_tally_more(&t, &fr);
+      }
    }
    if (del) {
       conv_db_withdraw_intent_end();
@@ -324,7 +474,8 @@ static char *forget_ids(int user_id, const char *fact_text, int64_t keeper_id, b
    char *msg = (n == 1 && t.done == 1)
                    ? forget_one_reply(&t, ids[0], keeper_id, newer)
                    : forget_batch_reply(&t, keeper_id, newer, invalid_count, capped);
-   return forget_reply(msg, &back);
+   msg = forget_reply(msg, &back);
+   return del && t.done > 0 ? forget_delete_reply(msg, user_id, &t, list_near) : msg;
 }
 
 /* @p name's value from @p value: a positive id, -1 when malformed (refused,

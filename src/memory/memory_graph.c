@@ -629,8 +629,8 @@ int memory_graph_nearest(const float *embs,
       if (memory_embeddings_band_neighbors_scan(ids, embs, norms, n, dims,
                                                 embs + (size_t)i * (size_t)dims, norms[i],
                                                 GRAPH_COSINE_FLOOR, GRAPH_COSINE_CEILING, hit,
-                                                score, GRAPH_NEAREST_WANT,
-                                                &got) != MEMORY_DB_SUCCESS) {
+                                                score, GRAPH_NEAREST_WANT, &got,
+                                                NULL) != MEMORY_DB_SUCCESS) {
          continue;
       }
       for (int k = 0; k < got; k++) {
