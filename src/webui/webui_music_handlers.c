@@ -41,6 +41,47 @@
 #include "webui/webui_music_internal.h"
 #include "webui/webui_server.h"
 
+struct json_object *webui_music_track_json(const char *path,
+                                           const char *title,
+                                           const char *artist,
+                                           const char *album,
+                                           uint32_t duration_sec,
+                                           const char *art) {
+   struct json_object *track = json_object_new_object();
+   json_object_object_add(track, "path", json_object_new_string(path));
+   json_object_object_add(track, "title", json_object_new_string(title));
+   json_object_object_add(track, "artist", json_object_new_string(artist));
+   json_object_object_add(track, "album", json_object_new_string(album));
+   json_object_object_add(track, "duration_sec", json_object_new_int((int)duration_sec));
+   if (art && art[0]) {
+      json_object_object_add(track, "art", json_object_new_string(art));
+   }
+   return track;
+}
+
+void webui_music_tracks_add_art(struct json_object *tracks) {
+   int n = (int)json_object_array_length(tracks);
+   const char **paths = n > 0 ? malloc((size_t)n * sizeof(*paths)) : NULL;
+   char(*arts)[MUSIC_ART_NAME_MAX] = n > 0 ? malloc((size_t)n * sizeof(*arts)) : NULL;
+   if (paths && arts) {
+      for (int i = 0; i < n; i++) {
+         struct json_object *p = NULL;
+         json_object_object_get_ex(json_object_array_get_idx(tracks, i), "path", &p);
+         paths[i] = p ? json_object_get_string(p) : NULL;
+      }
+      if (music_db_get_arts(paths, n, arts) == SUCCESS) {
+         for (int i = 0; i < n; i++) {
+            if (arts[i][0]) {
+               json_object_object_add(json_object_array_get_idx(tracks, i), "art",
+                                      json_object_new_string(arts[i]));
+            }
+         }
+      }
+   }
+   free(paths);
+   free(arts);
+}
+
 /** Albums an album name from an older client (no album_key) is looked up among */
 #define WEBUI_MUSIC_ALBUM_NAME_CHOICES 16
 
@@ -639,14 +680,11 @@ void handle_music_search(ws_connection_t *conn, struct json_object *payload) {
 
    struct json_object *results_arr = json_object_new_array();
    for (int i = 0; i < count; i++) {
-      struct json_object *track = json_object_new_object();
-      json_object_object_add(track, "path", json_object_new_string(results[i].path));
-      json_object_object_add(track, "title", json_object_new_string(results[i].title));
-      json_object_object_add(track, "artist", json_object_new_string(results[i].artist));
-      json_object_object_add(track, "album", json_object_new_string(results[i].album));
+      struct json_object *track = webui_music_track_json(results[i].path, results[i].title,
+                                                         results[i].artist, results[i].album,
+                                                         results[i].duration_sec, results[i].art);
       json_object_object_add(track, "display_name",
                              json_object_new_string(results[i].display_name));
-      json_object_object_add(track, "duration_sec", json_object_new_int(results[i].duration_sec));
       json_object_array_add(results_arr, track);
    }
    json_object_object_add(resp_payload, "results", results_arr);
@@ -731,12 +769,9 @@ void handle_music_library(ws_connection_t *conn, struct json_object *payload) {
 
       struct json_object *tracks_arr = json_object_new_array();
       for (int i = 0; i < count; i++) {
-         struct json_object *track = json_object_new_object();
-         json_object_object_add(track, "path", json_object_new_string(tracks[i].path));
-         json_object_object_add(track, "title", json_object_new_string(tracks[i].title));
-         json_object_object_add(track, "artist", json_object_new_string(tracks[i].artist));
-         json_object_object_add(track, "album", json_object_new_string(tracks[i].album));
-         json_object_object_add(track, "duration_sec", json_object_new_int(tracks[i].duration_sec));
+         struct json_object *track = webui_music_track_json(tracks[i].path, tracks[i].title,
+                                                            tracks[i].artist, tracks[i].album,
+                                                            tracks[i].duration_sec, tracks[i].art);
          json_object_array_add(tracks_arr, track);
       }
       json_object_object_add(resp_payload, "tracks", tracks_arr);
@@ -801,6 +836,9 @@ void handle_music_library(ws_connection_t *conn, struct json_object *payload) {
          json_object_object_add(album, "name", json_object_new_string(albums[i].name));
          json_object_object_add(album, "artist", json_object_new_string(albums[i].artist));
          json_object_object_add(album, "track_count", json_object_new_int(albums[i].track_count));
+         if (albums[i].art[0]) {
+            json_object_object_add(album, "art", json_object_new_string(albums[i].art));
+         }
          json_object_array_add(albums_arr, album);
       }
       json_object_object_add(resp_payload, "albums", albums_arr);
@@ -830,12 +868,9 @@ void handle_music_library(ws_connection_t *conn, struct json_object *payload) {
 
       struct json_object *tracks_arr = json_object_new_array();
       for (int i = 0; i < count; i++) {
-         struct json_object *track = json_object_new_object();
-         json_object_object_add(track, "path", json_object_new_string(tracks[i].path));
-         json_object_object_add(track, "title", json_object_new_string(tracks[i].title));
-         json_object_object_add(track, "artist", json_object_new_string(tracks[i].artist));
-         json_object_object_add(track, "album", json_object_new_string(tracks[i].album));
-         json_object_object_add(track, "duration_sec", json_object_new_int(tracks[i].duration_sec));
+         struct json_object *track = webui_music_track_json(tracks[i].path, tracks[i].title,
+                                                            tracks[i].artist, tracks[i].album,
+                                                            tracks[i].duration_sec, tracks[i].art);
          json_object_array_add(tracks_arr, track);
       }
       json_object_object_add(resp_payload, "tracks", tracks_arr);
@@ -867,12 +902,9 @@ void handle_music_library(ws_connection_t *conn, struct json_object *payload) {
 
       struct json_object *tracks_arr = json_object_new_array();
       for (int i = 0; i < count; i++) {
-         struct json_object *track = json_object_new_object();
-         json_object_object_add(track, "path", json_object_new_string(tracks[i].path));
-         json_object_object_add(track, "title", json_object_new_string(tracks[i].title));
-         json_object_object_add(track, "artist", json_object_new_string(tracks[i].artist));
-         json_object_object_add(track, "album", json_object_new_string(tracks[i].album));
-         json_object_object_add(track, "duration_sec", json_object_new_int(tracks[i].duration_sec));
+         struct json_object *track = webui_music_track_json(tracks[i].path, tracks[i].title,
+                                                            tracks[i].artist, tracks[i].album,
+                                                            tracks[i].duration_sec, tracks[i].art);
          json_object_array_add(tracks_arr, track);
       }
       json_object_object_add(resp_payload, "tracks", tracks_arr);
@@ -937,13 +969,9 @@ static void music_queue_locked(ws_connection_t *conn,
       struct json_object *queue_arr = json_object_new_array();
       for (int i = 0; i < uq->queue_length; i++) {
          music_queue_entry_t *entry = &uq->queue[i];
-         struct json_object *track = json_object_new_object();
-         json_object_object_add(track, "path", json_object_new_string(entry->path));
-         json_object_object_add(track, "title", json_object_new_string(entry->title));
-         json_object_object_add(track, "artist", json_object_new_string(entry->artist));
-         json_object_object_add(track, "album", json_object_new_string(entry->album));
-         json_object_object_add(track, "duration_sec", json_object_new_int(entry->duration_sec));
-         json_object_array_add(queue_arr, track);
+         json_object_array_add(queue_arr,
+                               webui_music_track_json(entry->path, entry->title, entry->artist,
+                                                      entry->album, entry->duration_sec, NULL));
       }
 
       json_object_object_add(resp_payload, "queue", queue_arr);
@@ -953,6 +981,7 @@ static void music_queue_locked(ws_connection_t *conn,
       json_object_object_add(resp_payload, "length", json_object_new_int(uq->queue_length));
 
       pthread_mutex_unlock(&uq->queue_mutex);
+      webui_music_tracks_add_art(queue_arr);
 
       json_object_object_add(response, "payload", resp_payload);
       send_json_response(conn, response);

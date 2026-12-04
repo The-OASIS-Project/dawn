@@ -867,6 +867,11 @@ typedef struct session {
    // (core/focus/focus_handles.h); NULL until first used.  Shares history_mutex.
    struct focus_handles *focus_handles;
 
+   // What the client was last told its history shows (session_focus.h): the
+   // conversation and a hash of the item ids.  Shares history_mutex.
+   int64_t focus_told_conv;
+   uint64_t focus_told_hash;
+
    // The tool results this history's turns stored (core/tool_result_store.h),
    // which it may read before they are bound to a conversation; NULL until
    // first used.  Shares history_mutex.
@@ -1951,6 +1956,19 @@ int session_set_turn_llm_config(session_t *session, const session_llm_config_t *
  * @locks session->llm_config_mutex, then g_config_rwlock (not held together)
  */
 void session_get_llm_config(session_t *session, session_llm_config_t *config);
+
+/**
+ * @brief The session's own context use, as its last turn measured it
+ *
+ * @param session     Session to query
+ * @param current_out Output: tokens in the turn's last prompt
+ * @param max_out     Output: the window of the model that answered it (a local
+ *                    fallback's when it did)
+ * @return SUCCESS when the session's last turn measured both, FAILURE otherwise
+ *
+ * @locks llm_context's state mutex (a leaf)
+ */
+int session_get_context_usage(session_t *session, int *current_out, int *max_out);
 
 /**
  * @brief Whether the session has no LLM selection of its own (it follows the

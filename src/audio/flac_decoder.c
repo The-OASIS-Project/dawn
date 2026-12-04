@@ -448,9 +448,10 @@ int flac_decoder_seek(audio_decoder_t *dec, uint64_t sample_pos) {
  *
  * @param path Path to FLAC file
  * @param metadata Output structure
+ * @param picture The cover (PICTURE blocks, or a picture comment), or NULL
  * @return AUDIO_DECODER_SUCCESS on success, or error code
  */
-int flac_get_metadata(const char *path, audio_metadata_t *metadata) {
+int flac_get_metadata(const char *path, audio_metadata_t *metadata, audio_picture_t *picture) {
    if (!path || !metadata) {
       return AUDIO_DECODER_ERR_INVALID;
    }
@@ -496,10 +497,24 @@ int flac_get_metadata(const char *path, audio_metadata_t *metadata) {
                }
 
                audio_metadata_take_vorbis_comment(metadata, entry, length);
+               if (picture) {
+                  audio_picture_take_vorbis_comment(picture, entry, length);
+               }
             }
 
             metadata->has_metadata = (metadata->title[0] || metadata->artist[0] ||
                                       metadata->album[0] || metadata->genre[0]);
+            FLAC__metadata_object_delete(block);
+         }
+      } else if (type == FLAC__METADATA_TYPE_PICTURE && picture &&
+                 FLAC__metadata_simple_iterator_get_block_length(iter) <= AUDIO_PICTURE_MAX_BYTES) {
+         /* get_block() allocates the whole block, so its length is checked first */
+         FLAC__StreamMetadata *block = FLAC__metadata_simple_iterator_get_block(iter);
+         if (block) {
+            const FLAC__StreamMetadata_Picture *pic = &block->data.picture;
+            audio_picture_offer(picture, pic->mime_type,
+                                pic->mime_type ? strlen(pic->mime_type) : 0, (int)pic->type,
+                                pic->data, pic->data_length);
             FLAC__metadata_object_delete(block);
          }
       }

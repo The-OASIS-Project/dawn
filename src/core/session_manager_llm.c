@@ -740,3 +740,11 @@ char *session_llm_call_with_tts_no_add(session_t *session,
 
    return llm_call_finalize(session, response, &ctx);
 }
+
+int session_get_context_usage(session_t *session, int *current_out, int *max_out) {
+   if (!session || !current_out || !max_out) {
+      return FAILURE;
+   }
+   return llm_context_get_turn_usage(session->session_id, current_out, max_out) == 0 ? SUCCESS
+                                                                                     : FAILURE;
+}

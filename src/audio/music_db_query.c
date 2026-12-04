@@ -452,7 +452,7 @@ static int run_page(const resolved_query_t *r,
    while ((rc = sqlite3_step(st)) == SQLITE_ROW && count < max_results) {
       music_db_populate_row(st, &results[count]);
       if (count == 0) {
-         total = sqlite3_column_int(st, 8);
+         total = sqlite3_column_int(st, MUSIC_ROW_NCOLS);
       }
       count++;
    }
@@ -739,7 +739,7 @@ static const char *SQL_ALBUM_COPIES =
     "   AND (?2 IS NULL OR music_match(album_artist, ?2) >= ?3 "
     "        OR music_match(artist, ?2) >= ?3)), "
     "trk AS (SELECT music_metadata.album_id, c.akey, id, album, source, track_no, "
-    "   album_artist, artist, ROW_NUMBER() OVER (PARTITION BY music_metadata.album_id, c.akey "
+    "   album_artist, artist, art, ROW_NUMBER() OVER (PARTITION BY music_metadata.album_id, c.akey "
     "      ORDER BY " MUSIC_COPY_ORDER ") AS pos "
     "   FROM cand c CROSS JOIN music_metadata ON music_metadata.album_id = c.album_id "
     "   AND " MUSIC_COPY_KEY " = c.akey WHERE " MUSIC_DEDUP_SAME_COPY "), "
@@ -751,9 +751,10 @@ static const char *SQL_ALBUM_COPIES =
     "    GROUP BY album_id, akey, k, lower(v))), "
     "copies AS (SELECT album_id, akey, MIN(id) AS id, "
     "   MAX(CASE WHEN pos = 1 THEN album END) AS album, MIN(source) AS source, COUNT(*) AS n, "
-    "   COALESCE(MIN(track_no), 0) AS lo, COALESCE(MAX(track_no), 0) AS hi "
+    "   COALESCE(MIN(track_no), 0) AS lo, COALESCE(MAX(track_no), 0) AS hi, "
+    "   COALESCE(MAX(CASE WHEN pos = 1 THEN art END), MIN(art)) AS art "
     "   FROM trk GROUP BY album_id, akey) "
-    "SELECT c.id, c.album, c.source, c.n, c.lo, c.hi, nm.v FROM copies c "
+    "SELECT c.id, c.album, c.source, c.n, c.lo, c.hi, nm.v, c.art FROM copies c "
     "LEFT JOIN names nm ON nm.album_id = c.album_id AND nm.akey = c.akey AND nm.rn = 1";
 
 typedef struct {
@@ -846,6 +847,7 @@ static int read_copies(const char *album,
       a->c.first_track = sqlite3_column_int(st, 4);
       a->c.last_track = sqlite3_column_int(st, 5);
       copy_col(st, 6, a->c.artist, sizeof(a->c.artist));
+      copy_col(st, 7, a->c.art, sizeof(a->c.art));
       music_rank_album_key(a->c.name, a->c.artist, a->name_key, sizeof(a->name_key));
       if (!a->name_key[0] && a->c.name[0]) {
          /* A name of punctuation only ("+", "÷") folds to nothing: keep its text */
@@ -943,6 +945,10 @@ int music_db_album_find(const char *album,
    for (int i = 0; i < n; i++) {
       if (albums > 0 && cmp_album(&copies[albums - 1], &copies[i]) == 0) {
          copies[albums - 1].c.copies++;
+         /* The copy that plays has no cover: show another copy's */
+         if (!copies[albums - 1].c.art[0]) {
+            memcpy(copies[albums - 1].c.art, copies[i].c.art, sizeof(copies[i].c.art));
+         }
          continue;
       }
       if (albums != i) {
@@ -1022,7 +1028,7 @@ int music_db_album_tracks(int64_t id, music_search_result_t *results, int max, i
    int rc;
    while ((rc = sqlite3_step(st)) == SQLITE_ROW && count < max) {
       music_db_populate_row(st, &results[count]);
-      results[count++].disc_no = (uint32_t)sqlite3_column_int(st, 8);
+      results[count++].disc_no = (uint32_t)sqlite3_column_int(st, MUSIC_ROW_NCOLS);
    }
    sqlite3_finalize(st);
    pthread_mutex_unlock(&g_music_db_mutex);

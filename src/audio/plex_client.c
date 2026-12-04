@@ -39,6 +39,7 @@
 #include <unistd.h>
 #include <uuid/uuid.h>
 
+#include "audio/audio_decoder.h"
 #include "audio/http_download.h"
 #include "config/dawn_config.h"
 #include "core/curl_buffer.h"
@@ -327,6 +328,15 @@ static json_object *build_track_json(json_object *item) {
    json_object_object_add(track, "track_no", json_object_new_int(json_get_int(item, "index")));
    json_object_object_add(track, "disc_no", json_object_new_int(json_get_int(item, "parentIndex")));
 
+   /* Its album's art: the album's thumb, the track's own when that is missing */
+   const char *thumb = json_get_string(item, "parentThumb");
+   if (!thumb[0]) {
+      thumb = json_get_string(item, "thumb");
+   }
+   if (thumb[0]) {
+      json_object_object_add(track, "art_src", json_object_new_string(thumb));
+   }
+
    /* Store updatedAt timestamp (used as mtime for change detection in sync) */
    json_object_object_add(track, "updated_at",
                           json_object_new_int(json_get_int(item, "updatedAt")));
@@ -549,6 +559,63 @@ static bool is_safe_suffix(const char *ext) {
    return true;
 }
 
+/*
+ * Download a server path (with its query) to a temp file.  @p escape_query,
+ * when given, is percent-encoded and appended to @p path: a URL nested in a
+ * parameter.  The token goes in a header only, never the URL, so it can't
+ * appear in logs, core dumps or /proc.  Returns as plex_client_download_track().
+ */
+static int download_to_temp(const char *path,
+                            const char *escape_query,
+                            const char *suffix,
+                            int64_t max_size,
+                            const atomic_bool *cancel,
+                            char *out_path,
+                            size_t out_path_size) {
+   if (!s_api_curl) {
+      OLOG_ERROR("Plex: client not initialized");
+      return FAILURE;
+   }
+   char base_url[512];
+   if (build_base_url(base_url, sizeof(base_url)) != SUCCESS)
+      return FAILURE;
+
+   /* A handle per download: concurrent sessions don't queue behind each
+    * other's transfers (one request per track, so connection reuse is moot). */
+   CURL *curl = curl_easy_init();
+   if (!curl) {
+      OLOG_ERROR("Plex: failed to create download CURL handle");
+      return FAILURE;
+   }
+   char *escaped = escape_query ? curl_easy_escape(curl, escape_query, 0) : NULL;
+   char url[2048];
+   bool escape_failed = escape_query && !escaped;
+   int n = snprintf(url, sizeof(url), "%s%s%s", base_url, path, escaped ? escaped : "");
+   curl_free(escaped);
+   if (escape_failed || n < 0 || (size_t)n >= sizeof(url)) {
+      OLOG_ERROR("Plex: can't build the download URL");
+      curl_easy_cleanup(curl);
+      return FAILURE;
+   }
+   const plex_config_t *plex = &g_config.music.plex;
+   if (plex->ssl && !plex->ssl_verify) {
+      curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+      curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+   }
+
+   /* Ensure /var/tmp/ parent dir exists for temp files */
+   (void)mkdir("/var/tmp", 0755);
+
+   /* headers are cached — do not free */
+   int result = http_download_to_temp(curl, url, get_api_headers(), suffix, PLEX_TEMP_PREFIX,
+                                      max_size, cancel, out_path, out_path_size);
+   curl_easy_cleanup(curl);
+   if (result != 0) {
+      return result == HTTP_DOWNLOAD_UNREACHABLE ? PLEX_DOWNLOAD_UNREACHABLE : FAILURE;
+   }
+   return SUCCESS;
+}
+
 int plex_client_download_track(const char *part_key,
                                const atomic_bool *cancel,
                                char *out_path,
@@ -556,28 +623,10 @@ int plex_client_download_track(const char *part_key,
    if (!part_key || !out_path || out_path_size == 0)
       return FAILURE;
 
-   if (!s_api_curl) {
-      OLOG_ERROR("Plex: client not initialized");
-      return FAILURE;
-   }
-
    /* Validate Part.key starts with expected path */
    if (strncmp(part_key, "/library/parts/", 15) != 0 &&
        strncmp(part_key, "/library/metadata/", 18) != 0) {
       OLOG_ERROR("Plex: invalid Part.key: %s", part_key);
-      return FAILURE;
-   }
-
-   /* Build URL without token — auth is header-only to prevent token
-    * appearing in logs, core dumps, or /proc introspection */
-   char base_url[512];
-   if (build_base_url(base_url, sizeof(base_url)) != SUCCESS)
-      return FAILURE;
-
-   char url[2048];
-   int n = snprintf(url, sizeof(url), "%s%s", base_url, part_key);
-   if (n < 0 || (size_t)n >= sizeof(url)) {
-      OLOG_ERROR("Plex: download URL too long");
       return FAILURE;
    }
 
@@ -587,38 +636,31 @@ int plex_client_download_track(const char *part_key,
       ext = "";
    }
 
-   /* Auth via headers only (token in X-Plex-Token header) */
-   struct curl_slist *headers = get_api_headers();
-
-   /* Ensure /var/tmp/ parent dir exists for temp files */
-   (void)mkdir("/var/tmp", 0755);
-
-   /* A handle per download: concurrent sessions don't queue behind each
-    * other's transfers (one request per track, so connection reuse is moot). */
-   CURL *curl = curl_easy_init();
-   if (!curl) {
-      OLOG_ERROR("Plex: failed to create download CURL handle");
-      return FAILURE;
-   }
-   const plex_config_t *plex = &g_config.music.plex;
-   if (plex->ssl && !plex->ssl_verify) {
-      curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-      curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-   }
-
-   int result = http_download_to_temp(curl, url, headers, ext, PLEX_TEMP_PREFIX,
-                                      PLEX_DOWNLOAD_MAX_SIZE, cancel, out_path, out_path_size);
-   curl_easy_cleanup(curl);
-
-   /* headers are cached — do not free */
-
-   if (result != 0) {
+   int result = download_to_temp(part_key, NULL, ext, PLEX_DOWNLOAD_MAX_SIZE, cancel, out_path,
+                                 out_path_size);
+   if (result != SUCCESS) {
       OLOG_ERROR("Plex: failed to download track: %s", part_key);
-      return result == HTTP_DOWNLOAD_UNREACHABLE ? PLEX_DOWNLOAD_UNREACHABLE : FAILURE;
+      return result;
    }
-
    OLOG_INFO("Plex: downloaded track to %s", out_path);
    return SUCCESS;
+}
+
+int plex_client_fetch_art(const char *thumb,
+                          const atomic_bool *cancel,
+                          char *out_path,
+                          size_t out_path_size) {
+   if (!thumb || !out_path || out_path_size == 0 ||
+       strncmp(thumb, PLEX_ART_PATH_PREFIX, sizeof(PLEX_ART_PATH_PREFIX) - 1) != 0) {
+      return FAILURE;
+   }
+   /* Plex scales it to fit, never up: originals run from 200 px to several MB */
+   char path[128];
+   snprintf(path, sizeof(path),
+            "/photo/:/transcode?width=%d&height=%d&minSize=1&upscale=0&url=", PLEX_ART_SIZE,
+            PLEX_ART_SIZE);
+   return download_to_temp(path, thumb, NULL, AUDIO_PICTURE_MAX_BYTES, cancel, out_path,
+                           out_path_size);
 }
 
 /* =============================================================================

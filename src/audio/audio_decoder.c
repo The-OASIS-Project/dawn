@@ -48,20 +48,22 @@
 
 /* FLAC decoder (always available) */
 extern const audio_decoder_vtable_t *flac_get_vtable(void);
-extern int flac_get_metadata(const char *path, audio_metadata_t *metadata);
+extern int flac_get_metadata(const char *path,
+                             audio_metadata_t *metadata,
+                             audio_picture_t *picture);
 
 #ifdef DAWN_ENABLE_MP3
 /* MP3 decoder (optional, libmpg123) */
 extern const audio_decoder_vtable_t *mp3_get_vtable(void);
 extern int mp3_decoder_lib_init(void);
 extern void mp3_decoder_lib_cleanup(void);
-extern int mp3_get_metadata(const char *path, audio_metadata_t *metadata);
+extern int mp3_get_metadata(const char *path, audio_metadata_t *metadata, audio_picture_t *picture);
 #endif
 
 #ifdef DAWN_ENABLE_OGG
 /* Ogg Vorbis decoder (optional, libvorbis) */
 extern const audio_decoder_vtable_t *ogg_get_vtable(void);
-extern int ogg_get_metadata(const char *path, audio_metadata_t *metadata);
+extern int ogg_get_metadata(const char *path, audio_metadata_t *metadata, audio_picture_t *picture);
 #endif
 
 /* =============================================================================
@@ -299,13 +301,18 @@ int audio_decoder_seek(audio_decoder_t *dec, uint64_t sample_pos) {
    return dec->vtable->seek(dec, sample_pos);
 }
 
-int audio_decoder_get_metadata(const char *path, audio_metadata_t *metadata) {
+int audio_decoder_get_metadata(const char *path,
+                               audio_metadata_t *metadata,
+                               audio_picture_t *picture) {
    if (!path || !metadata) {
       return AUDIO_DECODER_ERR_INVALID;
    }
 
    /* Clear output */
    memset(metadata, 0, sizeof(*metadata));
+   if (picture) {
+      memset(picture, 0, sizeof(*picture));
+   }
 
    if (!g_initialized) {
       OLOG_WARNING("Audio decoder not initialized, cannot get metadata");
@@ -317,16 +324,16 @@ int audio_decoder_get_metadata(const char *path, audio_metadata_t *metadata) {
 
    switch (format) {
       case AUDIO_FORMAT_FLAC:
-         return flac_get_metadata(path, metadata);
+         return flac_get_metadata(path, metadata, picture);
 
 #ifdef DAWN_ENABLE_MP3
       case AUDIO_FORMAT_MP3:
-         return mp3_get_metadata(path, metadata);
+         return mp3_get_metadata(path, metadata, picture);
 #endif
 
 #ifdef DAWN_ENABLE_OGG
       case AUDIO_FORMAT_OGG_VORBIS:
-         return ogg_get_metadata(path, metadata);
+         return ogg_get_metadata(path, metadata, picture);
 #endif
 
       default:

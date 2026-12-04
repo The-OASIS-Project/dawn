@@ -313,6 +313,6 @@ int memory_db_pref_delete(int user_id, const char *category) {
    if (rc != SQLITE_DONE) {
       return MEMORY_DB_FAILURE;
    }
-   memory_consolidation_touched_notify(user_id, &touched);
+   memory_consolidation_touched_notify(user_id, &touched, MEMORY_CONSOLIDATION_DELETED);
    return (changes > 0) ? MEMORY_DB_SUCCESS : MEMORY_DB_NOT_FOUND;
 }

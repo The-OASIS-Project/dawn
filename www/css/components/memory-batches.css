@@ -128,7 +128,7 @@
    transition: background var(--transition-fast);
 }
 
-.memory-batch-action:hover:not(:disabled) {
+.memory-batch-action:hover:not(:disabled):not([aria-disabled='true']) {
    background: var(--accent-hover);
 }
 
@@ -136,7 +136,7 @@
    color: var(--error);
 }
 
-.memory-batch-action.danger:hover:not(:disabled) {
+.memory-batch-action.danger:hover:not(:disabled):not([aria-disabled='true']) {
    background: rgba(239, 68, 68, 0.15);
 }
 
@@ -145,7 +145,8 @@
    outline-offset: 2px;
 }
 
-.memory-batch-action:disabled {
+.memory-batch-action:disabled,
+.memory-batch-action[aria-disabled='true'] {
    opacity: 0.5;
    cursor: default;
 }

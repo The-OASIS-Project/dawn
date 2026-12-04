@@ -1075,6 +1075,13 @@ _Static_assert(OUTSIDE_WEB == 1 && OUTSIDE_EMAIL == 2 && OUTSIDE_DOCUMENT == 5 &
 #define MEMORY_FACT_COLS MEMORY_FACT_COLS_SQL("")
 #define MEMORY_FACT_COLS_MF MEMORY_FACT_COLS_SQL("mf.")
 
+/* A fact the user's memory shows: current (not merged into or replaced by
+ * another) and not past its expiry, with @p cutoff the bound expiry guard
+ * (memory_db_fact_expiry_cutoff()).  What the Memory panel lists, and what the
+ * memory graph sends; @p t prefixes the columns. */
+#define MEMORY_FACT_LISTED_SQL(t, cutoff) \
+   t "superseded_by IS NULL AND (" t "expires_at IS NULL OR " t "expires_at >= " cutoff ")"
+
 /* A column added to the v113 ops table after v113 shipped: the conversation a
  * row quotes when it isn't the batch's (a set-aside candidate taken up later).
  * In the table and added on its own (guarded) for a database already at v113. */

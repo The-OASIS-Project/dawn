@@ -560,7 +560,7 @@ int memory_db_entity_delete(int64_t entity_id, int user_id) {
       /* A deleted entity mustn't stay findable from the embedding cache. */
       memory_embeddings_invalidate_entity_cache_for_user(user_id);
    }
-   memory_consolidation_touched_notify(user_id, &touched);
+   memory_consolidation_touched_notify(user_id, &touched, MEMORY_CONSOLIDATION_DELETED);
    return (changes > 0) ? MEMORY_DB_SUCCESS : MEMORY_DB_NOT_FOUND;
 }
 

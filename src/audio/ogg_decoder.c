@@ -357,9 +357,10 @@ int ogg_decoder_seek(audio_decoder_t *dec, uint64_t sample_pos) {
  *
  * @param path Path to Ogg file
  * @param metadata Output structure
+ * @param picture The cover (a picture comment), or NULL
  * @return AUDIO_DECODER_SUCCESS on success, or error code
  */
-int ogg_get_metadata(const char *path, audio_metadata_t *metadata) {
+int ogg_get_metadata(const char *path, audio_metadata_t *metadata, audio_picture_t *picture) {
    if (!path || !metadata) {
       return AUDIO_DECODER_ERR_INVALID;
    }
@@ -385,6 +386,10 @@ int ogg_get_metadata(const char *path, audio_metadata_t *metadata) {
          if (vc->user_comments[ci] && vc->comment_lengths[ci] > 0) {
             audio_metadata_take_vorbis_comment(metadata, vc->user_comments[ci],
                                                (size_t)vc->comment_lengths[ci]);
+            if (picture) {
+               audio_picture_take_vorbis_comment(picture, vc->user_comments[ci],
+                                                 (size_t)vc->comment_lengths[ci]);
+            }
          }
       }
 

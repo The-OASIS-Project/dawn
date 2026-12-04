@@ -23,7 +23,7 @@
  * This module handles WebSocket messages for conversation history:
  * - list_conversations, new_conversation, load_conversation
  * - delete_conversation, rename_conversation, search_conversations
- * - save_message, update_context, clear_session, continue_conversation
+ * - save_message, clear_session, continue_conversation
  */
 
 #include <string.h>
@@ -39,6 +39,7 @@
 #include "core/image_rehydrate.h"
 #include "core/job_manager.h"
 #include "core/ocp_helpers.h"
+#include "core/session_focus.h"
 #include "core/session_manager.h"
 #include "core/session_prefix.h"
 #include "core/session_stop.h"
@@ -1152,6 +1153,15 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
          json_object_object_add(resp_payload, "conversation_id", json_object_new_int64(conv.id));
          json_object_object_add(resp_payload, "messages", msg_array);
          json_object_object_add(resp_payload, "total", json_object_new_int(total_messages));
+         /* The memory items the restored history shows the model ([] when it
+          * shows none, or the session doesn't hold this conversation). */
+         {
+            json_object *items = conn->session ? session_focus_context_items(conn->session, conv.id)
+                                               : json_object_new_array();
+            if (items) {
+               json_object_object_add(resp_payload, "context_items", items);
+            }
+         }
 
          /* Conversation metadata (always included — full load, no pagination). */
          {
@@ -1161,10 +1171,13 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
             json_object_object_add(resp_payload, "title", json_object_new_string(conv.title));
             json_object_object_add(resp_payload, "message_count",
                                    json_object_new_int(total_messages));
-            json_object_object_add(resp_payload, "context_tokens",
-                                   json_object_new_int(conv.context_tokens));
-            json_object_object_add(resp_payload, "context_max",
-                                   json_object_new_int(conv.context_max));
+            /* As stored at its last turn's end; never measured (0): left out. */
+            if (conv.context_max > 0) {
+               json_object_object_add(resp_payload, "context_tokens",
+                                      json_object_new_int(conv.context_tokens));
+               json_object_object_add(resp_payload, "context_max",
+                                      json_object_new_int(conv.context_max));
+            }
 
             /* Per-conversation LLM settings (the default, with follows_default, for
              * one with no selection of its own: build_conv_llm_settings_json). */
@@ -1725,31 +1738,6 @@ void handle_save_message(ws_connection_t *conn, struct json_object *payload) {
    json_object_object_add(response, "payload", resp_payload);
    send_json_response(conn, response);
    json_object_put(response);
-}
-
-/**
- * @brief Update context usage for a conversation
- */
-void handle_update_context(ws_connection_t *conn, struct json_object *payload) {
-   if (!conn_require_auth(conn)) {
-      return;
-   }
-
-   /* Get required fields */
-   json_object *conv_id_obj, *tokens_obj, *max_obj;
-   if (!json_object_object_get_ex(payload, "conversation_id", &conv_id_obj) ||
-       !json_object_object_get_ex(payload, "context_tokens", &tokens_obj) ||
-       !json_object_object_get_ex(payload, "context_max", &max_obj)) {
-      /* Silently ignore incomplete updates - context is optional */
-      return;
-   }
-
-   int64_t conv_id = json_object_get_int64(conv_id_obj);
-   int context_tokens = json_object_get_int(tokens_obj);
-   int context_max = json_object_get_int(max_obj);
-
-   /* Update in database - no response needed */
-   conv_db_update_context(conv_id, conn->auth_user_id, context_tokens, context_max);
 }
 
 /**

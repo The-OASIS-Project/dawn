@@ -29,6 +29,7 @@
 #include "image_store.h"
 #include "logging.h"
 #include "memory/memory_db_consolidation.h"
+#include "memory/memory_graph.h"
 
 int conv_images_delete_conversation(int64_t conv_id, int user_id) {
    conv_image_files_t files = { 0 };
@@ -37,7 +38,13 @@ int conv_images_delete_conversation(int64_t conv_id, int user_id) {
                                     &batches);
    /* What memory recorded of it went too: the owner's tabs drop those batches. */
    for (int i = 0; i < batches.n; i++) {
-      memory_consolidation_batch_notify(batches.user_id, 0, batches.ids[i]);
+      memory_consolidation_batch_notify(batches.user_id, 0, batches.ids[i],
+                                        MEMORY_CONSOLIDATION_FORGOTTEN);
+   }
+   /* The conversation's provenance moved or went even with no batch touched. */
+   const int owner = user_id > 0 ? user_id : batches.user_id;
+   if (rc == AUTH_DB_SUCCESS && owner > 0) {
+      memory_graph_changed_notify(owner);
    }
    /* The rows are gone with the conversation; their files go now, with no
     * lock held. */

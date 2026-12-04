@@ -757,3 +757,31 @@ int memory_embeddings_entity_cosine(int user_id,
    pthread_mutex_unlock(&s_ent.mutex);
    return rc;
 }
+
+int memory_embeddings_entity_vectors(int user_id,
+                                     const int64_t *ids,
+                                     int n,
+                                     int dims,
+                                     float *out_embs,
+                                     float *out_norms) {
+   if (n <= 0) {
+      return SUCCESS;
+   }
+   if (!ids || !out_embs || !out_norms || dims <= 0) {
+      return FAILURE;
+   }
+   for (int i = 0; i < n; i++) {
+      out_norms[i] = 0.0f;
+   }
+   if (!memory_embeddings_available()) {
+      return SUCCESS;
+   }
+   const entity_slot_t *s = slot_acquire(user_id);
+   int rc = s ? SUCCESS : FAILURE;
+   if (s && s->dims == dims) {
+      rc = memory_embeddings_gather(s->ids, s->embeddings, s->norms, s->count, dims, ids, n,
+                                    out_embs, out_norms);
+   }
+   pthread_mutex_unlock(&s_ent.mutex);
+   return rc;
+}

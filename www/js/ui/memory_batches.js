@@ -53,7 +53,7 @@
       stale: {
          label: 'Changed since',
          tone: 'warning',
-         help: 'Changed since this batch, so it can no longer be undone.',
+         help: 'Changed after this batch, so Undo left it as it is. You can try again.',
       },
       kept: { label: 'Kept', tone: 'success', help: 'You kept this.' },
       consumed: {
@@ -104,8 +104,10 @@
       return typeof DawnWS !== 'undefined' && DawnWS.isConnected();
    }
 
-   function toast(text, type) {
-      if (typeof DawnToast !== 'undefined') DawnToast.show(text, type || 'info');
+   /* @p actions: [{label, onClick}], shown as buttons in the toast. */
+   function toast(text, type, actions) {
+      if (typeof DawnToast === 'undefined') return;
+      DawnToast.show(text, type || 'info', actions ? 8000 : 4000, actions ? { actions } : {});
    }
 
    function plural(n, one, many) {
@@ -359,6 +361,12 @@
                (was.dataset.opId ? `[data-op-id="${was.dataset.opId}"]` : ':not([data-op-id])')
          );
       }
+      /* The button gone from its row (undone, say): the row itself. */
+      const row = was.closest && was.closest('.memory-batch-op');
+      if (!target && row) {
+         target = fresh.querySelector(`.memory-batch-op[data-op-id="${row.dataset.opId}"]`);
+         if (target) target.setAttribute('tabindex', '-1');
+      }
       if (!target) target = fresh.querySelector('summary');
       if (!target) {
          target = fresh.querySelector('.memory-batch-title');
@@ -582,28 +590,141 @@
       if (isNew && batch.status === 'applied') announce('Memory updated: ' + summaryText(batch));
    }
 
+   /* A button whose request is out: aria-disabled, not disabled, so the
+    * keyboard stays on it. */
+   function setBusy(btn, busy) {
+      if (busy) btn.setAttribute('aria-disabled', 'true');
+      else btn.removeAttribute('aria-disabled');
+   }
+
+   function isBusy(btn) {
+      return btn.getAttribute('aria-disabled') === 'true';
+   }
+
    function reenable(batchId) {
       document
          .querySelectorAll(`.memory-batch[data-batch-id="${batchId}"] .memory-batch-action`)
-         .forEach((b) => {
-            b.disabled = false;
-         });
+         .forEach((b) => setBusy(b, false));
+   }
+
+   /* The rows of @p batchId's ops in @p ids, wherever the batch is shown. */
+   function opRows(batchId, ids) {
+      const rows = [];
+      ids.forEach((id) => {
+         document
+            .querySelectorAll(
+               `.memory-batch[data-batch-id="${batchId}"] .memory-batch-op[data-op-id="${id}"]`
+            )
+            .forEach((row) => rows.push(row));
+      });
+      return rows;
+   }
+
+   /* Rows a later change still needs: a badge until the batch is drawn again. */
+   function markNeeded(batchId, ids) {
+      opRows(batchId, ids).forEach((row) => {
+         if (row.querySelector('.memory-batch-needed')) return;
+         let meta = row.querySelector('.memory-item-meta');
+         if (!meta) {
+            meta = document.createElement('div');
+            meta.className = 'memory-item-meta';
+            const header = row.querySelector('.memory-item-header');
+            row.insertBefore(meta, header ? header.nextSibling : null);
+         }
+         const help = 'Undo the later change first, then try again';
+         const b = badge('Needed later', 'muted');
+         b.classList.add('memory-batch-needed');
+         b.title = help;
+         meta.appendChild(b);
+         meta.appendChild(srOnly(help));
+      });
+   }
+
+   /* The first batch in @p blockedBy shown in the Learned tab: an action that
+    * takes the user there, else none. */
+   function showBlocker(blockedBy) {
+      const first = Array.isArray(blockedBy) && blockedBy.length > 0 ? blockedBy[0] : null;
+      if (!first || !tab.active || !tab.list) return null;
+      const find = () =>
+         tab.list && tab.list.querySelector(`.memory-batch[data-batch-id="${first.batch_id}"]`);
+      if (!find()) return null;
+      return [
+         {
+            label: 'Show it',
+            onClick: () => {
+               /* Found again: a redraw since replaces the batch's element. */
+               const box = find();
+               if (!box) return;
+               const title = box.querySelector('.memory-batch-title') || box;
+               title.setAttribute('tabindex', '-1');
+               box.scrollIntoView({ block: 'center' });
+               title.focus({ preventScroll: true });
+            },
+         },
+      ];
+   }
+
+   /* What a landed op that changed since is called, by its kind. */
+   const LANDED = { merged: 'The merge into it', replaced: 'The replace by it' };
+
+   /* "Undid 2 changes. 1 changed since and 1 is built on by later changes;
+    * undo those first or try again." with only the clauses that apply. */
+   function partialText(undone, stale, blocked) {
+      const why = [];
+      const next = [];
+      if (stale) why.push(`${stale} changed since`);
+      if (blocked) {
+         why.push(`${blocked} ${blocked === 1 ? 'is' : 'are'} built on by later changes`);
+         next.push('undo those first');
+      }
+      if (stale) next.push('try again');
+      return (
+         `Undid ${plural(undone, 'change', 'changes')}. ` +
+         `${why.join(' and ')}; ${next.join(' or ')}.`
+      );
    }
 
    function handleUndoResponse(payload) {
       if (!payload) return;
       reenable(payload.batch_id);
+      /* A daemon without them sends no blocked or blocked_by. */
+      const staleIds = Array.isArray(payload.stale) ? payload.stale : [];
+      const blockedIds = Array.isArray(payload.blocked) ? payload.blocked : [];
       const undone = (payload.undone || []).length;
-      const stale = (payload.stale || []).length;
+      markNeeded(payload.batch_id, blockedIds);
       if (payload.status === 'ok') {
-         toast(undone === 0 ? 'Nothing left to undo' : 'Undone', 'success');
-      } else if (payload.status === 'partial') {
          toast(
-            `Undid ${undone}; ${plural(stale, 'item', 'items')} changed since and stayed as ${stale === 1 ? 'it is' : 'they are'}.`,
-            'warning'
+            undone === 0
+               ? 'Nothing left to undo'
+               : undone === 1
+                 ? 'Undone'
+                 : `Undid ${undone} changes`,
+            'success'
          );
+      } else if (payload.status === 'partial') {
+         toast(partialText(undone, staleIds.length, blockedIds.length), 'warning');
       } else if (payload.status === 'stale') {
-         toast(payload.error || 'This memory changed since; nothing was undone.', 'warning');
+         /* Told apart by the lists: a later batch holds it, or a landed op
+          * (not the one clicked) changed since. */
+         const landed =
+            staleIds.length > 0 && payload.op_id != null && staleIds[0] !== payload.op_id
+               ? opRows(payload.batch_id, [staleIds[0]])[0]
+               : null;
+         if (
+            staleIds.length === 0 &&
+            Array.isArray(payload.blocked_by) &&
+            payload.blocked_by.length
+         ) {
+            toast(
+               payload.error || 'A later conversation built on this. Undo that one first.',
+               'warning',
+               showBlocker(payload.blocked_by)
+            );
+         } else if (landed && LANDED[landed.dataset.op]) {
+            toast(`${LANDED[landed.dataset.op]} changed since; nothing was undone.`, 'warning');
+         } else {
+            toast(payload.error || 'This memory changed since; nothing was undone.', 'warning');
+         }
       } else {
          toast(payload.error || "Couldn't undo this.", 'error');
       }
@@ -627,7 +748,7 @@
          .forEach((row) => {
             if (!payload.success) {
                const btn = row.querySelector('.memory-batch-action');
-               if (btn) btn.disabled = false;
+               if (btn) setBusy(btn, false);
                return;
             }
             const focused = row.contains(document.activeElement);
@@ -671,23 +792,25 @@
          const factId = btn.dataset.factId;
          if (!factId) return;
          if (!(await confirmDialog('Forget this memory?', text, 'Forget'))) return;
-         btn.disabled = true;
+         setBusy(btn, true);
          pendingForgets.add(factId);
          DawnWS.send({ type: 'delete_memory_fact', payload: { fact_id: Number(factId) } });
          return;
       }
       if (action === 'undo' && !opId) {
          const batch = btn.closest('.memory-batch');
-         const n = batch ? batch.querySelectorAll('.memory-batch-action[data-op-id]').length : 0;
+         const n = batch
+            ? batch.querySelectorAll('.memory-batch-action[data-action="undo"][data-op-id]').length
+            : 0;
          const counts = batch ? batch.querySelector('.memory-batch-counts').textContent : '';
          const ok = await confirmDialog(
             'Undo ' + plural(n, 'change', 'changes') + '?',
-            counts + '. What changed since stays as it is.',
+            counts + '. Anything changed since, or built on later, stays as it is.',
             'Undo all'
          );
          if (!ok) return;
       }
-      btn.disabled = true;
+      setBusy(btn, true);
       if (action === 'keep') {
          DawnWS.send({ type: 'keep_memory_op', payload: { batch_id: batchId, op_id: opId } });
       } else {
@@ -753,7 +876,7 @@
       document.addEventListener('click', (e) => {
          if (!e.target.closest) return;
          const btn = e.target.closest('.memory-batch-action[data-action]');
-         if (btn && !btn.disabled) {
+         if (btn && !btn.disabled && !isBusy(btn)) {
             act(btn);
             return;
          }

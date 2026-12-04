@@ -40,6 +40,7 @@
 #include <unistd.h>
 
 #include "audio/audio_decoder.h"
+#include "audio/music_art.h"
 #include "audio/music_db_internal.h"
 #include "audio/music_rank.h"
 #include "audio/music_source.h"
@@ -92,8 +93,18 @@ static const char *SQL_CREATE_INDEX_TITLE =
 static const char *SQL_INSERT_OR_REPLACE =
     "INSERT OR REPLACE INTO music_metadata "
     "(path, mtime, title, artist, album, duration_sec, genre, year, album_id, album_artist, "
-    "track_no, disc_no) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    "track_no, disc_no, art) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+/* Each scanned folder's art signature, and its album folder's (a disc folder
+ * takes that folder's cover): when either changes, the folder's tracks have
+ * their art picked again.  A new table holds no folder, so the first scan
+ * after it appears picks every track's art. */
+static const char *SQL_CREATE_FOLDERS = "CREATE TABLE IF NOT EXISTS music_folders ("
+                                        "   path TEXT PRIMARY KEY,"
+                                        "   art_sig INTEGER NOT NULL,"
+                                        "   album_sig INTEGER NOT NULL"
+                                        ")";
 
 static const char *SQL_SELECT_BY_PATH = "SELECT " MUSIC_ROW_COLS
                                         " FROM music_metadata WHERE path = ?";
@@ -176,8 +187,8 @@ static void build_display_name(music_search_result_t *result) {
 /**
  * @brief Populate a result row from a prepared statement
  *
- * Assumes the standard 8-column projection shared by all row-returning queries:
- * 0 path, 1 title, 2 artist, 3 album, 4 genre, 5 duration_sec, 6 source, 7 year.
+ * Assumes the standard projection shared by all row-returning queries (MUSIC_ROW_COLS):
+ * 0 path, 1 title, 2 artist, 3 album, 4 genre, 5 duration_sec, 6 source, 7 year, 8 art.
  * Keeps every read site on one column contract so a schema change touches one place.
  */
 void music_db_populate_row(sqlite3_stmt *stmt, music_search_result_t *r) {
@@ -202,6 +213,10 @@ void music_db_populate_row(sqlite3_stmt *stmt, music_search_result_t *r) {
    r->duration_sec = (uint32_t)sqlite3_column_int(stmt, 5);
    r->source = (music_source_t)sqlite3_column_int(stmt, 6);
    r->year = (uint32_t)sqlite3_column_int(stmt, 7);
+   const char *art = (const char *)sqlite3_column_text(stmt, 8);
+   if (art) {
+      safe_strncpy(r->art, art, sizeof(r->art));
+   }
 
    build_display_name(r);
 }
@@ -223,7 +238,7 @@ static int exec_sql(const char *sql) {
 /**
  * @brief Check if a file extension is supported
  */
-static bool is_supported_extension(const char *filename) {
+bool music_db_is_audio_name(const char *filename) {
    const char *dot = strrchr(filename, '.');
    if (!dot)
       return false;
@@ -370,7 +385,10 @@ void music_db_album_folder(const char *path, char *out, size_t cap, uint32_t *di
    out[dir_len] = '\0';
 }
 
-int music_db_insert_track(const char *path, time_t mtime, const audio_metadata_t *meta) {
+int music_db_insert_track(const char *path,
+                          time_t mtime,
+                          const audio_metadata_t *meta,
+                          const char *art) {
    sqlite3_stmt *stmt = NULL;
    int rc;
 
@@ -402,12 +420,62 @@ int music_db_insert_track(const char *path, time_t mtime, const audio_metadata_t
                      SQLITE_STATIC);
    bind_number(stmt, 11, meta->track_no);
    bind_number(stmt, 12, folder_disc_no ? folder_disc_no : meta->disc_no);
+   sqlite3_bind_text(stmt, 13, art && art[0] ? art : NULL, -1, SQLITE_STATIC);
 
    rc = sqlite3_step(stmt);
    sqlite3_finalize(stmt);
 
    if (rc != SQLITE_DONE) {
       OLOG_ERROR("Failed to insert track: %s", sqlite3_errmsg(g_music_db));
+      return FAILURE;
+   }
+   music_db_library_changed();
+   return SUCCESS;
+}
+
+/* Whether a track's row holds these tags, compared as music_db_insert_track()
+ * stores them: a retag that kept the file's mtime (a tagger set to preserve
+ * it) is otherwise invisible to the scan */
+static bool row_has_tags(const char *path, const audio_metadata_t *meta) {
+   sqlite3_stmt *stmt = NULL;
+   if (sqlite3_prepare_v2(g_music_db,
+                          "SELECT 1 FROM music_metadata WHERE path = ?1 AND title IS ?2 "
+                          "AND artist IS ?3 AND album IS ?4 AND duration_sec IS ?5 "
+                          "AND genre IS ?6 AND year IS ?7 AND album_artist IS ?8 "
+                          "AND track_no IS ?9 AND disc_no IS ?10",
+                          -1, &stmt, NULL) != SQLITE_OK) {
+      return true; /* can't tell: leave the row as it is */
+   }
+   char album_id[MUSIC_DB_PATH_MAX];
+   uint32_t folder_disc_no = 0;
+   music_db_album_folder(path, album_id, sizeof(album_id), &folder_disc_no);
+   sqlite3_bind_text(stmt, 1, path, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 2, meta->title[0] ? meta->title : NULL, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 3, meta->artist[0] ? meta->artist : NULL, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 4, meta->album[0] ? meta->album : NULL, -1, SQLITE_STATIC);
+   sqlite3_bind_int(stmt, 5, (int)meta->duration_sec);
+   sqlite3_bind_text(stmt, 6, meta->genre[0] ? meta->genre : NULL, -1, SQLITE_STATIC);
+   bind_number(stmt, 7, meta->year);
+   sqlite3_bind_text(stmt, 8, meta->album_artist[0] ? meta->album_artist : NULL, -1, SQLITE_STATIC);
+   bind_number(stmt, 9, meta->track_no);
+   bind_number(stmt, 10, folder_disc_no ? folder_disc_no : meta->disc_no);
+   bool same = sqlite3_step(stmt) == SQLITE_ROW;
+   sqlite3_finalize(stmt);
+   return same;
+}
+
+int music_db_set_art(const char *path, const char *art) {
+   sqlite3_stmt *stmt = NULL;
+   if (sqlite3_prepare_v2(g_music_db, "UPDATE music_metadata SET art = ? WHERE path = ?", -1, &stmt,
+                          NULL) != SQLITE_OK) {
+      return FAILURE;
+   }
+   sqlite3_bind_text(stmt, 1, art && art[0] ? art : NULL, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 2, path, -1, SQLITE_STATIC);
+   int rc = sqlite3_step(stmt);
+   sqlite3_finalize(stmt);
+   if (rc != SQLITE_DONE) {
+      OLOG_ERROR("Music scan: can't save art for %s: %s", path, sqlite3_errmsg(g_music_db));
       return FAILURE;
    }
    music_db_library_changed();
@@ -498,6 +566,12 @@ static void scan_yield_for_searches(void) {
    scan_begin();
 }
 
+void music_db_scan_yield_if_due(void) {
+   if (scan_now_ms() - s_scan_txn_start_ms >= SCAN_YIELD_MS) {
+      scan_yield_for_searches();
+   }
+}
+
 /**
  * @brief Recursively scan a directory for music files
  */
@@ -521,6 +595,10 @@ static void scan_directory_recursive(const char *dir_path,
       }
       return;
    }
+
+   /* This folder's covers, looked up as its tracks need them */
+   music_folder_art_t folder_art;
+   music_folder_art_begin(&folder_art, dir_path);
 
    struct dirent *entry;
    while ((entry = readdir(dir)) != NULL) {
@@ -559,7 +637,7 @@ static void scan_directory_recursive(const char *dir_path,
       if (d_type == DT_DIR) {
          /* Recurse into subdirectory */
          scan_directory_recursive(full_path, stats, seen, depth + 1);
-      } else if (d_type == DT_REG && is_supported_extension(entry->d_name)) {
+      } else if (d_type == DT_REG && music_db_is_audio_name(entry->d_name)) {
          stats->files_scanned++;
 
          /* Track this path as "seen" for cleanup */
@@ -569,20 +647,50 @@ static void scan_directory_recursive(const char *dir_path,
          time_t file_mtime = get_file_mtime(full_path);
          time_t db_mtime = get_db_mtime(full_path);
 
-         if (db_mtime == 0) {
-            /* New file - parse and insert */
+         bool changed = db_mtime == 0 || file_mtime > db_mtime;
+         if (changed || folder_art.stale) {
             audio_metadata_t meta = { 0 };
-            audio_decoder_get_metadata(full_path, &meta);
-            if (music_db_insert_track(full_path, file_mtime, &meta) == 0) {
-               stats->files_added++;
+            audio_picture_t pic = { 0 };
+            char art[MUSIC_ART_NAME_MAX] = "";
+            bool readable = audio_decoder_get_metadata(full_path, &meta, &pic) ==
+                            AUDIO_DECODER_SUCCESS;
+            /* Its folder changed because it did (retagged, its mtime kept) */
+            if (!changed && readable && !row_has_tags(full_path, &meta)) {
+               changed = true;
             }
-         } else if (file_mtime > db_mtime) {
-            /* File changed - reparse and update */
-            audio_metadata_t meta = { 0 };
-            audio_decoder_get_metadata(full_path, &meta);
-            if (music_db_insert_track(full_path, file_mtime, &meta) == 0) {
-               stats->files_updated++;
+            if (changed && (readable || db_mtime == 0)) {
+               /* New or changed: its row from its tags (a new file that can't
+                * be read still gets one, found by its name) */
+               if (music_folder_art_pick(&folder_art, &pic, art) != SUCCESS) {
+                  folder_art.incomplete = true;
+               }
+               if (music_db_insert_track(full_path, file_mtime, &meta, art) == SUCCESS) {
+                  if (db_mtime == 0) {
+                     stats->files_added++;
+                  } else {
+                     stats->files_updated++;
+                  }
+               } else {
+                  folder_art.incomplete = true;
+               }
+            } else if (changed) {
+               /* Changed but can't be read now (a disk hiccup): keep its row
+                * rather than write empty tags over it; its stored mtime brings
+                * it back next scan */
+               OLOG_WARNING("Music scan: can't read %s; keeping its tags", full_path);
+               stats->files_skipped++;
+            } else {
+               /* Unchanged, but its folder's covers changed: only its art (its
+                * tags and its row stay as they are).  One that can't be parsed
+                * (a damaged file, a macOS "._" file) takes its folder's. */
+               if (music_folder_art_pick(&folder_art, &pic, art) != SUCCESS ||
+                   music_db_set_art(full_path, art) != SUCCESS) {
+                  folder_art.incomplete = true;
+               } else {
+                  stats->files_updated++;
+               }
             }
+            audio_picture_free(&pic);
          } else {
             /* File unchanged */
             stats->files_skipped++;
@@ -597,6 +705,7 @@ static void scan_directory_recursive(const char *dir_path,
    }
 
    closedir(dir);
+   music_folder_art_end(&folder_art);
 }
 
 /* =============================================================================
@@ -657,6 +766,17 @@ int music_db_init(const char *db_path) {
       return FAILURE;
    }
 
+   /* The album art cache sits beside the database */
+   {
+      char art_dir[MUSIC_DB_PATH_MAX];
+      const char *slash = strrchr(expanded_path, '/');
+      int dir_len = slash ? (int)(slash - expanded_path) : 1;
+      snprintf(art_dir, sizeof(art_dir), "%.*s/music_art", dir_len, slash ? expanded_path : ".");
+      if (music_art_init(art_dir) != SUCCESS) {
+         OLOG_WARNING("Music database: album art path too long; no art will be stored");
+      }
+   }
+
    int rc = sqlite3_open(expanded_path, &g_music_db);
    if (rc != SQLITE_OK) {
       OLOG_ERROR("Failed to open music database '%s': %s", expanded_path,
@@ -679,7 +799,7 @@ int music_db_init(const char *db_path) {
 
    /* Create tables and indexes */
    if (exec_sql(SQL_CREATE_TABLE) != 0 || exec_sql(SQL_CREATE_INDEX_ALBUM) != 0 ||
-       exec_sql(SQL_CREATE_INDEX_TITLE) != 0) {
+       exec_sql(SQL_CREATE_INDEX_TITLE) != 0 || exec_sql(SQL_CREATE_FOLDERS) != 0) {
       OLOG_ERROR("Failed to create music database schema");
       sqlite3_close(g_music_db);
       g_music_db = NULL;
@@ -703,6 +823,10 @@ int music_db_init(const char *db_path) {
          "ALTER TABLE music_metadata ADD COLUMN album_artist TEXT",
          "ALTER TABLE music_metadata ADD COLUMN track_no INTEGER",
          "ALTER TABLE music_metadata ADD COLUMN disc_no INTEGER",
+         /* The track's cover in the art cache: "<hash>.<ext>" */
+         "ALTER TABLE music_metadata ADD COLUMN art TEXT",
+         /* A Plex row's: the album thumb its art came from (a re-sync keeps the art) */
+         "ALTER TABLE music_metadata ADD COLUMN art_src TEXT",
       };
       for (int i = 0; i < (int)(sizeof(migrations) / sizeof(migrations[0])); i++) {
          char *err = NULL;
@@ -773,6 +897,7 @@ int music_db_init(const char *db_path) {
       }
    }
 
+   music_db_art_reader_open(expanded_path);
    g_music_db_initialized = true;
    OLOG_INFO("Music database initialized: %s", expanded_path);
 
@@ -783,6 +908,9 @@ int music_db_init(const char *db_path) {
 void music_db_cleanup(void) {
    pthread_mutex_lock(&g_music_db_mutex);
 
+   /* The reader first: SQLite checkpoints and removes the WAL only when the
+    * last connection closes, and the reader can't (it is read-only) */
+   music_db_art_reader_close();
    if (g_music_db) {
       sqlite3_close(g_music_db);
       g_music_db = NULL;

@@ -16,8 +16,9 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Music DB internals shared between music_db.c (lifecycle, scan, browse) and
- * music_db_query.c (search, ranked query, album inventory). Not a public API.
+ * Music DB internals shared between music_db.c (lifecycle, scan, browse),
+ * music_db_query.c (search, ranked query, album inventory) and music_db_art.c
+ * (the scan's album art). Not a public API.
  */
 
 #ifndef MUSIC_DB_INTERNAL_H
@@ -28,6 +29,8 @@
 #include <stdbool.h>
 #include <time.h>
 
+#include "audio/audio_decoder.h"
+#include "audio/music_art.h"
 #include "audio/music_db.h"
 
 #ifdef __cplusplus
@@ -41,10 +44,11 @@ extern pthread_mutex_t g_music_db_mutex;
 extern bool g_music_db_initialized;
 
 /** The single result-row projection shared by every row-returning query. Column
- *  order MUST match music_db_populate_row()'s reads (0 path … 7 year); keeping it
+ *  order MUST match music_db_populate_row()'s reads (0 path … 8 art); keeping it
  *  in one macro is what stops a future column from drifting one query out of
- *  contract. */
-#define MUSIC_ROW_COLS "path, title, artist, album, genre, duration_sec, source, year"
+ *  contract.  A query appending its own columns reads them from MUSIC_ROW_NCOLS. */
+#define MUSIC_ROW_COLS "path, title, artist, album, genre, duration_sec, source, year, art"
+#define MUSIC_ROW_NCOLS 9
 
 /** Same-source rows count as one track only when their durations are known and
  *  agree this closely, so a Plex item indexed twice collapses but two distinct
@@ -141,9 +145,108 @@ void music_db_album_folder(const char *path, char *out, size_t cap, uint32_t *di
  * @param path  Full path of the file
  * @param mtime Its modification time
  * @param meta  Its tags
+ * @param art   Its cover's art name (music_art.h), or NULL / "" for none
  * @return SUCCESS or FAILURE. Caller holds g_music_db_mutex.
  */
-int music_db_insert_track(const char *path, time_t mtime, const audio_metadata_t *meta);
+int music_db_insert_track(const char *path,
+                          time_t mtime,
+                          const audio_metadata_t *meta,
+                          const char *art);
+
+/** Whether a file name has an extension the scan reads (a track) */
+bool music_db_is_audio_name(const char *filename);
+
+/**
+ * @brief Let waiting searches in if the scan has held its transaction long
+ *        enough (the scan's own pacing).  Scan thread only, lock held.
+ */
+void music_db_scan_yield_if_due(void);
+
+/** One kind of a folder's cover, looked up when a track in it first needs one */
+typedef struct {
+   const char *path;
+   int (*find)(const char *folder, char name[MUSIC_ART_NAME_MAX]);
+   bool looked;
+   bool failed; /* couldn't be read or stored: worth trying next scan */
+   char name[MUSIC_ART_NAME_MAX];
+} music_folder_cover_t;
+
+/** A scan frame's album art: the folder's covers and whether its tracks'
+ *  art must be picked again (music_db_art.c) */
+typedef struct {
+   const char *dir_path;
+   char album_dir[MUSIC_DB_PATH_MAX]; /* a disc folder's album folder, else "" */
+   music_folder_cover_t embedded;     /* a picture in another of its tracks */
+   music_folder_cover_t named;        /* its cover file */
+   music_folder_cover_t album;        /* its album folder's cover file */
+   uint64_t art_sig;                  /* what its art depends on, now */
+   uint64_t album_sig;                /* the same for its album folder */
+   bool stale;                        /* its covers or tracks changed: pick every track's art */
+   bool incomplete;                   /* a cover or row couldn't be written: don't record it */
+} music_folder_art_t;
+
+/** Open (at init) and close (at cleanup) music_db_get_arts()'s own read-only
+ *  connection to the database at @p db_path */
+void music_db_art_reader_open(const char *db_path);
+void music_db_art_reader_close(void);
+
+/**
+ * @brief Start a folder's art: find its album folder and whether it changed
+ *
+ * Caller holds g_music_db_mutex (the scan's transaction).
+ *
+ * @param fa The folder's art state (filled in)
+ * @param dir_path The folder (kept by pointer: it must outlive @p fa)
+ */
+void music_folder_art_begin(music_folder_art_t *fa, const char *dir_path);
+
+/**
+ * @brief A track's cover, the first of: its own picture, a picture embedded in
+ *        another track of its folder, its folder's cover file, and (in a disc
+ *        folder) its album folder's
+ *
+ * @param fa The folder's art state from music_folder_art_begin()
+ * @param pic The track's own picture (may be empty)
+ * @param art Its art name, "" when none
+ * @return SUCCESS, or FAILURE if a cover couldn't be read or stored (the track
+ *         may lack art it should have, until the next scan)
+ */
+int music_folder_art_pick(music_folder_art_t *fa,
+                          const audio_picture_t *pic,
+                          char art[MUSIC_ART_NAME_MAX]);
+
+/**
+ * @brief Finish a folder: record what its art depended on, unless something
+ *        couldn't be written (then the next scan picks it again)
+ *
+ * @param fa The folder's art state from music_folder_art_begin()
+ */
+void music_folder_art_end(music_folder_art_t *fa);
+
+/**
+ * @brief Every row's first column of a prepared statement, as strings
+ *
+ * Steps @p stmt to its end (NULL values skipped).  All or nothing: a list
+ * missing rows would mislead a caller acting on what isn't in it.
+ *
+ * @param stmt A prepared, bound statement; the caller finalizes it
+ * @param list_out The strings (free with music_db_text_list_free()), NULL on FAILURE
+ * @param count_out How many
+ * @return SUCCESS, or FAILURE if a step or an allocation failed (nothing listed)
+ */
+int music_db_text_list(sqlite3_stmt *stmt, char ***list_out, size_t *count_out);
+
+/** Free a music_db_text_list() list (NULL is fine) */
+void music_db_text_list_free(char **list, size_t count);
+
+/**
+ * @brief Set a track's cover, leaving the rest of its row (and its id) as it is
+ *
+ * @param path Full path of the file
+ * @param art  Its cover's art name, or NULL / "" for none
+ * @return SUCCESS or FAILURE. Caller holds g_music_db_mutex.
+ */
+int music_db_set_art(const char *path, const char *art);
 
 /** How many times the library has changed (music_db_library_changed()) */
 unsigned music_db_library_generation(void);

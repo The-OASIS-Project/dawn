@@ -783,7 +783,7 @@ static void dispatch_message(ws_connection_t *conn, const char *type, struct jso
                ctx_current = ctx_usage.current_tokens;
             }
             webui_send_context(conn->session, ctx_current, ctx_max,
-                               g_config.llm.compact_hard_threshold);
+                               g_config.llm.compact_hard_threshold, conn->active_conversation_id);
          }
       }
    } else if (strcmp(type, "reconnect") == 0) {
@@ -1145,9 +1145,8 @@ static void dispatch_message(ws_connection_t *conn, const char *type, struct jso
          handle_save_message(conn, payload);
       }
    } else if (strcmp(type, "update_context") == 0) {
-      if (payload) {
-         handle_update_context(conn, payload);
-      }
+      /* Removed (the daemon stores each turn's numbers); a page loaded before an
+       * upgrade still sends it after every turn, so it's dropped quietly. */
    } else if (strcmp(type, "lock_conversation_llm") == 0) {
       if (payload) {
          handle_lock_conversation_llm(conn, payload);
@@ -1178,6 +1177,8 @@ static void dispatch_message(ws_connection_t *conn, const char *type, struct jso
       }
    } else if (strcmp(type, "list_memory_superseded") == 0) {
       handle_list_memory_superseded(conn, payload);
+   } else if (strcmp(type, "get_memory_graph") == 0) {
+      handle_get_memory_graph(conn, payload);
    } else if (strcmp(type, "list_memory_batches") == 0) {
       handle_list_memory_batches(conn, payload);
    } else if (strcmp(type, "undo_memory_batch") == 0) {

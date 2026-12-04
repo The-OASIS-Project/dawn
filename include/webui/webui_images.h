@@ -118,6 +118,24 @@ int webui_images_handle_upload_complete(struct lws *wsi, http_image_session_t *s
 int webui_images_handle_download(struct lws *wsi, const char *image_id, int user_id);
 
 /**
+ * @brief Serve an album cover from the music art cache
+ *
+ * The music library is shared, so the caller only checks that someone is
+ * logged in.  Sent with the file's own MIME type and cached for good (the
+ * name is the image's hash).  A `size` query argument of MUSIC_ART_THUMB_SMALL
+ * or _LARGE serves that thumbnail when it has been made (or the cover when it
+ * is the smaller file), for good; otherwise, or for any other size, the full
+ * cover cached for an hour only, so a thumbnail made later is asked for again.
+ * A cover that never gets thumbnails (music_art_has_thumbs) is always served
+ * whole, for good.
+ *
+ * @param wsi HTTP connection
+ * @param name An art name ("<hash>.<ext>", as music frames carry it)
+ * @return As webui_images_handle_download()
+ */
+int webui_music_art_handle_download(struct lws *wsi, const char *name);
+
+/**
  * @brief Free image session resources
  *
  * Safe to call with NULL.

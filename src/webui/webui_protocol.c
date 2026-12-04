@@ -84,6 +84,20 @@ static const char *const s_features[] = {
     * than 30 days after sign-in; expires_at is on the session frame, every
     * pong and /api/auth/status. */
    "login_expiry",
+   /* get_memory_graph answers (MEMORY_DISABLED while memory is off), and the
+    * daemon pushes memory_graph_changed and memory_learned; memory_batch
+    * carries change, and its fact ops subject_entity_id. */
+   "memory_graph",
+   /* context_injection and load_conversation_response carry context_items,
+    * every memory item the model's context holds for the conversation, and
+    * context_items_changed pushes the set when it changes without a turn. */
+   "context_items",
+#ifdef HAVE_ART_THUMBS
+   /* GET /api/music/art/<art> takes size=64 or size=128: that thumbnail once
+    * the music scan has made it, else the full cover cached for an hour.  Not
+    * advertised by a build that can't make thumbnails. */
+   "music_art_sizes",
+#endif
 };
 
 /* The email panel's check (webui_email_panel.c); a build without the panel has

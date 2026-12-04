@@ -59,6 +59,7 @@
 #include "core/missed_notifications_db.h"
 #include "core/scheduler.h"
 #include "core/session_compaction.h"
+#include "core/session_focus.h"
 #include "core/session_stop.h"
 #include "dawn_error.h"
 #include "image_store.h"
@@ -67,6 +68,7 @@
 #include "logging.h"
 #include "memory/memory_consolidate.h"
 #include "memory/memory_db_aliases.h"
+#include "memory/memory_db_consolidation.h"
 #include "memory/memory_history_loader.h"
 #include "tools/calendar_service.h"
 #include "utils/string_utils.h"
@@ -1220,6 +1222,8 @@ void webui_broadcast_silent_observation(const char *category,
                              .type = WS_RESP_JSON,
                              .generic_json = { .json = json_copy } };
       queue_response(&resp);
+      /* queue_response() takes ownership of json_copy (freed by free_response) */
+      // NOLINTNEXTLINE(clang-analyzer-unix.Malloc)
       sent++;
    }
    pthread_mutex_unlock(&s_conn_registry_mutex);
@@ -1295,15 +1299,18 @@ static const char *capped_text_view(const char *text, char **owned, bool *out_ow
    return *owned;
 }
 
-void webui_broadcast_context_injection(int user_id,
+bool webui_broadcast_context_injection(int user_id,
                                        int64_t conv_id,
                                        int64_t turn_id,
                                        const focus_compose_result_t *result,
-                                       const char *const *states) {
+                                       const char *const *states,
+                                       int memory_tokens,
+                                       const struct session *turn_session,
+                                       struct json_object *context_items) {
    if (result == NULL || user_id <= 0 || conv_id <= 0) {
       OLOG_DEBUG("WebUI: context_injection broadcast skipped (user=%d conv=%lld result=%p)",
                  user_id, (long long)conv_id, (const void *)result);
-      return;
+      return false;
    }
 
    /* Pre-flight registry scan — bail before per-candidate JSON object
@@ -1312,7 +1319,7 @@ void webui_broadcast_context_injection(int user_id,
     * matching session is open.  Three-gate routing (SESSION_TYPE_WEBUI +
     * user + conv) is preserved by the helper. */
    if (!any_session_matches(user_id, conv_id))
-      return;
+      return false;
 
    /* Build the JSON payload ONCE; strdup the canonical string into each
     * recipient's response queue.  Mirrors the silent-observation
@@ -1323,6 +1330,8 @@ void webui_broadcast_context_injection(int user_id,
    json_object_object_add(root, "user_id", json_object_new_int(user_id));
    json_object_object_add(root, "conversation_id", json_object_new_int64(conv_id));
    json_object_object_add(root, "turn_id", json_object_new_int64(turn_id));
+   /* Estimated tokens of the items this turn sent the model. */
+   json_object_object_add(root, "memory_tokens", json_object_new_int(memory_tokens));
 
    json_object *items = json_object_new_array();
    for (int i = 0; i < result->candidate_count; i++) {
@@ -1339,6 +1348,12 @@ void webui_broadcast_context_injection(int user_id,
        * back to its row.  Empty for non-citeable rows (calendar/document/etc.),
        * which never carry an item_id and are never gold-highlighted. */
       json_object_object_add(item, "item_id", json_object_new_string(c->item_id ? c->item_id : ""));
+      /* The entity a fact or relation is about, in the item_id vocabulary. */
+      if (c->entity_id > 0) {
+         char entity[FOCUS_ITEM_ID_BUFLEN];
+         snprintf(entity, sizeof(entity), "entity:%lld", (long long)c->entity_id);
+         json_object_object_add(item, "entity_id", json_object_new_string(entity));
+      }
       json_object_object_add(item, "source_type",
                              json_object_new_string(focus_source_type_str(c->source_type)));
       /* Sent this turn, or already shown to the model by an earlier one. */
@@ -1412,11 +1427,21 @@ void webui_broadcast_context_injection(int user_id,
 
    const char *json_view = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN);
    char *json_canonical = json_view ? strdup(json_view) : NULL;
+   /* Every memory item the model's context now holds: the turn session's own
+    * context, so only its client's copy carries it (another tab's session
+    * holds its own history). */
+   char *json_own = NULL;
+   if (json_canonical && turn_session && context_items) {
+      json_object_object_add(root, "context_items", json_object_get(context_items));
+      json_view = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN);
+      json_own = json_view ? strdup(json_view) : NULL;
+   }
    json_object_put(root);
    if (json_canonical == NULL)
-      return;
+      return false;
 
    int sent = 0;
+   bool own_sent = false;
    pthread_mutex_lock(&s_conn_registry_mutex);
    for (int i = 0; i < MAX_ACTIVE_CONNECTIONS; i++) {
       ws_connection_t *conn = s_active_connections[i];
@@ -1437,7 +1462,8 @@ void webui_broadcast_context_injection(int user_id,
       if (webui_get_active_conversation_id(conn->session) != conv_id)
          continue;
 
-      char *json_copy = strdup(json_canonical);
+      const bool own = json_own && conn->session == turn_session;
+      char *json_copy = strdup(own ? json_own : json_canonical);
       if (json_copy == NULL)
          continue;
       ws_response_t resp = { .session = conn->session,
@@ -1447,16 +1473,19 @@ void webui_broadcast_context_injection(int user_id,
       /* queue_response() takes ownership of the response strings (freed by free_response) */
       // NOLINTNEXTLINE(clang-analyzer-unix.Malloc)
       sent++;
+      own_sent = own_sent || own;
    }
    pthread_mutex_unlock(&s_conn_registry_mutex);
 
    free(json_canonical);
+   free(json_own);
 
    if (sent > 0) {
       OLOG_DEBUG("WebUI: Broadcast context_injection (user=%d conv=%lld turn=%lld items=%d) to %d "
                  "client(s)",
                  user_id, (long long)conv_id, (long long)turn_id, result->candidate_count, sent);
    }
+   return own_sent;
 }
 
 /* Phase 1 (memory citation): after a turn's <cited> tag is parsed and validated,
@@ -1759,11 +1788,32 @@ void webui_broadcast_memory_proposals_changed(int user_id) {
    }
 }
 
+/* memory_batch's change: what happened to the batch, by wire name. */
+static const char *batch_change_name(memory_consolidation_change_t change) {
+   switch (change) {
+      case MEMORY_CONSOLIDATION_RECORDED:
+         return "recorded";
+      case MEMORY_CONSOLIDATION_UNDONE:
+         return "undone";
+      case MEMORY_CONSOLIDATION_KEPT:
+         return "kept";
+      case MEMORY_CONSOLIDATION_FORGOTTEN:
+         return "forgotten";
+      case MEMORY_CONSOLIDATION_DELETED:
+         return "deleted";
+   }
+   return "recorded";
+}
+
 /* Strong override of the weak no-op in memory_db_consolidation.c: a batch recorded,
- * undone, changed by a Keep or a forget, or removed by one goes to every tab of
- * its user (memory_batch: the batch object, or its id marked removed).  From
- * the extraction thread, the undo worker or a forget. */
-void memory_consolidation_batch_notify(int user_id, int64_t conversation_id, int64_t batch_id) {
+ * undone, changed by a Keep, a forget or a delete, or removed by one goes to every
+ * tab of its user (memory_batch: the batch object, or its id marked removed, with
+ * what happened as change).  From the extraction thread, the undo worker or a
+ * forget. */
+void memory_consolidation_batch_notify(int user_id,
+                                       int64_t conversation_id,
+                                       int64_t batch_id,
+                                       memory_consolidation_change_t change) {
    (void)conversation_id; /* the batch object carries it */
    if (user_id <= 0) {
       return; /* never every user's tabs */
@@ -1772,6 +1822,12 @@ void memory_consolidation_batch_notify(int user_id, int64_t conversation_id, int
    if (!batch) {
       return;
    }
+   /* A batch no longer there is "removed", whatever the caller's cause: one
+    * touched list can hold batches removed and batches changed. */
+   json_object_object_add(batch, "change",
+                          json_object_new_string(json_object_object_get_ex(batch, "removed", NULL)
+                                                     ? "removed"
+                                                     : batch_change_name(change)));
    json_object *root = json_object_new_object();
    json_object_object_add(root, "type", json_object_new_string("memory_batch"));
    json_object_object_add(root, "payload", batch);
@@ -1911,6 +1967,50 @@ void webui_broadcast_config_changed(void) {
    if (sent > 0) {
       OLOG_INFO("WebUI: Broadcast config_changed to %d admin client(s)", sent);
    }
+}
+
+/* Strong override of the weak session_focus_items_client_notice: the memory
+ * items the session's history shows changed outside a turn (a withdrawal, or a
+ * turn that retrieved nothing), told to that session's own browser. */
+bool session_focus_items_client_notice(session_t *session,
+                                       int64_t conv_id,
+                                       struct json_object *context_items) {
+   if (!session || session->type != SESSION_TYPE_WEBUI || conv_id <= 0 || !context_items) {
+      return false;
+   }
+   json_object *root = json_object_new_object();
+   if (!root) {
+      return false;
+   }
+   json_object_object_add(root, "type", json_object_new_string("context_items_changed"));
+   json_object_object_add(root, "conversation_id", json_object_new_int64(conv_id));
+   json_object_object_add(root, "context_items", json_object_get(context_items));
+   const char *text = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN);
+   char *copy = text ? strdup(text) : NULL;
+   json_object_put(root);
+   if (!copy) {
+      return false;
+   }
+   /* Queued only while a connection serves the session (the queue drops a
+    * frame for a session with none): one that isn't told now is told the
+    * next change, or by its load_conversation after a reconnect. */
+   bool live = false;
+   pthread_mutex_lock(&s_conn_registry_mutex);
+   for (int i = 0; i < MAX_ACTIVE_CONNECTIONS && !live; i++) {
+      const ws_connection_t *conn = s_active_connections[i];
+      live = conn && conn->session == session && conn->authenticated && conn->wsi;
+   }
+   if (live) {
+      ws_response_t resp = { .session = session,
+                             .type = WS_RESP_JSON,
+                             .generic_json = { .json = copy } };
+      queue_response(&resp);
+      copy = NULL; /* the queue frees it */
+   }
+   // NOLINTNEXTLINE(clang-analyzer-unix.Malloc): queue_response() took the copy
+   pthread_mutex_unlock(&s_conn_registry_mutex);
+   free(copy);
+   return live;
 }
 
 /* Strong override of the weak session_compaction_client_notice: the session's

@@ -2162,6 +2162,14 @@ static void fact_origin(int64_t id, int64_t *conv_out, int *unsourced_out) {
    sqlite3_finalize(st);
 }
 
+/* Graph pushes, per user (overrides the no-op). */
+static int s_graph_told[3];
+void memory_graph_changed_notify(int user_id) {
+   if (user_id > 0 && user_id < 3) {
+      s_graph_told[user_id]++;
+   }
+}
+
 /* A remember made before its conversation existed: recorded as learned in it. */
 void test_attach_source_records_where_a_remember_was_made(void) {
    int64_t id = 0;
@@ -2170,10 +2178,12 @@ void test_attach_source_records_where_a_remember_was_made(void) {
    int unsourced = 0;
    fact_origin(id, &conv, &unsourced);
    TEST_ASSERT_EQUAL(1, unsourced);
+   memset(s_graph_told, 0, sizeof(s_graph_told));
    memory_db_fact_attach_source(id, 1, true, 10);
    fact_origin(id, &conv, &unsourced);
    TEST_ASSERT_EQUAL(10, conv);
    TEST_ASSERT_EQUAL(0, unsourced);
+   TEST_ASSERT_EQUAL(0, s_graph_told[1]); /* the remember's own push tells it */
 }
 
 /* Already pointing at a newer conversation: still recorded as learned in one. */
@@ -2213,7 +2223,10 @@ void test_attach_sources_batch_checks_each_fact(void) {
       { .fact_id = bobs, .user_id = 2, .created = true }, /* conversation 10 is user 1's */
       { .fact_id = again, .user_id = 1, .created = false },
    };
+   memset(s_graph_told, 0, sizeof(s_graph_told));
    memory_db_fact_attach_sources(batch, 3, 10);
+   TEST_ASSERT_EQUAL(1, s_graph_told[1]); /* a deferred attach: each user told once */
+   TEST_ASSERT_EQUAL(1, s_graph_told[2]);
    int64_t conv = 0;
    int unsourced = 0;
    fact_origin(mine, &conv, &unsourced);

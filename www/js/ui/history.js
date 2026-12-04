@@ -416,20 +416,6 @@
       DawnWS.send({ type: 'save_message', payload });
    }
 
-   function requestUpdateContext(convId, contextTokens, contextMax) {
-      if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) return;
-      if (!convId || !contextMax) return;
-
-      DawnWS.send({
-         type: 'update_context',
-         payload: {
-            conversation_id: convId,
-            context_tokens: contextTokens,
-            context_max: contextMax,
-         },
-      });
-   }
-
    function requestContinueConversation(convId, summary) {
       if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) return;
       if (!convId) return;
@@ -2587,7 +2573,6 @@
       restoreSidebarState: restoreHistorySidebarState,
       saveMessage: saveMessageToHistory,
       startNewChat: startNewChat,
-      requestUpdateContext: requestUpdateContext,
       getActiveConversationId: getActiveConversationId,
       setConversationGenerating: setConversationGenerating,
       setConversationUnread: setConversationUnread,

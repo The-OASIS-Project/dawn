@@ -16,11 +16,13 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Pure, dependency-free helpers for audio tag metadata (year parsing, genre
- * accumulation). Kept in their own translation unit so they can be unit-tested
+ * Helpers for audio tag metadata (year parsing, genre accumulation, embedded
+ * pictures). Kept in their own translation unit so they can be unit-tested
  * without linking the codec-backed decoders.
  */
 
+#include <sodium.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -136,4 +138,128 @@ void audio_metadata_take_vorbis_comment(audio_metadata_t *metadata, const char *
       metadata->disc_no = audio_metadata_parse_number(value);
    }
 #undef VORBIS_KEY
+}
+
+/* =============================================================================
+ * Embedded pictures
+ * ============================================================================= */
+
+/* A FLAC picture block's fixed fields: type, MIME length, description length,
+ * width, height, depth, colors, data length (big-endian 32-bit each) */
+#define FLAC_PICTURE_FIXED_BYTES 32
+/* The MIME type a tag gives a picture that is a link, not the image */
+#define PICTURE_LINK_MIME "-->"
+/* Base64 text of a picture at the size cap, with padding */
+#define PICTURE_BASE64_MAX (AUDIO_PICTURE_MAX_BYTES / 3 * 4 + 4)
+
+void audio_picture_free(audio_picture_t *picture) {
+   if (!picture) {
+      return;
+   }
+   free(picture->data);
+   picture->data = NULL;
+   picture->size = 0;
+   picture->type = 0;
+}
+
+void audio_picture_offer(audio_picture_t *picture,
+                         const char *mime,
+                         size_t mime_len,
+                         int type,
+                         const uint8_t *data,
+                         size_t size) {
+   if (!picture || !data || size == 0 || size > AUDIO_PICTURE_MAX_BYTES) {
+      return;
+   }
+   if (mime && mime_len == sizeof(PICTURE_LINK_MIME) - 1 &&
+       memcmp(mime, PICTURE_LINK_MIME, mime_len) == 0) {
+      return; /* a link to the picture, never fetched */
+   }
+   if (picture->data &&
+       (picture->type == AUDIO_PICTURE_TYPE_FRONT || type != AUDIO_PICTURE_TYPE_FRONT)) {
+      return; /* keep the first, unless this one is the front cover */
+   }
+   uint8_t *copy = malloc(size);
+   if (!copy) {
+      return;
+   }
+   memcpy(copy, data, size);
+   free(picture->data);
+   picture->data = copy;
+   picture->size = size;
+   picture->type = type;
+}
+
+/* A big-endian 32-bit field at *pos, if 4 bytes are left */
+static bool take_u32(const uint8_t *block, size_t len, size_t *pos, uint32_t *out) {
+   if (len - *pos < 4) {
+      return false;
+   }
+   const uint8_t *b = block + *pos;
+   *out = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+   *pos += 4;
+   return true;
+}
+
+void audio_picture_offer_flac_block(audio_picture_t *picture, const uint8_t *block, size_t len) {
+   if (!picture || !block || len < FLAC_PICTURE_FIXED_BYTES) {
+      return;
+   }
+   size_t pos = 0;
+   uint32_t type = 0, mime_len = 0, desc_len = 0, skip = 0, data_len = 0;
+   if (!take_u32(block, len, &pos, &type) || !take_u32(block, len, &pos, &mime_len) ||
+       mime_len > len - pos) {
+      return;
+   }
+   const char *mime = (const char *)block + pos;
+   pos += mime_len;
+   if (!take_u32(block, len, &pos, &desc_len) || desc_len > len - pos) {
+      return;
+   }
+   pos += desc_len;
+   /* Width, height, depth and colors: informational only (RFC 9639 8.8) */
+   for (int i = 0; i < 4; i++) {
+      if (!take_u32(block, len, &pos, &skip)) {
+         return;
+      }
+   }
+   if (!take_u32(block, len, &pos, &data_len) || data_len > len - pos) {
+      return;
+   }
+   audio_picture_offer(picture, mime, mime_len, (int)type, block + pos, data_len);
+}
+
+void audio_picture_take_vorbis_comment(audio_picture_t *picture, const char *entry, size_t len) {
+   if (!picture || !entry || len == 0) {
+      return;
+   }
+   const char *eq = memchr(entry, '=', len);
+   if (!eq) {
+      return;
+   }
+   size_t key_len = (size_t)(eq - entry);
+#define PICTURE_KEY(name) (key_len == sizeof(name) - 1 && strncasecmp(entry, name, key_len) == 0)
+   bool block = PICTURE_KEY("METADATA_BLOCK_PICTURE");
+   bool cover = PICTURE_KEY("COVERART");
+#undef PICTURE_KEY
+   size_t text_len = len - key_len - 1;
+   if ((!block && !cover) || text_len == 0 || text_len > PICTURE_BASE64_MAX) {
+      return;
+   }
+   size_t cap = text_len / 4 * 3 + 3;
+   uint8_t *bytes = malloc(cap);
+   if (!bytes) {
+      return;
+   }
+   size_t n = 0;
+   /* Line breaks some taggers wrap the text with are ignored */
+   if (sodium_base642bin(bytes, cap, eq + 1, text_len, "\r\n", &n, NULL,
+                         sodium_base64_VARIANT_ORIGINAL) == 0) {
+      if (block) {
+         audio_picture_offer_flac_block(picture, bytes, n);
+      } else {
+         audio_picture_offer(picture, NULL, 0, 0, bytes, n);
+      }
+   }
+   free(bytes);
 }

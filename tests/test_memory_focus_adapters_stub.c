@@ -148,6 +148,23 @@ int memory_db_facts_get_sources(int user_id,
  * memory_db_* entity stubs
  * ============================================================================= */
 
+int memory_db_facts_get_subjects(int user_id,
+                                 const int64_t *fact_ids,
+                                 int n,
+                                 int64_t *out_entity_ids) {
+   (void)user_id;
+   for (int i = 0; i < n; i++) {
+      out_entity_ids[i] = 0;
+      for (int j = 0; j < s_mock.fact_count; j++) {
+         if (s_mock.facts[j].id == fact_ids[i]) {
+            out_entity_ids[i] = s_mock.fact_subject[j];
+            break;
+         }
+      }
+   }
+   return MEMORY_DB_SUCCESS;
+}
+
 int memory_db_entity_search(int user_id,
                             const char *keywords,
                             memory_entity_t *out,
@@ -440,6 +457,29 @@ int memory_db_summaries_get_sources(int user_id,
 /* =============================================================================
  * memory_embeddings_* stubs
  * ============================================================================= */
+
+int memory_embeddings_gather(const int64_t *src_ids,
+                             const float *src_embs,
+                             const float *src_norms,
+                             int src_n,
+                             int dims,
+                             const int64_t *ids,
+                             int n,
+                             float *out_embs,
+                             float *out_norms) {
+   for (int i = 0; i < n; i++) {
+      out_norms[i] = 0.0f;
+      for (int s = 0; s < src_n; s++) {
+         if (src_ids[s] == ids[i]) {
+            memcpy(out_embs + (size_t)i * (size_t)dims, src_embs + (size_t)s * (size_t)dims,
+                   (size_t)dims * sizeof(float));
+            out_norms[i] = src_norms[s];
+            break;
+         }
+      }
+   }
+   return SUCCESS;
+}
 
 bool memory_embeddings_available(void) {
    return s_mock.embeddings_available;

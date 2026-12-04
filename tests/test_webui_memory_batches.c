@@ -61,8 +61,12 @@ bool conn_require_auth(ws_connection_t *conn) {
  * webui_broadcasts.c builds it. */
 static json_object *s_notified;
 
-void memory_consolidation_batch_notify(int user_id, int64_t conversation_id, int64_t batch_id) {
+void memory_consolidation_batch_notify(int user_id,
+                                       int64_t conversation_id,
+                                       int64_t batch_id,
+                                       memory_consolidation_change_t change) {
    (void)conversation_id;
+   (void)change;
    /* Atomic: an undo the handler starts notifies from its worker. */
    json_object *notice = webui_memory_batch_notice(user_id, batch_id);
    json_object_put(__atomic_exchange_n(&s_notified, notice, __ATOMIC_ACQ_REL));
@@ -498,10 +502,75 @@ void test_a_stale_undo_is_reported_with_its_op(void) {
                            json_object_get_int64(json_object_array_get_idx(get(p, "stale"), 0)));
    TEST_ASSERT_EQUAL_INT(0, (int)json_object_array_length(get(p, "undone")));
    TEST_ASSERT_EQUAL_STRING("This memory changed since; nothing was undone.", str(p, "error"));
+   TEST_ASSERT_EQUAL_INT(0, (int)json_object_array_length(get(p, "blocked")));
+   TEST_ASSERT_NULL(get(p, "blocked_by"));
    json_object_put(p);
    b = webui_memory_batch_json(s_user, batch);
    TEST_ASSERT_EQUAL_STRING("stale", str(op_named(b, "added"), "status"));
-   TEST_ASSERT_NULL(get(op_named(b, "added"), "action"));
+   /* Still offered: the next undo checks again. */
+   TEST_ASSERT_EQUAL_STRING("undo", str(op_named(b, "added"), "action"));
+   json_object_put(b);
+}
+
+/* An undo a later batch holds back names that batch and its conversation,
+ * so a client can take the user there. */
+void test_an_undo_a_later_batch_holds_names_it(void) {
+   const int64_t b1 = run(ONE_FACT("Jonathan Smith plays the cello"), NULL);
+   const int64_t b2 = run(ONE_FACT("Jonathan Smith plays the cello"), NULL);
+   json_object *b = webui_memory_batch_json(s_user, b1);
+   const int64_t added = json_object_get_int64(get(op_named(b, "added"), "op_id"));
+   json_object_put(b);
+   memory_consolidation_outcome_t io;
+   memset(&io, 0, sizeof(io));
+   io.action = MEMORY_CONSOLIDATION_UNDO_OP;
+   io.user_id = s_user;
+   io.batch_id = b1;
+   io.op_id = added;
+   memory_consolidation_run(&io);
+   json_object *p = webui_memory_batch_outcome_payload(&io);
+   TEST_ASSERT_EQUAL_STRING("stale", str(p, "status"));
+   TEST_ASSERT_EQUAL_INT(0, (int)json_object_array_length(get(p, "stale")));
+   TEST_ASSERT_EQUAL_INT64(added,
+                           json_object_get_int64(json_object_array_get_idx(get(p, "blocked"), 0)));
+   json_object *by = get(p, "blocked_by");
+   TEST_ASSERT_EQUAL_INT(1, (int)json_object_array_length(by));
+   json_object *first = json_object_array_get_idx(by, 0);
+   TEST_ASSERT_EQUAL_INT64(b2, json_object_get_int64(get(first, "batch_id")));
+   TEST_ASSERT_EQUAL_INT64(s_conv, json_object_get_int64(get(first, "conversation_id")));
+   json_object_put(p);
+}
+
+/* Undo on the kept fact's row takes the merge into it too; the reply names
+ * both, and the row no longer lists what was merged in. */
+void test_an_undo_of_a_kept_fact_reports_the_merge_with_it(void) {
+   stored("Jonathan Smith works at Acme");
+   const int64_t batch = run(ONE_FACT("Jonathan Smith works at Acme as a senior engineer"),
+                             "{\"ops\": [{\"op\": \"merge\", \"from\": \"S1\", \"into\": "
+                             "\"C1\"}], \"finish\": true}");
+   json_object *b = webui_memory_batch_json(s_user, batch);
+   const int64_t merged = json_object_get_int64(get(op_named(b, "merged"), "op_id"));
+   const int64_t added = json_object_get_int64(get(op_named(b, "added"), "op_id"));
+   TEST_ASSERT_NOT_NULL(get(op_named(b, "added"), "sources"));
+   json_object_put(b);
+
+   memory_consolidation_outcome_t io;
+   memset(&io, 0, sizeof(io));
+   io.action = MEMORY_CONSOLIDATION_UNDO_OP;
+   io.user_id = s_user;
+   io.batch_id = batch;
+   io.op_id = added;
+   memory_consolidation_run(&io);
+   json_object *p = webui_memory_batch_outcome_payload(&io);
+   TEST_ASSERT_EQUAL_STRING("ok", str(p, "status"));
+   json_object *undone = get(p, "undone");
+   TEST_ASSERT_EQUAL_INT(2, (int)json_object_array_length(undone));
+   TEST_ASSERT_EQUAL_INT64(merged, json_object_get_int64(json_object_array_get_idx(undone, 0)));
+   TEST_ASSERT_EQUAL_INT64(added, json_object_get_int64(json_object_array_get_idx(undone, 1)));
+   json_object_put(p);
+
+   b = webui_memory_batch_json(s_user, batch);
+   TEST_ASSERT_EQUAL_STRING("undone", str(op_named(b, "merged"), "status"));
+   TEST_ASSERT_NULL(get(op_named(b, "added"), "sources")); /* the merge no longer stands */
    json_object_put(b);
 }
 
@@ -635,6 +704,8 @@ int main(void) {
    RUN_TEST(test_no_op_id_undoes_the_whole_batch);
    RUN_TEST(test_each_reason_says_who_wrote_it);
    RUN_TEST(test_a_stale_undo_is_reported_with_its_op);
+   RUN_TEST(test_an_undo_a_later_batch_holds_names_it);
+   RUN_TEST(test_an_undo_of_a_kept_fact_reports_the_merge_with_it);
    RUN_TEST(test_an_undo_of_another_users_batch_is_not_found);
    RUN_TEST(test_a_keep_after_undo_all_can_be_undone);
    RUN_TEST(test_a_forget_sends_the_batch_it_changed);

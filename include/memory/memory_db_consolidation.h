@@ -222,6 +222,9 @@ typedef struct {
    /* The counterpart (other_fact_id or other_entity_id) as it is now:
     * "current", "superseded" or "gone"; "" when the op has none. */
    char target_status[12];
+   /* The canonical subject entity of the op's fact as it is now (0: none, or
+    * no fact). */
+   int64_t subject_entity_id;
 } memory_consolidation_op_row_t;
 
 /**
@@ -238,14 +241,26 @@ int memory_db_consolidation_ops_list(int user_id,
 /** Free the images memory_db_consolidation_ops_list allocated in @p rows. */
 void memory_db_consolidation_ops_free(memory_consolidation_op_row_t *rows, int n);
 
+/** What happened to a batch, for its notify. */
+typedef enum {
+   MEMORY_CONSOLIDATION_RECORDED,  /**< the batch was recorded */
+   MEMORY_CONSOLIDATION_UNDONE,    /**< an undo of the user's, or a restore of a fact it retired */
+   MEMORY_CONSOLIDATION_KEPT,      /**< a Keep of the user's */
+   MEMORY_CONSOLIDATION_FORGOTTEN, /**< a forget removed rows (or the batch) */
+   MEMORY_CONSOLIDATION_DELETED,   /**< a preference or entity delete removed rows */
+} memory_consolidation_change_t;
+
 /**
- * @brief A batch was recorded, undone, changed by a Keep or by a forget, or
- *        removed by one: told to the user's surfaces.  Weak, a no-op unless
- *        the WebUI is built (its strong override sends memory_batch to every
- *        tab of the user, the batch object or, for one no longer there,
- *        {batch_id, removed: true}).
+ * @brief A batch was recorded, undone, changed by a Keep, a forget or a
+ *        delete, or removed by one (@p change says which): told to the user's
+ *        surfaces.  Weak, a no-op unless the WebUI is built (its strong
+ *        override sends memory_batch to every tab of the user, the batch
+ *        object or, for one no longer there, {batch_id, removed: true}).
  */
-void memory_consolidation_batch_notify(int user_id, int64_t conversation_id, int64_t batch_id);
+void memory_consolidation_batch_notify(int user_id,
+                                       int64_t conversation_id,
+                                       int64_t batch_id,
+                                       memory_consolidation_change_t change);
 
 /** Batches a forget's or delete's scrub changed, told to the user's tabs: the newest
  *  this many, each once (a tab showing an older one keeps the forgotten text
@@ -274,10 +289,12 @@ int memory_db_consolidation_scrub_facts_locked(int user_id,
 /**
  * @brief memory_consolidation_batch_notify for each batch in @p touched.
  *        Never with the auth_db lock held (the notify takes it, and the
- *        WebUI's registry lock).
+ *        WebUI's registry lock).  The graph push is the operation's caller's,
+ *        once for the whole operation (memory_graph_changed_notify).
  */
 void memory_consolidation_touched_notify(int user_id,
-                                         const memory_consolidation_touched_t *touched);
+                                         const memory_consolidation_touched_t *touched,
+                                         memory_consolidation_change_t change);
 
 /**
  * @brief In a forget's transaction (lock held): remove the batches (and with
@@ -310,6 +327,54 @@ int memory_db_consolidation_scrub_entities_locked(int user_id,
 int memory_db_consolidation_scrub_pref_locked(int user_id,
                                               const char *category,
                                               memory_consolidation_touched_t *touched);
+
+/** Ops whose undo puts something back, as a SQL list. */
+#define MEMORY_CONSOLIDATION_UNDOABLE_SQL \
+   "'added', 'reinforced', 'merged', 'replaced', 'closed', 'linked', 'pref_set'"
+
+/** Statuses of an op still in effect as the record knows: applied, or found
+ *  changed by an earlier undo (each undo checks again).  The same rule as
+ *  is_open() in memory_db_consolidation_undo.c. */
+#define MEMORY_CONSOLIDATION_OPEN_SQL "'applied', 'stale'"
+
+/** Whether the merge or replace op aliased @p alias still stands: its fact
+ *  still retired into the other. */
+#define MEMORY_CONSOLIDATION_STANDS_SQL(alias)                                  \
+   "EXISTS (SELECT 1 FROM memory_facts mf WHERE mf.id = " alias ".fact_id AND " \
+   "mf.superseded_by = " alias ".other_fact_id)"
+
+/**
+ * @brief Lock held: op @p op_id's status, and its batch undone once nothing of
+ *        it stays applied or stale
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_consolidation_mark_locked(int user_id,
+                                        int64_t batch_id,
+                                        int64_t op_id,
+                                        const char *status);
+
+/**
+ * @brief Lock held: what merge op @p op_id gave @p keeper taken back off it:
+ *        the sources its pre-image says it added, and its having been learned
+ *        outside any conversation when the merge made it so (and it still
+ *        reads as the merge left it).  Nothing for any other op, or one
+ *        recorded without them.
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_consolidation_merge_back_locked(int user_id, int64_t op_id, int64_t keeper);
+
+/**
+ * @brief In a restore's transaction (lock held), before fact @p fact_id is made
+ *        current again: the batch ops whose merge or replace retired it, as it
+ *        is retired now, marked undone (their effect goes with the restore).
+ *        What a merge gave the fact kept is taken back as its undo does, or,
+ *        while later work stands on that fact, left as it is
+ * @param touched The batches whose rows changed, added to (may be NULL)
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_consolidation_restored_locked(int user_id,
+                                            int64_t fact_id,
+                                            memory_consolidation_touched_t *touched);
 
 /** A stored fact as a reinforce finds it: what undoing the reinforce puts back. */
 typedef struct {
@@ -353,15 +418,25 @@ int memory_db_consolidation_conversation_owned(int user_id, int64_t conversation
  * ============================================================================= */
 
 /** The row an op changed is no longer as the op left it: nothing was done,
- *  and the op is marked stale. */
+ *  and the op that found it so is marked stale (until an undo finds it
+ *  otherwise: every undo checks again). */
 #define MEMORY_CONSOLIDATION_STALE 7
 
 /** The op has nothing to undo or keep: its kind, its status, or a row
  *  recorded without what that needs. */
 #define MEMORY_CONSOLIDATION_NOTHING 8
 
-/** Whether @p o can be undone: applied, of a kind undo reverses, and recorded
- *  with what undoing it needs. */
+/** Nothing was done: later work of the same batch still stands on what the op
+ *  changed (undone first, it can be). */
+#define MEMORY_CONSOLIDATION_BLOCKED 11
+
+/** Nothing was done: a later batch still stands on what the op changed
+ *  (undone first, it can be). */
+#define MEMORY_CONSOLIDATION_BLOCKED_LATER 12
+
+/** Whether @p o can be undone: applied (or found changed by an earlier try:
+ *  each try checks again), of a kind undo reverses, and recorded with what
+ *  undoing it needs. */
 bool memory_consolidation_op_undoable(const memory_consolidation_op_row_t *o);
 
 /** Whether @p o can be kept: a dropped or deferred candidate (applied, or
@@ -377,28 +452,74 @@ typedef struct {
    bool memory_bodies;
 } memory_consolidation_undo_effect_t;
 
+/** At most this many later batches are named as what holds an undo back. */
+#define MEMORY_CONSOLIDATION_BLOCKERS_MAX 4
+
+/** A later batch whose ops still stand on what an undo was asked to take back. */
+typedef struct {
+   int64_t batch_id;
+   int64_t conversation_id; /* the batch's conversation (0: none) */
+} memory_consolidation_blocker_t;
+
+/** The ops one undo took back, and what stopped it. */
+typedef struct {
+   int64_t ids[MEMORY_CONSOLIDATION_OPS_MAX]; /* undone, in order: the op asked for last */
+   int n;
+   int64_t changed; /* MEMORY_CONSOLIDATION_STALE: the op found changed since */
+   /* MEMORY_CONSOLIDATION_BLOCKED_LATER: the later batches, nearest first */
+   memory_consolidation_blocker_t blocked_by[MEMORY_CONSOLIDATION_BLOCKERS_MAX];
+   int n_blocked_by;
+} memory_consolidation_undone_t;
+
 /**
- * @brief Undo op @p op_id of batch @p batch_id
+ * @brief Lock held: whether later work stands on what op @p o changed, the
+ *        probe an undo makes before taking it back: an op recorded after it
+ *        (of a later batch, or of its own after it in the order a batch's undo
+ *        takes back, a close excepted), still in effect, naming the same fact
+ *        (for a merge, the fact kept too), relation, link or preference
+ *        @p category (a pref_set's; else NULL)
+ * @param blocked 0, MEMORY_CONSOLIDATION_BLOCKED (its own batch's only) or
+ *        MEMORY_CONSOLIDATION_BLOCKED_LATER
+ * @param out When a later batch's: those batches, nearest first, into its
+ *        blocked_by (may be NULL)
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_consolidation_later_work_locked(int user_id,
+                                              const memory_consolidation_op_row_t *o,
+                                              const char *category,
+                                              int *blocked,
+                                              memory_consolidation_undone_t *out);
+
+/**
+ * @brief Undo op @p op_id of batch @p batch_id, with the later ops of its batch
+ *        that landed on its fact (a merge into it, a replace by it), the last
+ *        first
  *
- * In one transaction: the row the op changed is checked against what the op
- * left (its post-image) and put back as it was before (its pre-image); the op
- * becomes undone.  Anything else changed it since (a later batch, a merge
- * onto an added fact, another conversation teaching it), and nothing is done:
- * the op is marked stale.  Records no forgotten row.  The caller holds the
- * user's extraction and marks the removal (memory_consolidation_undo.c).
+ * In one transaction, all of it or nothing: each op's row is checked against
+ * what the op left (its post-image) and put back as it was before (its
+ * pre-image); each becomes undone.  Anything else changed one since (a merge
+ * onto an added fact from outside the record, another conversation teaching
+ * it), and nothing is done: that op is marked stale.  Later work still
+ * standing on one (a later batch's restatement, a merge into it not undone),
+ * and nothing is done or marked.  Records no forgotten row.  The caller holds
+ * the user's extraction and marks the removal (memory_consolidation_undo.c).
  *
+ * @param undone What was undone, or the op found changed, and the later batches
+ *        blocking it (may be NULL)
  * @return MEMORY_DB_SUCCESS (undone, now or before), MEMORY_CONSOLIDATION_STALE,
+ *         MEMORY_CONSOLIDATION_BLOCKED, MEMORY_CONSOLIDATION_BLOCKED_LATER,
  *         MEMORY_CONSOLIDATION_NOTHING, MEMORY_DB_NOT_FOUND (no such op of that
  *         batch and user) or MEMORY_DB_FAILURE (nothing done)
  */
 int memory_db_consolidation_undo_op(int user_id,
                                     int64_t batch_id,
                                     int64_t op_id,
-                                    memory_consolidation_undo_effect_t *effect);
+                                    memory_consolidation_undo_effect_t *effect,
+                                    memory_consolidation_undone_t *undone);
 
 /**
  * @brief The ops a whole-batch undo takes, in the order to undo them (the
- *        last applied first): applied and undoable
+ *        last applied first): applied (or found changed before) and undoable
  * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND (no such batch of the user)
  *         or MEMORY_DB_FAILURE
  */

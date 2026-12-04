@@ -37,9 +37,12 @@ const char **audio_decoder_get_extensions(void) {
    static const char *ext[] = { ".flac", NULL };
    return ext;
 }
-int audio_decoder_get_metadata(const char *path, audio_metadata_t *metadata) {
+int audio_decoder_get_metadata(const char *path,
+                               audio_metadata_t *metadata,
+                               audio_picture_t *picture) {
    (void)path;
    (void)metadata;
+   (void)picture;
    return 0;
 }
 
