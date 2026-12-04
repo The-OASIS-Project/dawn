@@ -1956,15 +1956,33 @@ Delete a specific memory fact.
 {
    "type": "delete_memory_fact",
    "payload": {
-      "fact_id": 5
+      "fact_id": 5,
+      "no_near": false
    }
 }
 ```
+`no_near` (optional, default `false`): list no similar memories in the response. The client sends it
+for a forget made from the review of the similar memories an earlier forget kept, so one forget doesn't
+lead to the next.
+
 Response: `delete_memory_fact_response` with `success`, the `fact_id` asked for, and `error` on failure ("Memory is still being
 saved; try again in a moment" while an extraction for the user runs past the wait; "Memory is busy with
-another change; try again shortly" when the user already has several deletes running). The duplicates
-merged into it are deleted with it; the values it replaced are current again: `restored_count` says how
-many, `restored` lists the text of the first few. It runs on a worker.
+another change; try again shortly" when the user already has several deletes running). The fields below
+mean something only when `success` is true (a forget that failed changed nothing: counts are 0, lists
+empty):
+
+- The duplicates merged into it are deleted with it, and so is every other stored fact of the user in the
+  same words (case, spacing and punctuation aside), current or an older value, with its own duplicates.
+  `copies` says how many such facts went; `copy_ids` lists the ids of the first few (up to 8): when
+  `copies` is larger, the client reloads what it shows.
+- The values they replaced are current again: `restored_count` says how many, `restored` lists the text
+  of the first few.
+- `near` lists the current memories similar to it (embedding cosine 0.70 or more) that were kept, nearest
+  first, at most 12, as `{ "id", "text", "kind" }` (`kind`: how it was learned, as the Facts list shows
+  it, e.g. `"told, outside"`; absent when there is no word for it). `near_more` says about how many more
+  similar ones there were. Both are left out when `no_near` was sent.
+
+It runs on a worker.
 
 #### `list_memory_superseded`
 The caller's merged or replaced facts (recall no longer shows them), newest first, at most 50.

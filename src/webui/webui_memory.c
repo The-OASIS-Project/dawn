@@ -358,8 +358,13 @@ void handle_delete_memory_fact(ws_connection_t *conn, struct json_object *payloa
       json_object_put(response);
       return;
    }
+   /* A forget from the review of the close facts another forget kept lists
+    * none of its own: one forget doesn't lead to the next. */
+   json_object *no_near = NULL;
+   const bool from_review = json_object_object_get_ex(payload, "no_near", &no_near) &&
+                            json_object_get_boolean(no_near);
    /* Waits out the user's running extraction, so it runs on a worker. */
-   webui_forget_memory_fact(conn, json_object_get_int64(id_obj));
+   webui_forget_memory_fact(conn, json_object_get_int64(id_obj), from_review);
 }
 
 /* =============================================================================
