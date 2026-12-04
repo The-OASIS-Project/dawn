@@ -19,7 +19,8 @@
  * part of the project and are adopted by the project author(s).
  *
  * Unit tests for the album art thumbnail pass (music_art_thumb.c): covers get
- * both sizes as JPEGs (PNGs with transparency), a small one keeps its size, an
+ * every size as JPEGs (PNGs with transparency), a cover with some sizes gets
+ * the rest, a small one keeps its size, an
  * oversized, too-large-to-decode, corrupt or EXIF-rotated one gets none, WebP
  * and GIF are skipped, the stop flag is honoured.  Covers are made with MuPDF
  * and libjpeg here, and thumbnails decoded with MuPDF.
@@ -32,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -112,7 +114,7 @@ static bool thumb_size(const char *name, int size, int *w, int *h) {
    return thumb_size_ext(name, size, w, h, NULL);
 }
 
-static void test_both_sizes(void) {
+static void test_every_size(void) {
    char name[MUSIC_ART_NAME_MAX];
    cover_png(600, 400, name);
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumbs_make(NULL));
@@ -125,6 +127,9 @@ static void test_both_sizes(void) {
    TEST_ASSERT_TRUE(thumb_size(name, MUSIC_ART_THUMB_LARGE, &w, &h));
    TEST_ASSERT_EQUAL_INT(128, w);
    TEST_ASSERT_EQUAL_INT(85, h);
+   TEST_ASSERT_TRUE(thumb_size(name, MUSIC_ART_THUMB_XLARGE, &w, &h));
+   TEST_ASSERT_EQUAL_INT(256, w);
+   TEST_ASSERT_EQUAL_INT(171, h);
 
    /* Made once: a second pass finds nothing to do and leaves them */
    int before = test_count_files(s_cache);
@@ -142,6 +147,31 @@ static void test_small_cover_keeps_its_size(void) {
    TEST_ASSERT_EQUAL_INT(30, h);
    TEST_ASSERT_TRUE(thumb_size(name, MUSIC_ART_THUMB_LARGE, &w, &h));
    TEST_ASSERT_EQUAL_INT(40, w);
+   TEST_ASSERT_TRUE(thumb_size(name, MUSIC_ART_THUMB_XLARGE, &w, &h));
+   TEST_ASSERT_EQUAL_INT(40, w);
+}
+
+/* A cover that has some sizes (an install upgraded to a new size) gets the
+ * missing one, and keeps the files it had */
+static void test_new_size_added(void) {
+   char name[MUSIC_ART_NAME_MAX];
+   cover_png(600, 400, name);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumbs_make(NULL));
+   char kept[PATH_MAX], gone[PATH_MAX];
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_find(name, MUSIC_ART_THUMB_SMALL, kept,
+                                                       sizeof(kept), NULL));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_find(name, MUSIC_ART_THUMB_XLARGE, gone,
+                                                       sizeof(gone), NULL));
+   struct stat before, after;
+   TEST_ASSERT_EQUAL_INT(0, stat(kept, &before));
+   TEST_ASSERT_EQUAL_INT(0, unlink(gone));
+
+   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumbs_make(NULL));
+   int w = 0, h = 0;
+   TEST_ASSERT_TRUE(thumb_size(name, MUSIC_ART_THUMB_XLARGE, &w, &h));
+   TEST_ASSERT_EQUAL_INT(256, w);
+   TEST_ASSERT_EQUAL_INT(0, stat(kept, &after));
+   TEST_ASSERT_EQUAL_UINT64(before.st_ino, after.st_ino); /* not rewritten */
 }
 
 /* A cover declaring more than the side limit is refused from its header */
@@ -352,6 +382,10 @@ static void test_jpeg_cover(void) {
    TEST_ASSERT_EQUAL_STRING("jpg", ext);
    TEST_ASSERT_EQUAL_INT(128, w);
    TEST_ASSERT_EQUAL_INT(77, h); /* 601 * 128 / 999, rounded */
+   TEST_ASSERT_TRUE(thumb_size_ext(name, MUSIC_ART_THUMB_XLARGE, &w, &h, &ext));
+   TEST_ASSERT_EQUAL_STRING("jpg", ext);
+   TEST_ASSERT_EQUAL_INT(256, w);
+   TEST_ASSERT_EQUAL_INT(154, h); /* 601 * 256 / 999, rounded */
 }
 
 /* A JPEG whose EXIF data says to rotate it gets no thumbnails (they would be
@@ -392,8 +426,9 @@ static void test_stop_flag(void) {
 
 int main(void) {
    UNITY_BEGIN();
-   RUN_TEST(test_both_sizes);
+   RUN_TEST(test_every_size);
    RUN_TEST(test_small_cover_keeps_its_size);
+   RUN_TEST(test_new_size_added);
    RUN_TEST(test_oversized_refused);
    RUN_TEST(test_webp_skipped);
    RUN_TEST(test_decode_budget);

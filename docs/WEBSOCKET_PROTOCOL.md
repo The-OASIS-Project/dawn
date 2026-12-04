@@ -109,6 +109,7 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `music_art_size_256` | 2026-12-04 | `GET /api/music/art/<art>` also takes `?size=256`, with the same rules as 64 and 128 (see Music, Album art). Each thumbnail size added later gets a flag of its own, `music_art_size_<n>`, and that prefix means nothing else: the sizes a daemon makes are 64 and 128 (with `music_art_sizes`) plus each `n` of a `music_art_size_<n>` flag. Without it, a daemon with `music_art_sizes` treats `size=256` as an unknown size (the full cover, cached for an hour): ask only for the sizes it advertises. |
 | `music_art_sizes` | 2026-12-02 | `GET /api/music/art/<art>` takes `?size=64` or `?size=128`: that thumbnail (longest edge at most that size, never upscaled), or the cover itself where its file is smaller, once the daemon has made it (see Music, Album art). Without it, a daemon ignores `size` and serves the full cover. |
 | `context_items` | 2026-12-01 | `context_injection` and `load_conversation_response` carry `context_items`, every memory item the model's context holds for the conversation, and the daemon pushes `context_items_changed` when that set changes without a turn (see Server Messages, `context_items_changed`). Without it, only the items of the latest `context_injection` are known. |
 | `memory_graph` | 2026-11-30 | The daemon answers `get_memory_graph` (the user's memory as ids and links; `MEMORY_DISABLED` while memory is off) and pushes `memory_graph_changed` and `memory_learned` (see Memory Management, Memory graph); `memory_batch` carries `change`, and its ops with a fact carry `subject_entity_id`. Without it, read the panel's lists and treat a `memory_batch` as "something changed". |
@@ -5553,7 +5554,12 @@ changes whenever the picture does.
   was replaced or its tracks removed); show no cover then.
 - An album item's cover is its playing copy's, else another copy's of the same album.
 - **Thumbnails** (feature `music_art_sizes`): add `?size=64` (list rows) or `?size=128`
-  (a small now-playing slot), alongside `app=` as `&size=`. The reply is the thumbnail,
+  (a small now-playing slot), and `?size=256` where the daemon also advertises
+  `music_art_size_256` (rows on a 3x-4x phone at ~48 dp), alongside `app=` as
+  `&size=`. The sizes a daemon makes are 64 and 128, plus each `n` of a
+  `music_art_size_<n>` flag it advertises. Ask for the smallest of them at least as
+  large as the slot's pixels; a size the daemon doesn't advertise isn't one, so a
+  larger slot takes the full cover. The reply is the thumbnail,
   cached for good: at most that size on its longest edge, aspect kept, never upscaled, a
   JPEG, or a PNG where the cover has transparency. Where the cover's own file is smaller
   than its thumbnail, the reply is the cover itself (also for good), which can be larger
