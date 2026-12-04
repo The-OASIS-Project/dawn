@@ -40,9 +40,22 @@ extern "C" {
 /** An art name, "<hash>.<ext>", with its NUL */
 #define MUSIC_ART_NAME_MAX 40
 
-/** Thumbnail sizes, in pixels on the longest edge (served with ?size=) */
+/** Thumbnail sizes, in pixels on the longest edge (served with ?size=).  The
+ *  list of them is music_art_thumb_sizes (music_art.c); a new size is a
+ *  constant, an entry there, MUSIC_ART_THUMB_MAX if it is the largest, and a
+ *  feature flag music_art_size_<n> (clients ask only for sizes advertised). */
 #define MUSIC_ART_THUMB_SMALL 64
 #define MUSIC_ART_THUMB_LARGE 128
+#define MUSIC_ART_THUMB_XLARGE 256
+/** The largest size: every cover is decoded to at least this, so raising it
+ *  raises every cover's decode cost (a 1000 px JPEG decodes at 250 for 128,
+ *  500 for 256, whole for 512) */
+#define MUSIC_ART_THUMB_MAX MUSIC_ART_THUMB_XLARGE
+/** How many sizes there are */
+#define MUSIC_ART_THUMB_COUNT 3
+
+/** The thumbnail sizes, smallest first */
+extern const int music_art_thumb_sizes[MUSIC_ART_THUMB_COUNT];
 
 /** music_art_from_folder(): the folder has no cover */
 #define MUSIC_ART_NONE 2
@@ -158,7 +171,8 @@ int music_art_read(const char *name, uint8_t **data_out, size_t *len_out);
 int music_art_sweep(const char *const *in_use, size_t count, int *removed_out);
 
 /**
- * @brief Whether @p size is a thumbnail size (MUSIC_ART_THUMB_SMALL or _LARGE)
+ * @brief Whether @p size is a thumbnail size (MUSIC_ART_THUMB_SMALL, _LARGE or
+ *        _XLARGE)
  *
  * @param size A size in pixels
  */
