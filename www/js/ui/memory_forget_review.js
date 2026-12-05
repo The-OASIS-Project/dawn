@@ -186,9 +186,14 @@
          if (btn) btn.disabled = false;
          return;
       }
-      const copies = (Array.isArray(payload.copy_ids) ? payload.copy_ids : [])
-         .map((id) => rowOf(body, id))
-         .filter(Boolean);
+      /* More copies went than the reply names: which rows are still stored
+       * is unknown, and a row for one that went would only fail. */
+      const named = Array.isArray(payload.copy_ids) ? payload.copy_ids : [];
+      if ((payload.copies || 0) > named.length) {
+         close();
+         return;
+      }
+      const copies = named.map((id) => rowOf(body, id)).filter(Boolean);
       const focused = document.activeElement;
       const wasHere =
          !focused ||

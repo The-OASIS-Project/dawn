@@ -985,7 +985,7 @@ int memory_db_fact_forget_named(int64_t fact_id,
       if (n_named > 0) {
          memcpy(skip + p.n, named, (size_t)n_named * sizeof(*skip));
       }
-      qsort(skip, (size_t)(p.n + n_named), sizeof(*skip), id_cmp);
+      qsort(skip, (size_t)p.n + (size_t)n_named, sizeof(*skip), id_cmp);
       forget_near_scan(user_id, ids, p.n, skip, p.n + n_named, near, &p.n_near, &p.near_more);
       p.facts = facts;
       if (out) {
