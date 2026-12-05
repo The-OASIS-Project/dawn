@@ -41,6 +41,7 @@
 #include "logging.h"
 #include "memory/memory_db.h"
 #include "memory/memory_embeddings.h"
+#include "utils/string_utils.h"
 
 /* Shares of the node budget, in percent: each kind's floor, passed on to the
  * next when unused (memory_graph_build). */
@@ -69,6 +70,8 @@ _Static_assert(GRAPH_SHARE_ENTITIES_PCT + GRAPH_SHARE_FACTS_PCT + GRAPH_SHARE_SU
 typedef struct {
    int64_t id;
    int64_t last_seen;
+   char name[MEMORY_ENTITY_NAME_MAX];
+   char type[MEMORY_ENTITY_TYPE_MAX];
    bool self;
    int facts; /* live facts on it */
    int rels;  /* open relations with it at either end */
@@ -164,13 +167,22 @@ static sqlite3_stmt *prepare_locked(const char *sql, int user_id) {
    return st;
 }
 
+/* A name or type into a fixed field, never cut inside a character. */
+static void copy_label(char *dst, size_t size, const char *src) {
+   if (safe_strncpy(dst, src, size) >= size) {
+      utf8_trim_incomplete(dst);
+   }
+}
+
+/* What these reads count as live, memory_items.c's by-id reads count too: a
+ * change to one changes the other. */
 static int read_entities_locked(int user_id, store_t *s) {
    /* The user's own entity can be an alias (a soft link leaves is_user_self on
     * it): its canonical entity is then the user. */
    sqlite3_stmt *st = prepare_locked(
        "SELECT e.id, e.is_user_self OR EXISTS (SELECT 1 FROM memory_entities a "
        "WHERE a.user_id = e.user_id AND a.canonical_id = e.id AND a.is_user_self = 1), "
-       "COALESCE(e.last_seen, e.first_seen, 0) FROM memory_entities e "
+       "COALESCE(e.last_seen, e.first_seen, 0), e.name, e.entity_type FROM memory_entities e "
        "WHERE e.user_id = ?1 AND e.canonical_id IS NULL ORDER BY e.id",
        user_id);
    if (!st) {
@@ -188,6 +200,8 @@ static int read_entities_locked(int user_id, store_t *s) {
       e->id = sqlite3_column_int64(st, 0);
       e->self = sqlite3_column_int(st, 1) != 0;
       e->last_seen = sqlite3_column_int64(st, 2);
+      copy_label(e->name, sizeof(e->name), (const char *)sqlite3_column_text(st, 3));
+      copy_label(e->type, sizeof(e->type), (const char *)sqlite3_column_text(st, 4));
    }
    sqlite3_finalize(st);
    return rc == SQLITE_DONE ? SUCCESS : FAILURE;
@@ -1022,6 +1036,8 @@ static int fill_graph(const store_t *s, const pick_t *p, memory_graph_t *g) {
       const ent_row_t *e = &s->ents[p->ent_order[k]];
       memory_graph_entity_t *o = &g->entities[g->n_entities++];
       o->id = e->id;
+      memcpy(o->name, e->name, sizeof(o->name));
+      memcpy(o->entity_type, e->type, sizeof(o->entity_type));
       o->self = e->self;
       o->fact_count = e->facts;
       o->fact_off = off;

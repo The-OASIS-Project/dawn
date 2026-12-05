@@ -19,7 +19,9 @@
  * The memory graph: the shape of one user's memory as ids and links, for a
  * client to draw.  Canonical entities, the facts the Memory panel lists, the
  * summaries, the open relations between two entities, and for each node
- * nothing links, its nearest neighbour by embedding.  No text: ids only.
+ * nothing links, its nearest neighbour by embedding.  Ids only, but for each
+ * entity's name and type (a label); fact and summary text is read by id
+ * (memory_items.h).
  *
  * When the store is larger than the request's node budget, a selection is
  * sent (memory_graph_build says which).  A version, moved on by every change
@@ -36,6 +38,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include "memory/memory_types.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,7 +75,9 @@ typedef enum {
 
 typedef struct {
    int64_t id;
-   bool self;      /**< the user's own entity */
+   char name[MEMORY_ENTITY_NAME_MAX];        /**< as shown; cut on a character */
+   char entity_type[MEMORY_ENTITY_TYPE_MAX]; /**< as stored ("person", ...) */
+   bool self;                                /**< the user's own entity */
    int fact_count; /**< its live facts, all of them (not only those sent) */
    int fact_off;   /**< its sent facts: memory_graph_t.entity_fact_ids[fact_off..] */
    int fact_n;

@@ -88,6 +88,10 @@ static const char *const s_features[] = {
     * daemon pushes memory_graph_changed and memory_learned; memory_batch
     * carries change, and its fact ops subject_entity_id. */
    "memory_graph",
+   /* get_memory_graph_response's entities carry name and entity_type, and
+    * get_memory_items reads up to 50 graph items (entity, fact, summary,
+    * relation) by item id. */
+   "memory_items",
    /* context_injection and load_conversation_response carry context_items,
     * every memory item the model's context holds for the conversation, and
     * context_items_changed pushes the set when it changes without a turn. */

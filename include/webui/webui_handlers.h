@@ -391,6 +391,12 @@ void handle_restore_memory_fact(ws_connection_t *conn, struct json_object *paylo
 void handle_get_memory_graph(ws_connection_t *conn, struct json_object *payload);
 
 /**
+ * @brief get_memory_items: the text and details of up to MEMORY_ITEMS_MAX
+ *        graph items by id, read inline (memory_items.h)
+ */
+void handle_get_memory_items(ws_connection_t *conn, struct json_object *payload);
+
+/**
  * @brief What memory learned per consolidation batch, newest first, a page at
  *        a time (webui_memory_batches.c; payload: optional conversation_id,
  *        before_batch_id, limit)
