@@ -974,7 +974,7 @@ static char *fact_delete_text(int64_t fact_id, int user_id) {
 /* The fact's relations and the entities they name, in the caller's
  * savepoint: noted (fact_delete_entities), then deleted or moved on.  The
  * sqlite3_step result. */
-static int fact_delete_relations_locked(int user_id, int64_t fact_id) {
+static int fact_delete_relations_locked(int user_id, int64_t fact_id, bool all_relations) {
    /* The relations the fact stated go with it: fact_id is ON DELETE SET NULL,
     * and an edge left with no fact behind it keeps bringing back what was
     * forgotten (graph retrieval, per-turn context).  So do the entities only
@@ -996,7 +996,8 @@ static int fact_delete_relations_locked(int user_id, int64_t fact_id) {
    /* A relation another conversation also taught stays: moved to the fact this
     * one was merged into, which says the same (a replaced value's newer fact
     * doesn't), or left with no fact.  "Another" is any conversation but this
-    * fact's and those of the facts it was merged into. */
+    * fact's and those of the facts it was merged into.  Unless the user is
+    * withdrawing what the fact said (@p all_relations): then every one goes. */
    if (rc == SQLITE_DONE) {
       rc = memory_db_internal_exec_locked(
           "WITH RECURSIVE up(id, depth) AS (SELECT ?2, 0 UNION SELECT f.superseded_by, "
@@ -1007,9 +1008,9 @@ static int fact_delete_relations_locked(int user_id, int64_t fact_id) {
           "id FROM up) UNION SELECT source_conversation_id FROM memory_facts WHERE id IN (SELECT "
           "id FROM up) AND source_conversation_id IS NOT NULL) "
           "DELETE FROM memory_relations WHERE user_id = ?1 AND fact_id = ?2 "
-          "AND " MEMORY_ROW_TAUGHT_ONLY_BY("memory_relations", "memory_relation_sources",
-                                           "relation_id", "(SELECT c FROM src)"),
-          user_id, fact_id, 0);
+          "AND (?3 OR " MEMORY_ROW_TAUGHT_ONLY_BY("memory_relations", "memory_relation_sources",
+                                                  "relation_id", "(SELECT c FROM src)") ")",
+          user_id, fact_id, all_relations);
    }
    if (rc == SQLITE_DONE) {
       rc = memory_db_internal_exec_locked(
@@ -1041,6 +1042,7 @@ static int fact_delete_entities_locked(int user_id, int64_t fact_id, int *gone_o
 int memory_db_internal_fact_delete_locked(int user_id,
                                           int64_t fact_id,
                                           const char *stems,
+                                          bool all_relations,
                                           int *entities_gone,
                                           bool *deleted) {
    *entities_gone = 0;
@@ -1050,7 +1052,7 @@ int memory_db_internal_fact_delete_locked(int user_id,
       return MEMORY_DB_FAILURE;
    }
    (void)memory_db_internal_fts5_delete_fact_locked(fact_id, stems);
-   int rc = fact_delete_relations_locked(user_id, fact_id);
+   int rc = fact_delete_relations_locked(user_id, fact_id, all_relations);
    if (rc == SQLITE_DONE) {
       sqlite3_stmt *stmt = s_db.stmt_memory_fact_delete;
       sqlite3_reset(stmt);
@@ -1094,8 +1096,8 @@ int memory_db_fact_delete(int64_t fact_id, int user_id) {
    AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
    int ents_gone = 0;
    bool deleted = false;
-   const int rc = memory_db_internal_fact_delete_locked(user_id, fact_id, fact_stems, &ents_gone,
-                                                        &deleted);
+   const int rc = memory_db_internal_fact_delete_locked(user_id, fact_id, fact_stems, false,
+                                                        &ents_gone, &deleted);
    AUTH_DB_UNLOCK();
 
    if (rc != MEMORY_DB_SUCCESS) {
@@ -1436,8 +1438,8 @@ static int prune_delete(int user_id,
       for (int i = pos; ok && i < end; i++) {
          int gone = 0;
          bool was = false;
-         ok = memory_db_internal_fact_delete_locked(user_id, ids[i], stems[i], &gone, &was) ==
-              MEMORY_DB_SUCCESS;
+         ok = memory_db_internal_fact_delete_locked(user_id, ids[i], stems[i], false, &gone,
+                                                    &was) == MEMORY_DB_SUCCESS;
          chunk_deleted += was;
          chunk_gone += gone;
       }

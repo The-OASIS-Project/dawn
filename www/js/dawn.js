@@ -427,6 +427,10 @@
                if (window.DawnMemoryBatches) {
                   DawnMemoryBatches.handleReconnect();
                }
+               // A Forget sent from the review dialog may have lost its answer.
+               if (window.DawnMemoryForgetReview) {
+                  DawnMemoryForgetReview.handleReconnect();
+               }
                // Recover conversation-list changes missed while the socket was
                // down (the list-changed frame is never replayed). Diffs into the
                // consent pill rather than reordering under the user; on first

@@ -301,7 +301,7 @@ static int undo_added(int user_id,
    }
    int entities_gone = 0;
    bool deleted = false;
-   if (memory_db_internal_fact_delete_locked(user_id, r->row.fact_id, stems, &entities_gone,
+   if (memory_db_internal_fact_delete_locked(user_id, r->row.fact_id, stems, false, &entities_gone,
                                              &deleted) != MEMORY_DB_SUCCESS) {
       return MEMORY_DB_FAILURE;
    }

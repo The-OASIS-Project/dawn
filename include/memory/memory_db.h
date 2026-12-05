@@ -403,42 +403,107 @@ void memory_db_release_statements_locked(void);
 /** Facts a forget reports bringing back (memory_forget_result_t). */
 #define MEMORY_FORGET_RESTORED_MAX 4
 
-/** What memory_db_fact_forget did besides deleting the fact. */
+/** Copies a forget names by id (memory_forget_result_t); more are counted. */
+#define MEMORY_FORGET_COPY_IDS_MAX 8
+
+/** Close facts a forget reports, nearest first (memory_forget_result_t): what
+ *  one embedding band scan returns (MEMORY_BAND_NEIGHBORS_MAX). */
+#define MEMORY_FORGET_NEAR_MAX 12
+
+/** Whether @p id is among the first @p n of @p ids. */
+static inline bool memory_ids_have(const int64_t *ids, int n, int64_t id) {
+   for (int i = 0; ids && i < n; i++) {
+      if (ids[i] == id) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/** What memory_db_fact_forget did besides deleting the fact.  Nothing a
+ *  failed forget did: all zero then. */
 typedef struct {
-   int merged;                                       /* merged duplicates deleted with it */
-   int restored;                                     /* values it had replaced, current again */
+   int merged; /* deleted with them, merged into another fact that went */
+   int copies; /* deleted with them, in the words of another that went, merged into none that went
+                */
+   int64_t copy_ids[MEMORY_FORGET_COPY_IDS_MAX];     /* the first of them */
+   int restored;                                     /* values they had replaced, current again */
    int64_t restored_ids[MEMORY_FORGET_RESTORED_MAX]; /* the first of them */
+   int near;                                         /* close facts kept, in near_ids */
+   int near_more;                                    /* close facts past those, not named */
+   int64_t near_ids[MEMORY_FORGET_NEAR_MAX];         /* nearest first */
+   float near_scores[MEMORY_FORGET_NEAR_MAX];        /* each one's best cosine to what went */
 } memory_forget_result_t;
 
 /**
- * @brief Forget a fact: delete it and the duplicates merged into it, at any
- *        depth (deleting the keeper alone would bring them back as current),
- *        deepest first, the fact last, in one transaction; the values it, or
- *        one of those duplicates, replaced (MEMORY_SUPERSEDED_REPLACED) come
- *        back, as memory_db_fact_settle.c settles them: forgetting a new value
- *        is usually saying it was wrong.  A failure changes nothing.  Hold the user's extraction
- * around it (memory_forget_fact) so a merge can't land in between.
+ * @brief Forget a fact: delete it, every other fact of the user in the same
+ *        words (memory_text_fold: case, spacing and punctuation aside; a note's
+ *        gloss aside), current or not, and the duplicates merged into each, at
+ *        any depth (deleting the keeper alone would bring them back as
+ *        current), deepest first, in one transaction.  Every fact that goes
+ *        takes the facts in its own words in turn, with what was merged into
+ *        them, until nothing new is found, so a fact in the words of a merged
+ *        rewording goes too, whatever order the facts are reached in.  Only the same words go
+ *        without asking: embeddings score a changed value (another digit,
+ *        another day) above a true rewording, so closeness can't tell a copy.
+ *        The relations those facts stated go with them, whatever other
+ *        conversation also taught them.  What they had replaced
+ *        (MEMORY_SUPERSEDED_REPLACED), and what stays under them, is settled
+ *        by memory_db_fact_settle.c: an older value under a fact that stays
+ *        stays under it; one whose chain went is current again (forgetting a
+ *        new value is usually saying it was wrong).  A failure changes
+ *        nothing.  Hold the user's extraction around it (memory_forget_fact)
+ *        so a merge can't land in between.
  *
  * Each fact deleted is also kept as forgotten (memory_forgotten), so extracting
- * a conversation said before the forget doesn't learn it again.
+ * a conversation said before the forget doesn't learn it again.  The current
+ * facts at MEMORY_FORGOTTEN_CANDIDATE cosine or closer to one of the wordings
+ * that went are kept and reported in @p out, nearest first, for whoever asked
+ * to judge; what goes and a note's gloss never take a place among them.
  *
  * @param out What else it did (may be NULL)
  * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND, or MEMORY_DB_FAILURE (also
- *         when more than a few hundred facts were merged into it: nothing deleted)
+ *         when more than a few hundred facts would go: nothing deleted)
  */
 int memory_db_fact_forget(int64_t fact_id, int user_id, memory_forget_result_t *out);
 
 /**
- * @brief What memory_db_fact_forget would do, without doing it: how many
- *        merged duplicates go with the fact, how many values it replaced come
- *        back, and the first of those (the confirm a user sees)
+ * @brief memory_db_fact_forget for one of several facts a caller forgets
+ *        together: the facts in @p named are the caller's own, so one that
+ *        goes with @p fact_id isn't counted as a copy or a merged duplicate,
+ *        nor reported as close.
  *
- * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND, or MEMORY_DB_FAILURE (also
- *         when the merge tree is over what one forget takes)
+ * @param named   The facts the caller forgets (may include @p fact_id; may be NULL)
+ * @param n_named How many
  */
-int memory_db_fact_forget_preview(int64_t fact_id,
+int memory_db_fact_forget_named(int64_t fact_id,
+                                const int64_t *named,
+                                int n_named,
+                                int user_id,
+                                memory_forget_result_t *out);
+
+/**
+ * @brief What forgetting @p ids together would do, without doing it: how many
+ *        merged duplicates and copies go with them (each counted once,
+ *        none of @p ids among them), how many values they replaced come back,
+ *        and the first of those (the confirm a user sees)
+ *
+ * @param ids            The facts to forget
+ * @param n              How many
+ * @param user_id        Their owner
+ * @param merged         Out: merged duplicates that go with them
+ * @param copies         Out: other facts in their words that go with them
+ * @param restored       Out: values they replaced that come back
+ * @param first_restored Out: the first of those (0 for none)
+ * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND (none of @p ids is the
+ *         user's), or MEMORY_DB_FAILURE (also when the set is over what one
+ *         forget takes)
+ */
+int memory_db_fact_forget_preview(const int64_t *ids,
+                                  int n,
                                   int user_id,
                                   int *merged,
+                                  int *copies,
                                   int *restored,
                                   int64_t *first_restored);
 

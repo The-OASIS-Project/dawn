@@ -57,6 +57,7 @@ typedef struct {
    int user_id;
    int64_t conv_id;
    conv_memory_op_t op;
+   bool no_near; /* a fact's forget: list no close facts (sent from their review) */
 } conv_memory_job_t;
 
 /* Users with a count or forget in flight.  One at a time per user: each can wait
@@ -213,13 +214,46 @@ static void forget_fact(const conv_memory_job_t *job, json_object *payload) {
    if (restored) {
       json_object_object_add(payload, "restored", restored);
    }
+   /* The copies in the same words that went with it (their ids, the first
+    * few: past those the client reloads what it shows), and the facts close
+    * to it that stay, for the user to review (nearest first), unless the
+    * forget came from that review. */
+   json_object_object_add(payload, "copies", json_object_new_int(fr.copies));
+   json_object *copy_ids = json_object_new_array();
+   for (int i = 0; copy_ids && i < fr.copies && i < MEMORY_FORGET_COPY_IDS_MAX; i++) {
+      json_object_array_add(copy_ids, json_object_new_int64(fr.copy_ids[i]));
+   }
+   if (copy_ids) {
+      json_object_object_add(payload, "copy_ids", copy_ids);
+   }
+   json_object *near = job->no_near ? NULL : json_object_new_array();
+   for (int i = 0; near && i < fr.near; i++) {
+      memory_fact_t fact;
+      if (memory_db_fact_get(fr.near_ids[i], job->user_id, &fact) == MEMORY_DB_SUCCESS) {
+         json_object *item = json_object_new_object();
+         if (item) {
+            json_object_object_add(item, "id", json_object_new_int64(fact.id));
+            json_object_object_add(item, "text", json_object_new_string(fact.fact_text));
+            const char *kind = memory_fact_kind_word(&fact);
+            if (kind) {
+               json_object_object_add(item, "kind", json_object_new_string(kind));
+            }
+            json_object_array_add(near, item);
+         }
+      }
+   }
+   if (near) {
+      json_object_object_add(payload, "near", near);
+      json_object_object_add(payload, "near_more", json_object_new_int(fr.near_more));
+   }
    if (rc == SUCCESS) {
       (void)session_withdraw_forgotten(job->user_id, false);
       memory_graph_changed_notify(job->user_id);
    }
-   OLOG_INFO("WebUI: User %d deleted memory fact %lld: %s (%d merged, %d brought back)",
+   OLOG_INFO("WebUI: User %d deleted memory fact %lld: %s (%d merged, %d copies, %d brought back, "
+             "%d close kept)",
              job->user_id, (long long)job->conv_id, rc == SUCCESS ? "done" : "not done", fr.merged,
-             fr.restored);
+             fr.copies, fr.restored, fr.near);
 }
 
 static void *conv_memory_worker(void *arg) {
@@ -306,7 +340,8 @@ typedef enum {
 /* Run @p op for @p conv_id on a detached worker. */
 static conv_memory_start_t start_conv_memory_job(ws_connection_t *conn,
                                                  int64_t conv_id,
-                                                 conv_memory_op_t op) {
+                                                 conv_memory_op_t op,
+                                                 bool no_near) {
    if (!conn->session) {
       return CONV_MEMORY_FAILED;
    }
@@ -322,6 +357,7 @@ static conv_memory_start_t start_conv_memory_job(ws_connection_t *conn,
    job->user_id = conn->auth_user_id;
    job->conv_id = conv_id;
    job->op = op;
+   job->no_near = no_near;
 
    pthread_t thread;
    pthread_attr_t attr;
@@ -355,7 +391,7 @@ static void send_error(ws_connection_t *conn, const char *type, int64_t conv_id,
 /* Count what was learned from @p conv_id (conversation_learned).  When the
  * count can't start, say so, so the client can ask again. */
 static void request_learned_count(ws_connection_t *conn, int64_t conv_id) {
-   const conv_memory_start_t st = start_conv_memory_job(conn, conv_id, CONV_MEMORY_COUNT);
+   const conv_memory_start_t st = start_conv_memory_job(conn, conv_id, CONV_MEMORY_COUNT, false);
    if (st == CONV_MEMORY_STARTED) {
       return;
    }
@@ -493,7 +529,7 @@ void handle_forget_conversation_memories(ws_connection_t *conn, struct json_obje
       send_error(conn, "forget_conversation_memories_response", conv_id, "Conversation not found");
       return;
    }
-   conv_memory_start_t st = start_conv_memory_job(conn, conv_id, CONV_MEMORY_FORGET);
+   conv_memory_start_t st = start_conv_memory_job(conn, conv_id, CONV_MEMORY_FORGET, false);
    if (st != CONV_MEMORY_STARTED) {
       send_error(conn, "forget_conversation_memories_response", conv_id,
                  st == CONV_MEMORY_BUSY ? "Still working on a previous request; try again shortly"
@@ -501,8 +537,9 @@ void handle_forget_conversation_memories(ws_connection_t *conn, struct json_obje
    }
 }
 
-void webui_forget_memory_fact(ws_connection_t *conn, int64_t fact_id) {
-   const conv_memory_start_t st = start_conv_memory_job(conn, fact_id, CONV_MEMORY_FORGET_FACT);
+void webui_forget_memory_fact(ws_connection_t *conn, int64_t fact_id, bool no_near) {
+   const conv_memory_start_t st = start_conv_memory_job(conn, fact_id, CONV_MEMORY_FORGET_FACT,
+                                                        no_near);
    if (st != CONV_MEMORY_STARTED) {
       /* The fact asked for, as the worker's reply carries it. */
       json_object *response = json_object_new_object();
@@ -523,7 +560,7 @@ void webui_forget_memory_fact(ws_connection_t *conn, int64_t fact_id) {
 }
 
 void webui_forget_all_memories(ws_connection_t *conn) {
-   const conv_memory_start_t st = start_conv_memory_job(conn, 0, CONV_MEMORY_FORGET_ALL);
+   const conv_memory_start_t st = start_conv_memory_job(conn, 0, CONV_MEMORY_FORGET_ALL, false);
    if (st != CONV_MEMORY_STARTED) {
       send_error(conn, "delete_all_memories_response", 0,
                  st == CONV_MEMORY_BUSY ? "Memory is busy with another change; try again shortly"

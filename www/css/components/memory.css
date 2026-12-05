@@ -618,6 +618,16 @@
    border-color: rgba(239, 68, 68, 0.5);
 }
 
+.btn-danger-small:focus-visible {
+   outline: 2px solid var(--accent);
+   outline-offset: 2px;
+}
+
+.btn-danger-small:disabled {
+   opacity: 0.5;
+   cursor: default;
+}
+
 /* =============================================================================
  * Loading State
  * ============================================================================= */
@@ -1798,6 +1808,18 @@
 
 .memory-merged-keeper {
    overflow-wrap: anywhere;
+}
+
+/* The similar memories a forget kept (memory_forget_review.js): the merged
+ * dialog's frame, a Forget on each row that keeps its size beside long text. */
+.memory-forget-review-forget {
+   flex: none;
+}
+
+@media (pointer: coarse) {
+   .memory-forget-review-forget {
+      min-height: 44px;
+   }
 }
 
 /* The search row's link to them (Facts tab only). */
