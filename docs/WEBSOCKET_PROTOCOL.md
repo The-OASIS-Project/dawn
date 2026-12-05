@@ -109,6 +109,7 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `memory_items` | 2026-12-05 | `get_memory_graph_response` entities carry `name` and `entity_type`, and the daemon answers `get_memory_items`, up to 50 graph items (entity, fact, summary, relation) by item id with their text and details (see Memory Management, Memory graph). Without it, show ids, or read the panel's lists. |
 | `music_art_size_256` | 2026-12-04 | `GET /api/music/art/<art>` also takes `?size=256`, with the same rules as 64 and 128 (see Music, Album art). Each thumbnail size added later gets a flag of its own, `music_art_size_<n>`, and that prefix means nothing else: the sizes a daemon makes are 64 and 128 (with `music_art_sizes`) plus each `n` of a `music_art_size_<n>` flag. Without it, a daemon with `music_art_sizes` treats `size=256` as an unknown size (the full cover, cached for an hour): ask only for the sizes it advertises. |
 | `music_art_sizes` | 2026-12-02 | `GET /api/music/art/<art>` takes `?size=64` or `?size=128`: that thumbnail (longest edge at most that size, never upscaled), or the cover itself where its file is smaller, once the daemon has made it (see Music, Album art). Without it, a daemon ignores `size` and serves the full cover. |
 | `context_items` | 2026-12-01 | `context_injection` and `load_conversation_response` carry `context_items`, every memory item the model's context holds for the conversation, and the daemon pushes `context_items_changed` when that set changes without a turn (see Server Messages, `context_items_changed`). Without it, only the items of the latest `context_injection` are known. |
@@ -2272,8 +2273,10 @@ of it) · `removed` (the batch is gone: always with `removed: true`, whatever re
 
 #### Memory graph
 
-With `memory_graph` advertised.  The shape of the user's memory, ids and links only (no text),
-for a client to draw; it reads the text it shows through the other memory requests.
+With `memory_graph` advertised.  The shape of the user's memory, ids and links (with
+`memory_items`, each entity's name and type too; no fact or summary text), for a client to draw;
+it reads the text it shows through `get_memory_items` (flag `memory_items`) or the other memory
+requests.
 
 ##### `get_memory_graph`
 ```json
@@ -2294,8 +2297,8 @@ request gets its own reply with its own `req`.
       "req": "g1",
       "version": "<opaque>",
       "truncated": true,
-      "entities":  [{"item_id": "entity:1", "self": true, "fact_count": 3709,
-                     "fact_ids": ["fact:8502"]}],
+      "entities":  [{"item_id": "entity:1", "name": "Alice", "entity_type": "person",
+                     "self": true, "fact_count": 3709, "fact_ids": ["fact:8502"]}],
       "facts":     [{"item_id": "fact:8502", "conversation_id": 2162}],
       "relations": [{"item_id": "relation:77", "a": "entity:412", "b": "entity:90",
                      "fact_id": "fact:9004", "conversation_id": 2162}],
@@ -2308,7 +2311,9 @@ request gets its own reply with its own `req`.
   (a fact or relation on an alias is reported on its canonical entity), every summary, and the
   open relations whose two ends are distinct entities in `entities` (a relation to a value, not
   an entity, is left out).
-- `entities`: the user's own entity first (`self: true`, only on it), then by rank.
+- `entities`: the user's own entity first (`self: true`, only on it), then by rank.  With
+  `memory_items`, each has `name` (the entity's label, at most 63 bytes) and `entity_type`
+  (as stored: `person`, `place`, ...).
   `fact_count` is the entity's true number of live facts, not how many are sent; `fact_ids`
   are its facts in `facts`.
 - `conversation_id` (facts, relations, summaries) and `fact_id` (relations) are left out when
@@ -2330,6 +2335,66 @@ request gets its own reply with its own `req`.
 Errors: `{success: false, error_code, error, req?}` with `error_code` `MEMORY_DISABLED`
 (`[memory] enabled` is off: never an empty graph), `BUSY` (too many requests wait for this
 user's build already, or too many users' builds run: ask again shortly) or `FAILED`.
+
+##### `get_memory_items`
+With `memory_items` advertised.  The text and details of graph items, by item id: what a client
+shows for the items it has focused.  Read-only (it counts no access).
+```json
+{"type": "get_memory_items", "payload": {"item_ids": ["entity:412", "fact:8502", "summary:31",
+ "relation:77"], "req": "i1"}}
+```
+- `item_ids`: 1 to 50 item ids as the graph sends them.  A repeat is answered once; an id
+  that isn't one (another prefix, a number with a sign or a leading zero, not a string) is
+  treated as missing.
+
+Answered at once:
+```json
+{
+   "type": "get_memory_items_response",
+   "payload": {
+      "success": true,
+      "req": "i1",
+      "items": [
+         {"item_id": "entity:412", "kind": "entity", "name": "Bob", "canonical_name": "bob",
+          "entity_type": "person", "is_user_self": false, "mention_count": 14,
+          "first_seen": 1784000000, "last_seen": 1791000000, "alias_count": 1},
+         {"item_id": "fact:8502", "kind": "fact", "fact_text": "Bob works at the lab",
+          "confidence": 0.9, "source": "explicit", "learned": "told", "created_at": 1790000000,
+          "last_accessed": 0, "access_count": 0, "conversation_id": 2162,
+          "subject": "entity:412"},
+         {"item_id": "summary:31", "kind": "summary", "summary": "Planned the trip.",
+          "topics": "travel, family", "created_at": 1790000000, "message_count": 12,
+          "conversation_id": 2162},
+         {"item_id": "relation:77", "kind": "relation", "relation": "works_at",
+          "a": "entity:412", "b": "entity:90", "fact_id": "fact:9004", "confidence": 0.8,
+          "mention_count": 3}
+      ]
+   }
+}
+```
+- One item per id that names a live item of the logged-in user, in the request's order.  An
+  id that is missing, another user's or no longer live is left out: read the graph again (its
+  push is on its way).  Live is what the graph sends: a canonical entity (an entity merged or
+  linked into another since is left out), a fact the Memory panel lists, any summary, an open
+  relation between two distinct entities.  Nothing found is `success: true` with `items: []`.
+- entity: `name` is its label (show this; `canonical_name` is the lowercased form DAWN matches
+  on).  `is_user_self`, `mention_count`, `first_seen`, `last_seen` take its aliases into
+  account; `alias_count` is how many entities are linked into it.  Its relations come with the
+  graph.
+- fact: `fact_text` whole.  `source` is how it was stored, raw; `learned` how the Memory panel
+  says it was learned (`told`, `inferred`, `imported`, `noted`, `remembered on request`,
+  `world`, with `, outside` after it when the batch that learned it read outside text), absent
+  when none applies.  `conversation_id` (where it was learned) and `subject` (the canonical
+  entity it is about) are left out when there is none.
+- summary: `summary` whole (a few hundred bytes to about 2 KB); `topics` a comma-separated
+  string; `conversation_id` left out when its conversation is gone.
+- relation: `relation` is the predicate; `a` and `b` its canonical ends, as in the graph;
+  `fact_id` the fact it came from while that fact is live, else left out; `valid_from` (Unix
+  seconds) only when set.
+
+Errors: `{success: false, error_code, error, req?}` with `error_code` `MEMORY_DISABLED`
+(`[memory] enabled` is off), `INVALID_PARAM` (`item_ids` missing, not an array, empty or longer
+than 50) or `FAILED`.
 
 ##### `memory_graph_changed` (push)
 ```json
@@ -5876,6 +5941,7 @@ Satellites also receive the same streaming messages as WebUI clients:
 | `list_memory_superseded` | `list_memory_superseded_response` |
 | `restore_memory_fact` | `restore_memory_fact_response` |
 | `get_memory_graph` | `get_memory_graph_response` (when the build ends) |
+| `get_memory_items` | `get_memory_items_response` |
 | `list_memory_batches` | `list_memory_batches_response` |
 | `undo_memory_batch` | `undo_memory_batch_response` (when the worker ends) |
 | `keep_memory_op` | `keep_memory_op_response` (when the worker ends) |
@@ -5995,7 +6061,7 @@ All `*_response` messages follow a common pattern:
 | `src/webui/webui_messaging.c` | Messaging channels |
 | `src/webui/webui_always_on.c` | Always-on voice (server-side VAD and wake word) |
 | `src/webui/webui_memory_batches.c` | What memory learned per batch: list, undo, keep (the Learned tab, the marker) |
-| `src/webui/webui_memory_graph.c` | The memory graph read and its pushes (`memory_graph_changed`, `memory_learned`) |
+| `src/webui/webui_memory_graph.c` | The memory graph read, `get_memory_items`, and the pushes (`memory_graph_changed`, `memory_learned`) |
 | `src/webui/webui_admin.c` | User management (CRUD, unlock) |
 | `src/webui/webui_session.c` | Session list and revocation |
 | `src/webui/webui_settings.c` | Personal user settings |

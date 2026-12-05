@@ -3562,6 +3562,16 @@ dawn_add_unit_test(test_memory_graph
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# Memory items by id (get_memory_items) on a real schema: each kind's fields,
+# owner scoping, only live items, order, repeats and malformed ids.
+dawn_add_unit_test(test_memory_items
+   SOURCES test_memory_items.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+           ${SRC_ROOT}/src/memory/memory_items.c
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
+   LABEL   ci)
+
 # Memory extraction end to end with a fake model: the real trigger, thread,
 # history loader and recovery pass on a real schema.  The model call is
 # wrapped, so no request leaves the process.  A wrap reaches calls from

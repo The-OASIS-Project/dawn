@@ -20,7 +20,8 @@
  * service thread by memory_graph_submit, answered to each asking tab with its
  * own req), and the pushes that say it changed: memory_graph_changed and
  * memory_learned (strong overrides of the no-ops in memory_db_consolidation.c).
- * Ids only: no memory text leaves here.
+ * The graph is ids and each entity's name and type; get_memory_items reads the
+ * text and details of the items it names (memory_items.h).
  */
 
 #include <json-c/json.h>
@@ -32,6 +33,7 @@
 #include "core/session_manager.h"
 #include "logging.h"
 #include "memory/memory_graph.h"
+#include "memory/memory_items.h"
 #include "webui/webui_handlers.h"
 #include "webui/webui_internal.h"
 #include "webui/webui_protocol.h"
@@ -82,6 +84,8 @@ static json_object *graph_payload(const memory_graph_t *g) {
       const memory_graph_entity_t *e = &g->entities[i];
       json_object *o = json_object_new_object();
       json_object_object_add(o, "item_id", item_id("entity", e->id));
+      json_object_object_add(o, "name", json_object_new_string(e->name));
+      json_object_object_add(o, "entity_type", json_object_new_string(e->entity_type));
       if (e->self) {
          json_object_object_add(o, "self", json_object_new_boolean(1));
       }
@@ -208,16 +212,23 @@ static void deliver_graph(int user_id,
    reply_each(user_id, payload, waiters, n);
 }
 
-static void send_error(ws_connection_t *conn, const char *req, const char *code, const char *msg) {
-   json_object *payload = error_payload(code, msg);
+/* @p payload as @p type to @p conn, with req when there is one; takes @p payload. */
+static void send_reply(ws_connection_t *conn,
+                       const char *type,
+                       const char *req,
+                       json_object *payload) {
    if (req) {
       json_object_object_add(payload, "req", json_object_new_string(req));
    }
    json_object *response = json_object_new_object();
-   json_object_object_add(response, "type", json_object_new_string(RESPONSE_TYPE));
+   json_object_object_add(response, "type", json_object_new_string(type));
    json_object_object_add(response, "payload", payload);
    send_json_response(conn, response);
    json_object_put(response);
+}
+
+static void send_error(ws_connection_t *conn, const char *req, const char *code, const char *msg) {
+   send_reply(conn, RESPONSE_TYPE, req, error_payload(code, msg));
 }
 
 /* An integer field of @p payload, or @p fallback when absent or not a number. */
@@ -269,6 +280,54 @@ void handle_get_memory_graph(ws_connection_t *conn, struct json_object *payload)
    } else if (rc != SUCCESS) {
       send_error(conn, has_req ? req : NULL, "FAILED", "Couldn't read memory. Try again.");
    }
+}
+
+/* =============================================================================
+ * get_memory_items: a few items by id, read inline (one primary-key read each)
+ * ============================================================================= */
+
+#define ITEMS_RESPONSE_TYPE "get_memory_items_response"
+
+void handle_get_memory_items(ws_connection_t *conn, struct json_object *payload) {
+   if (!conn_require_auth(conn)) {
+      return;
+   }
+   char req_buf[WEBUI_REQ_MAX + 1];
+   const char *req = webui_protocol_payload_req(payload, WEBUI_REQ_MAX, req_buf, sizeof(req_buf))
+                         ? req_buf
+                         : NULL;
+   if (!g_config.memory.enabled) {
+      send_reply(conn, ITEMS_RESPONSE_TYPE, req,
+                 error_payload("MEMORY_DISABLED", "Memory is turned off."));
+      return;
+   }
+   json_object *list = NULL;
+   const int n = payload && json_object_object_get_ex(payload, "item_ids", &list) &&
+                         json_object_is_type(list, json_type_array)
+                     ? (int)json_object_array_length(list)
+                     : 0;
+   if (n < 1 || n > MEMORY_ITEMS_MAX) {
+      send_reply(conn, ITEMS_RESPONSE_TYPE, req,
+                 error_payload("INVALID_PARAM", "item_ids must list 1 to 50 item ids."));
+      return;
+   }
+   _Static_assert(MEMORY_ITEMS_MAX == 50, "the error message names the limit");
+   const char *ids[MEMORY_ITEMS_MAX];
+   for (int i = 0; i < n; i++) {
+      json_object *v = json_object_array_get_idx(list, (size_t)i);
+      /* Not a string: no id, left out like a malformed one. */
+      ids[i] = json_object_is_type(v, json_type_string) ? json_object_get_string(v) : "";
+   }
+   json_object *items = NULL;
+   if (memory_items_read(conn->auth_user_id, ids, n, &items) != SUCCESS) {
+      send_reply(conn, ITEMS_RESPONSE_TYPE, req,
+                 error_payload("FAILED", "Couldn't read memory. Try again."));
+      return;
+   }
+   json_object *p = json_object_new_object();
+   json_object_object_add(p, "success", json_object_new_boolean(1));
+   json_object_object_add(p, "items", items);
+   send_reply(conn, ITEMS_RESPONSE_TYPE, req, p);
 }
 
 /* =============================================================================
