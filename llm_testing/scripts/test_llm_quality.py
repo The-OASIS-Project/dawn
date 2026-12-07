@@ -27,6 +27,12 @@ from anthropic_request import takes_temperature  # noqa: E402
 
 SERVER = "http://127.0.0.1:8080"
 
+# Sampling temperature for every backend. 0 (greedy) by default so a run is
+# repeatable: at 0.7 the same model swings +/-4 points between runs, which is
+# more than the gap between two quants of one model. Pass --temperature 0.7
+# to score at DAWN's production setting instead.
+TEMPERATURE = 0.0
+
 # =============================================================================
 # System Prompt — matches DAWN's actual prompt generation
 # =============================================================================
@@ -326,7 +332,7 @@ TEST_CASES = [
 
     # --- Calendar (trigger type — sentence + command) ---
 
-    # Achievable: has_command(2) + json_valid(2) + command_accuracy(3) + persona(0-1) = 7-8
+    # Achievable: has_command(2) + json_valid(2) + command_accuracy(3) + persona(1) = 8
     {
         "name": "Calendar Query",
         "user": "What's on my calendar today?",
@@ -334,7 +340,7 @@ TEST_CASES = [
         "expected_action": None,
         "expected_value": None,
         "type": "calendar",
-        "points": 7,
+        "points": 8,
         "checks": {
             "has_command": True,
             "json_valid": True,
@@ -345,7 +351,7 @@ TEST_CASES = [
 
     # --- Email (trigger type) ---
 
-    # Achievable: has_command(2) + json_valid(2) + command_accuracy(3) + persona(0-1) = 7-8
+    # Achievable: has_command(2) + json_valid(2) + command_accuracy(3) + persona(1) = 8
     {
         "name": "Email Check",
         "user": "Check my email",
@@ -353,7 +359,7 @@ TEST_CASES = [
         "expected_action": None,
         "expected_value": None,
         "type": "email",
-        "points": 7,
+        "points": 8,
         "checks": {
             "has_command": True,
             "json_valid": True,
@@ -443,7 +449,7 @@ def query_llm_local(prompt: str, max_tokens: int) -> Tuple[str, float, Dict]:
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": prompt}
                 ],
-                "temperature": 0.7,
+                "temperature": TEMPERATURE,
                 "max_tokens": max_tokens,
                 "stream": False
             },
@@ -476,7 +482,7 @@ def query_llm_claude(prompt: str, max_tokens: int) -> Tuple[str, float, Dict]:
         }
         # Claude Opus 4.7 and later, Sonnet 5+ and Haiku 5.5 reject temperature
         if takes_temperature(CLOUD_MODEL):
-            payload["temperature"] = 0.7
+            payload["temperature"] = TEMPERATURE
 
         response = requests.post(
             "https://api.anthropic.com/v1/messages",
@@ -519,7 +525,7 @@ def query_llm_openai(prompt: str, max_tokens: int) -> Tuple[str, float, Dict]:
             json={
                 "model": CLOUD_MODEL,
                 "max_tokens": max_tokens,
-                "temperature": 0.7,
+                "temperature": TEMPERATURE,
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": prompt}
@@ -804,6 +810,7 @@ def run_quality_test(model_name: str = "Current Model") -> Dict:
         'total_points': earned_points,
         'max_points': total_points,
         'percentage': percentage,
+        'temperature': TEMPERATURE,
         'tests': results
     }
 
@@ -876,7 +883,10 @@ if __name__ == "__main__":
     parser.add_argument("--model", help="Cloud model name (required with --cloud)")
     parser.add_argument("--api-key",
                         help="API key (fallback: env vars or ~/code/dawn/secrets.toml)")
+    parser.add_argument("--temperature", type=float, default=TEMPERATURE,
+                        help=f"Sampling temperature (default {TEMPERATURE}: greedy, repeatable)")
     args = parser.parse_args()
+    globals()["TEMPERATURE"] = args.temperature
 
     if args.cloud:
         if not args.model:
@@ -914,7 +924,8 @@ if __name__ == "__main__":
         # Get model name from server
         try:
             props = requests.get(f"{SERVER}/props", timeout=2).json()
-            model_name = props.get('default_generation_settings', {}).get('model', 'Unknown')
+            model_name = (props.get('model_path')
+                          or props.get('default_generation_settings', {}).get('model', 'Unknown'))
             if '/' in model_name:
                 model_name = model_name.split('/')[-1]
         except:

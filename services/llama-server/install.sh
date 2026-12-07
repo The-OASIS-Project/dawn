@@ -378,6 +378,33 @@ define_presets() {
     PRESET_J_SIZE="20.1 GB"
     PRESET_J_NOTES="RECOMMENDED for 64GB"
 
+    # Preset J2: the same model as J in unsloth's Dynamic 2.0 quant (UD-Q4_K_XL),
+    # which keeps sensitive layers at higher precision. Same sampling as J.
+    # unsloth's projector is generically named, so it is renamed on download.
+    PRESET_J2_LABEL="Qwen 3.6 35B-A3B Vision (MoE, UD)"
+    PRESET_J2_MODEL="Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    PRESET_J2_HF_REPO="unsloth/Qwen3.6-35B-A3B-GGUF"
+    PRESET_J2_HF_FILE="Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    PRESET_J2_MMPROJ="mmproj-Qwen3.6-35B-A3B-unsloth-f16.gguf"
+    PRESET_J2_MMPROJ_REPO="unsloth/Qwen3.6-35B-A3B-GGUF"
+    PRESET_J2_MMPROJ_FILE="mmproj-F16.gguf"
+    PRESET_J2_TEMPLATE=""
+    PRESET_J2_REASONING="deepseek"
+    PRESET_J2_REASONING_MODE="off"
+    PRESET_J2_CTX=131072
+    PRESET_J2_BATCH=768
+    PRESET_J2_TEMP="0.7"
+    PRESET_J2_TOP_P="0.8"
+    PRESET_J2_TOP_K=20
+    PRESET_J2_MIN_P=0
+    PRESET_J2_REPEAT="1.0"
+    PRESET_J2_MIN_MEM=48
+    PRESET_J2_SPEED="-"
+    PRESET_J2_QUALITY="untested"
+    PRESET_J2_VISION=1
+    PRESET_J2_SIZE="22.4 GB"
+    PRESET_J2_NOTES="Unsloth UD quant of J; not yet benchmarked"
+
     # Preset K: Qwen 3.8 27B Vision, dense (AGX Orin 64GB)
     # Successor to Preset I (Qwen 3.6 27B). Needs llama.cpp b10419+ to load
     # this GGUF (a model requirement, unrelated to REASONING_MODE).
@@ -413,7 +440,7 @@ define_presets() {
     PRESET_K_SIZE="16.5 GB"
     PRESET_K_NOTES="Ties J on quality, 4.5x slower"
 
-    ALL_PRESETS="A A2 A3 B C D E F G H I J K"
+    ALL_PRESETS="A A2 A3 B C D E F G H I J J2 K"
 }
 
 # Get a preset variable by name: get_preset_var F LABEL -> value
@@ -1007,7 +1034,7 @@ if [ -n "$CLI_MODEL_PATH" ]; then
 elif [ -n "$CLI_PRESET" ]; then
     # Non-interactive preset mode
     if [[ ! " $ALL_PRESETS " == *" $CLI_PRESET "* ]]; then
-        error "Invalid preset: $CLI_PRESET (valid: A A2 A3 B C D E F G H I J K)"
+        error "Invalid preset: $CLI_PRESET (valid: A A2 A3 B C D E F G H I J J2 K)"
     fi
     SELECTED_PRESET="$CLI_PRESET"
     log "Preset $SELECTED_PRESET: $(get_preset_var "$SELECTED_PRESET" LABEL)"
