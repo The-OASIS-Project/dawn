@@ -271,6 +271,8 @@ static void test_alias_reported_on_canonical(void) {
    TEST_ASSERT_NULL(find_entity(&g, johnny));
    const memory_graph_entity_t *e = find_entity(&g, jon);
    TEST_ASSERT_NOT_NULL(e);
+   TEST_ASSERT_EQUAL_STRING("jon", e->name); /* the canonical's own label */
+   TEST_ASSERT_EQUAL_STRING("person", e->entity_type);
    TEST_ASSERT_EQUAL_INT(1, e->fact_n);
    TEST_ASSERT_EQUAL_INT64(f, g.entity_fact_ids[e->fact_off]);
    TEST_ASSERT_TRUE(has_relation(&g, r));
@@ -292,6 +294,19 @@ static void test_alias_reported_on_canonical(void) {
 }
 
 /* The user's own entity soft-linked into another: that one is the user. */
+static void test_long_name_cut_on_a_character(void) {
+   char name[MEMORY_ENTITY_NAME_MAX + 8];
+   memset(name, 'a', MEMORY_ENTITY_NAME_MAX - 2);
+   /* A two-byte character across the field's last byte. */
+   memcpy(name + MEMORY_ENTITY_NAME_MAX - 2, "\xc3\xa9tail", 7);
+   const int64_t id = entity(s_user, name, 0, false);
+   memory_graph_t g = build(0, 0);
+   const memory_graph_entity_t *e = find_entity(&g, id);
+   TEST_ASSERT_NOT_NULL(e);
+   TEST_ASSERT_EQUAL_size_t(MEMORY_ENTITY_NAME_MAX - 2, strlen(e->name));
+   memory_graph_free(&g);
+}
+
 static void test_self_through_an_alias(void) {
    const int64_t kris = entity(s_user, "kris", 0, false);
    const int64_t me = entity(s_user, "me", kris, true);
@@ -554,6 +569,7 @@ int main(void) {
    RUN_TEST(test_owner_scoped);
    RUN_TEST(test_dead_rows_left_out);
    RUN_TEST(test_alias_reported_on_canonical);
+   RUN_TEST(test_long_name_cut_on_a_character);
    RUN_TEST(test_self_through_an_alias);
    RUN_TEST(test_selection_shares);
    RUN_TEST(test_relations_only_between_sent_entities);

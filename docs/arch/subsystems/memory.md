@@ -376,8 +376,10 @@ The memory viewer provides a browser-based interface for inspecting and managing
 `get_memory_graph` (`src/memory/memory_graph.c`, served by `src/webui/webui_memory_graph.c`)
 gives a client the shape of a user's memory to draw: canonical entities, the facts the
 Memory panel lists, every summary, the open relations between two distinct entities, and,
-for each node nothing links, its nearest neighbour by embedding.  Ids only; the client reads
-text through the panel's own requests.
+for each node nothing links, its nearest neighbour by embedding.  Ids only, but for each
+entity's name and type (its label); the client reads the rest by id with `get_memory_items`
+(`src/memory/memory_items.c`: up to 50 items, one primary-key read each in one hold of the
+database lock, live in the graph's sense, text read from the column so it is never cut).
 
 - **Selection.** Past the request's node budget (default 2100, at most 10,000), the user's
   own entity always, then shares of the budget passed on when unused: entities by live facts

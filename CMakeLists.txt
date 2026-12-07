@@ -1114,6 +1114,7 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_score_floor.c
     src/memory/memory_graph_retrieval.c
     src/memory/memory_graph.c
+    src/memory/memory_items.c
     src/memory/memory_predicate_dedup.c
     src/memory/memory_bm25.c
     src/memory/memory_stem.c
