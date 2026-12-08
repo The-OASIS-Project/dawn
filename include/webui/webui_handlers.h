@@ -304,9 +304,11 @@ void handle_forget_conversation_memories(ws_connection_t *conn, struct json_obje
 /**
  * @brief Forget one memory fact on a worker (memory_forget_fact): it waits for
  *        the user's running extraction.  Replies delete_memory_fact_response,
- *        with "restored" (the values it had replaced, current again).
+ *        with "restored" (the values it had replaced, current again), the
+ *        copies that went with it, and the close facts kept ("near"), unless
+ *        @p no_near (a forget from the review of those).
  */
-void webui_forget_memory_fact(ws_connection_t *conn, int64_t fact_id);
+void webui_forget_memory_fact(ws_connection_t *conn, int64_t fact_id, bool no_near);
 
 /**
  * @brief Delete every memory of the connection's user, on a worker

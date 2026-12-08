@@ -81,12 +81,15 @@ char *memory_db_internal_fact_stems(int64_t fact_id, int user_id, char *stems, s
 /* Delete one fact as memory_db_fact_delete does (its keyword-index rows from
  * @p stems, its relations unless another conversation taught them, the
  * entities only it named), in a savepoint of its own: inside the caller's
- * transaction, or alone.  The caller invalidates the embedding caches after
- * unlocking.  MEMORY_DB_SUCCESS (with *deleted false when there was no such
- * fact) or MEMORY_DB_FAILURE.  Caller holds the lock. */
+ * transaction, or alone.  @p all_relations: every relation the fact stated
+ * goes, whoever else taught it (the user withdrawing the statement).  The
+ * caller invalidates the embedding caches after unlocking.  MEMORY_DB_SUCCESS
+ * (with *deleted false when there was no such fact) or MEMORY_DB_FAILURE.
+ * Caller holds the lock. */
 int memory_db_internal_fact_delete_locked(int user_id,
                                           int64_t fact_id,
                                           const char *stems,
+                                          bool all_relations,
                                           int *entities_gone,
                                           bool *deleted);
 

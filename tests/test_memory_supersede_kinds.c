@@ -539,16 +539,19 @@ void test_forget_preview_matches_the_forget(void) {
    int64_t head, dup, old;
    make_history(&head, &dup, &old);
    int merged = 0;
+   int copies = 0;
    int back = 0;
    int64_t first = 0;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_fact_forget_preview(head, s_user, &merged, &back, &first));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget_preview(&head, 1, s_user, &merged,
+                                                                          &copies, &back, &first));
    TEST_ASSERT_EQUAL_INT(1, merged);
+   TEST_ASSERT_EQUAL_INT(0, copies);
    TEST_ASSERT_EQUAL_INT(1, back);
    TEST_ASSERT_EQUAL_INT64(old, first);
    TEST_ASSERT_EQUAL_INT64(head, sup(dup)); /* nothing changed */
    const memory_forget_result_t r = forget(head);
    TEST_ASSERT_EQUAL_INT(merged, r.merged);
+   TEST_ASSERT_EQUAL_INT(copies, r.copies);
    TEST_ASSERT_EQUAL_INT(back, r.restored);
 }
 

@@ -2062,7 +2062,29 @@ dawn_add_unit_test(test_strbuf
    LABEL   ci)
 
 dawn_add_unit_test(test_memory_provenance
-   SOURCES test_memory_provenance.c test_memory_provenance_stub.c
+   SOURCES test_memory_provenance.c test_memory_provenance_fixture.c test_memory_provenance_stub.c
+           ${SRC_ROOT}/src/auth/auth_db_migrations_v110.c
+           ${SRC_ROOT}/src/memory/memory_forgotten.c
+           ${SRC_ROOT}/src/memory/memory_db.c
+           ${SRC_ROOT}/src/memory/memory_db_forget.c
+           ${SRC_ROOT}/src/memory/memory_db_consolidation.c
+           ${SRC_ROOT}/src/memory/memory_db_facts.c
+           ${SRC_ROOT}/src/memory/memory_db_facts_restore.c
+           ${SRC_ROOT}/src/memory/memory_db_fact_settle.c
+           ${SRC_ROOT}/src/memory/memory_db_summaries.c
+           ${SRC_ROOT}/src/memory/memory_db_prefs.c
+           ${SRC_ROOT}/src/memory/memory_db_entities.c
+           ${SRC_ROOT}/src/auth/auth_db_ids.c
+           ${SRC_ROOT}/src/memory/memory_db_relations.c
+           ${SRC_ROOT}/src/memory/memory_db_provenance.c
+           ${SRC_ROOT}/src/memory/memory_similarity.c
+           ${SRC_ROOT}/src/memory/memory_bm25.c
+           ${SRC_ROOT}/src/memory/memory_stem.c
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+dawn_add_unit_test(test_memory_forget
+   SOURCES test_memory_forget.c test_memory_provenance_fixture.c test_memory_provenance_stub.c
            ${SRC_ROOT}/src/auth/auth_db_migrations_v110.c
            ${SRC_ROOT}/src/memory/memory_forgotten.c
            ${SRC_ROOT}/src/memory/memory_db.c
