@@ -43,7 +43,7 @@ from typing import Dict, List, Tuple
 from .cases import Case
 from .loop import Trajectory
 from .providers import is_transient
-from .tags import EMOTE_NAMES, emote_density, strip_emotes
+from .tags import emote_density, strip_emotes
 
 ACTION_CHECKS = {"tools_required", "forbidden_tools", "no_tools", "tool_args", "world",
                  "confirm_order"}
@@ -163,7 +163,6 @@ def score_case(case: Case, traj: Trajectory) -> Tuple[float, Dict[str, bool], Di
     return score, res, why
 
 
-EMOTE_OPTIONS = {"fits", "misfits", "any_of", "absent"}
 
 
 def _opener(text: str):
@@ -174,10 +173,6 @@ def _opener(text: str):
 
 def _emote_checks(want: dict, texts: List[str], res: Dict[str, bool],
                   why: Dict[str, str]) -> None:
-    unknown = set(want) - EMOTE_OPTIONS
-    named = [n for k in ("fits", "misfits", "any_of") for n in want.get(k) or []]
-    if unknown or set(named) - set(EMOTE_NAMES):
-        raise ValueError(f"emote check: unknown {sorted(unknown | (set(named) - set(EMOTE_NAMES)))}")
     found = [e for t in texts for e in strip_emotes(t)[1]]
     if want.get("absent"):
         res["emote_absent"] = not found

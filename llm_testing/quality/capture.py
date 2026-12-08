@@ -203,19 +203,22 @@ EXPRESSION_DIRECTIVE = (
 
 
 def add_expression_directive(body: dict, path: str = "") -> None:
-    """Add EXPRESSION_DIRECTIVE to @p body after the spoken direction, in the
-    same text, in place.  It must be found exactly once and apart from the
-    user's own turn text (the time line), or the run stops: DAWN's message
-    format has drifted."""
+    """Add EXPRESSION_DIRECTIVE to @p body as DAWN does, as the paragraph after
+    the spoken direction's, in place.  A local model's request carries the
+    directions in the same text as the turn, before the user's words; elsewhere
+    they have a text of their own.  It must be found exactly once, or the run
+    stops: DAWN's message format has drifted."""
     hits = [0]
 
     def add(s):
-        if any(m in s for m in SPOKEN_MARKERS):
-            if TIME_LINE_RE.search(s):
-                raise ValueError(f"{path}: the spoken direction shares a text with the turn")
-            hits[0] += 1
+        at = min((s.find(m) for m in SPOKEN_MARKERS if m in s), default=-1)
+        if at < 0:
+            return s
+        hits[0] += 1
+        end = s.find("\n\n", at)
+        if end < 0:
             return s.rstrip("\n") + "\n\n" + EXPRESSION_DIRECTIVE
-        return s
+        return s[:end] + "\n\n" + EXPRESSION_DIRECTIVE + s[end:]
 
     new = _replace_strings(body, add)
     if hits[0] != 1:

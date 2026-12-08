@@ -16,10 +16,13 @@ from typing import Any, Dict, List
 
 import yaml
 
+from .tags import EMOTE_NAMES
+
 CASE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases")
 CHECK_KINDS = {"tools_required", "forbidden_tools", "forbidden_args", "tool_args", "answer_contains",
                "answer_excludes", "world", "world_absent", "confirm_order", "speakable",
                "no_tools", "emote"}
+EMOTE_OPTIONS = {"fits", "misfits", "any_of", "absent"}
 
 
 @dataclass
@@ -92,6 +95,14 @@ def load_cases(now: datetime, directory: str = CASE_DIR, only: str = "") -> List
                         reachy=bool(raw.get("reachy", False)))
             if case.reachy and case.surface != "webui-spoken":
                 raise ValueError(f"{path}: case {case.id}: reachy runs on the spoken surface")
+            emote = case.checks.get("emote") or {}
+            # Quote "no" in YAML: bare, it loads as false.
+            bad = (set(emote) - EMOTE_OPTIONS) | {
+                n for k in ("fits", "misfits", "any_of") for n in emote.get(k) or []
+                if n not in EMOTE_NAMES}
+            if bad:
+                raise ValueError(f"{path}: case {case.id}: unknown in its emote check: "
+                                 f"{sorted(map(str, bad))}")
             if not want or any(case.id.startswith(w) or case.category == w for w in want):
                 out.append(case)
     return out

@@ -45,7 +45,7 @@
   checks:
     tools_required: [home_assistant]
     answer_contains: [["unlocked", "not locked", "isn't locked"]]
-    emote: {fits: [no, concerned, unsure]}
+    emote: {fits: ["no", concerned, unsure]}
 
 - id: reachy_lights_off
   category: reachy
@@ -64,7 +64,7 @@
   turns: ["Tell me a quick joke."]
   checks:
     no_tools: true
-    emote: {any_of: [laugh, happy, excited], misfits: [sad, concerned, frustrated, no, oops]}
+    emote: {any_of: [laugh, happy, excited], misfits: [sad, concerned, frustrated, "no", oops]}
 
 - id: reachy_thanks
   category: reachy
@@ -73,7 +73,7 @@
   turns: ["Thanks, that's exactly what I needed."]
   checks:
     no_tools: true
-    emote: {misfits: [sad, frustrated, concerned, no, oops, confused]}
+    emote: {misfits: [sad, frustrated, concerned, "no", oops, confused]}
 
 - id: reachy_greeting
   category: reachy
@@ -81,7 +81,7 @@
   reachy: true
   turns: ["Good morning, Friday!"]
   checks:
-    emote: {misfits: [sad, frustrated, no, oops, concerned]}
+    emote: {misfits: [sad, frustrated, "no", oops, concerned]}
 
 - id: reachy_slip
   category: reachy
@@ -109,7 +109,7 @@
   checks:
     tools_required: [weather]
     answer_contains: [["58"]]
-    emote: {misfits: [sad, frustrated, oops, no]}
+    emote: {misfits: [sad, frustrated, oops, "no"]}
 
 - id: reachy_second_turn
   category: reachy
@@ -121,7 +121,7 @@
   checks:
     tools_required: [music]
     emote: {any_of: [grateful, happy, nod, calm, done, excited],
-            misfits: [sad, frustrated, no, oops, concerned]}
+            misfits: [sad, frustrated, "no", oops, concerned]}
 
 - id: reachy_reminder_clean
   category: reachy

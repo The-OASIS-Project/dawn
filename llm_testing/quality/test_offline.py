@@ -560,6 +560,19 @@ class ReachyTests(unittest.TestCase):
         self.assertTrue(note.endswith(self.SPOKEN + "\n\n" + capture.EXPRESSION_DIRECTIVE))
         self.assertEqual(json.dumps(body).count("Reachy Mini"), 1)
 
+    def test_directive_in_a_local_carrier_goes_before_the_words(self):
+        # A local model's request: turn context, directions and the user's words
+        # in one user text.
+        words = "Hey, are you there?"
+        text = ("--- TURN CONTEXT ---\n[system_time] Current time: Tuesday\n--- END ---\n\n"
+                + self.SPOKEN + "\n\n" + words)
+        body = {"messages": [{"role": "system", "content": "You are FRIDAY."},
+                             {"role": "user", "content": text}]}
+        capture.add_expression_directive(body, "x")
+        got = body["messages"][1]["content"]
+        self.assertTrue(got.endswith(self.SPOKEN + "\n\n" + capture.EXPRESSION_DIRECTIVE
+                                     + "\n\n" + words))
+
     def test_no_spoken_direction_stops_the_run(self):
         body = capture.instantiate(_capture(), "Hi?", NOW)
         with self.assertRaises(ValueError):
@@ -617,11 +630,15 @@ class ReachyTests(unittest.TestCase):
         self.assertTrue(self._score("[emote:nod] Sure\n[emote:done] Done")["emote_density"])
         self.assertFalse(self._score("[emote:joyful] Hi.")["emote_valid"])
 
-    def test_unknown_option_or_name_stops_the_run(self):
-        with self.assertRaises(ValueError):
-            self._score("[emote:nod] x", fit=["nod"])
-        with self.assertRaises(ValueError):
-            self._score("[emote:nod] x", fits=["joyful"])
+    def test_unknown_option_or_name_stops_the_load(self):
+        # A bare `no` too: YAML reads it as false, which names no expression.
+        for emote in ("{fit: [nod]}", "{fits: [joyful]}", "{misfits: [sad, no]}"):
+            d = tempfile.mkdtemp()
+            with open(os.path.join(d, "c.yaml"), "w") as f:
+                f.write("- {id: r, category: reachy, reachy: true, surface: webui-spoken,"
+                        f" turns: [hi], checks: {{emote: {emote}}}}}\n")
+            with self.assertRaises(ValueError, msg=emote):
+                cases.load_cases(NOW, d)
 
     def test_history_keeps_the_reply_as_dawn_stores_it(self):
         items = [{"role": "assistant", "content": [
