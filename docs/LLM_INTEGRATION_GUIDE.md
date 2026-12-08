@@ -4,33 +4,33 @@
 
 DAWN supports **four cloud providers** (OpenAI, Claude, Gemini, and OpenRouter — one key, hundreds of models from many vendors) and **local LLM** (llama.cpp or Ollama) for voice command processing. All configuration is done at runtime via `dawn.toml` — no recompilation needed to switch providers or models.
 
-Local inference is production-ready for voice. Every figure below comes from a
-single sweep of all advertised presets on 2026-09-03 — llama.cpp b10626, Jetson
-AGX Orin 64GB (MAXN), 116-point FRIDAY suite — so the models are comparable
-with each other:
+Local inference is production-ready for voice. The current figures come from one sweep of
+every preset on 2026-12-07: llama.cpp v1.1.1 (b12977), Jetson AGX Orin 64GB at MAXN, every
+preset at 64K context or more (`llm_testing/scripts/sweep_presets.py`).
 
-**Local LLM Winner:** Qwen3.6-35B-A3B-Q4_K_M (MoE, ~3B active) — llama-server Preset J
-- **Quality:** 94.0% (A grade; 91.4–94.0% over four runs, three landing on 94.0)
-- **Speed:** 37.0–37.2 tok/s — the fastest model scoring ≥94%, *with* vision
-- **TTFT:** 264–332 ms on the harness's ~66-token prompts — a model-comparison
-  figure, not a latency estimate. Prompt processing runs ~482 tok/s, so real
-  traffic (median 2,360 tokens) gives **~3.8 s median TTFT**, p90 12.7 s
-- Within a few points of Claude Haiku/Sonnet (96.5%) at zero cost, fully offline
+**Local production model:** Qwen3.6-35B-A3B-Q4_K_M (MoE, ~3B active), llama-server Preset J
+- **A turn at DAWN's real prompt size:** 0.86 s to the first token. A real turn is a cached
+  30K-token prefix plus about 500 new tokens.
+- **Generation:** 42.4 tok/s at 2K of context, 29.1 tok/s at 30K, the fastest of the presets.
+- **A cache miss** at 30K costs about 32 s.
+- **Native tool-calling smoke suite:** 110/122 at temperature 0 (115-119 at 0.7), with vision.
 
-On constrained hardware, **Qwen3-4B-Instruct-2507-Q4_K_M** (Preset A) gives
-94.8% at 36.71 tok/s with no vision — and the best TTFT of any preset at
-45–59 ms. **Gemma 3 4B IT** (Preset A3) is the pick for a 16GB Orin at 89.7%
-and 13.9 tok/s @ 28W.
+DAWN's prompt is about 29K tokens (median 29,302 over 1,163 production requests), so a
+local model needs at least 64K of context.
 
-If quality matters more than latency, **Gemma 4 31B** (Preset D) scored
-**97.4%** — the highest local result, above Claude Haiku/Sonnet on this suite —
-but at 6.75 tok/s it is WebUI-only, and its vision/tool-calling support is not
-yet verified on b10626.
+On a smaller board, **Qwen3.5 4B** (Preset A2, vision) starts a turn in 0.65 s and holds
+26.5 tok/s at 30K. It has not yet been measured on a 16GB Orin. The dense Qwen3 4B
+(Preset A) slows to 13.9 tok/s at that context. Gemma 3 (formerly Presets A3 and C) was
+removed: its chat template has no tool support.
+
+Several models score a perfect 122 on the smoke suite: Gemma 4 26B-A4B (G), Gemma 4 31B (D),
+Qwen3.6 27B (I) and Qwen3.8 27B (K). Of those, only G is fast enough for voice. The final pick
+between J and G is made with `llm_testing/quality` on a real captured prompt.
 
 > **Note on older figures in this document.** Sections below dated to the
 > original 31-configuration campaign quote a **105-point** suite on an Orin
-> **16GB**; current numbers use a **116-point** suite on an AGX Orin **64GB**.
-> The two are not directly comparable — a percentage move between eras can be
+> **16GB**; current numbers use the 122-point native tool-calling suite on an AGX
+> Orin **64GB**. The two are not directly comparable — a percentage move between eras can be
 > the suite changing rather than the model. `services/llama-server/README.md`
 > is the authoritative, current table.
 
@@ -92,12 +92,11 @@ provider = "auto"    # Auto-detects llama.cpp vs Ollama
 
 3. Run DAWN — it connects to the local server.
 
-**Performance** (Preset J, AGX Orin 64GB MAXN, llama.cpp b10626):
-- Quality: 94.0% (A grade; 91.4–94.0% over four runs)
-- Speed: 37.0–37.2 tok/s generation; ~482 tok/s prompt processing
-- TTFT: ~3.8 s median on real traffic (2,360-tok median prompt); 264–332 ms on
-  the 66-token benchmark prompt — quote the first, not the second
-- Cost: Free
+**Performance** (Preset J, AGX Orin 64GB MAXN, llama.cpp v1.1.1):
+- A turn at DAWN's ~29K-token prompt, from the cache: 0.86 s to the first token
+- Generation: 29.1 tok/s at 30K of context (42.4 at 2K)
+- A cache miss at 30K: ~32 s
+- Cost: free
 
 ---
 
@@ -346,48 +345,33 @@ After testing **31+ configurations**, these settings achieve optimal quality:
 
 **Key Finding:** After testing 19 parameters, **only batch size and context size matter**. All sampling parameters (temperature, top-k, top-p, repeat penalty) have **zero effect** on quality.
 
-### Local vs cloud — measured end-to-end, same 13-test suite
+### Model Comparison: current (AGX Orin 64GB MAXN, llama.cpp v1.1.1)
 
-`max_tokens=150`, ~1,145-token prompt, cloud includes network RTT:
+"Turn" is the time to first token for a cached 30K-token prefix plus 500 new tokens, the
+shape of a real DAWN turn. "Smoke" is the native tool-calling suite at temperature 0.
 
-| Model | Quality | Median response |
-|---|---|---|
-| Claude Opus 4.7 | 99.1% | 1.55 s |
-| Claude Haiku 4.5 | 96.6% | 1.06 s |
-| Claude Sonnet 4.6 | 96.6% | 1.64 s |
-| **Qwen3.6 35B-A3B (Preset J)** | 94.0% | **0.75 s** |
-| Qwen3 4B Instruct (Preset A) | 94.8% | 1.06 s |
-| Gemma 4 31B (Preset D) | 97.4% | 5.68 s |
+| Model | Preset | Turn @30K | Gen @30K | Smoke | Vision | Role |
+|-------|--------|-----------|----------|-------|--------|------|
+| **Qwen3.6 35B-A3B (MoE)** | J | **0.86 s** | **29.1 tok/s** | 110/122 | Yes | **Production** (64GB) |
+| Qwen3.6 35B-A3B (MoE, unsloth UD) | J2 | 0.89 s | 27.3 tok/s | 116/122 | Yes | No gain over J |
+| Qwen3.5 35B-A3B (MoE) | F | 0.88 s | 27.8 tok/s | 116/122 | Yes | Stable alt |
+| Gemma 4 26B-A4B (MoE) | G | 1.76 s | 28.3 tok/s | 122/122 | Yes | Finalist |
+| Qwen3-Coder-Next | H | 1.06 s | 26.4 tok/s | 119/122 | No | Coding, 256K ctx |
+| Qwen3.5 4B | A2 | 0.65 s | 26.5 tok/s | 113/122 | Yes | Small hardware |
+| Qwen3 4B Instruct | A | 0.87 s | 13.9 tok/s | 121/122 | No | Small, no vision |
+| Qwen3.8 27B (dense) | K | 2.89 s | 7.0 tok/s | 122/122 | Yes | WebUI tier |
+| Qwen3.6 27B (dense) | I | 3.00 s | 6.5 tok/s | 122/122 | Yes | WebUI tier |
+| Qwen3.5 27B (dense) | E | 3.03 s | 6.5 tok/s | 119/122 | Yes | WebUI tier |
+| Gemma 4 31B (dense) | D | 7.33 s | 5.3 tok/s | 122/122 | Yes | WebUI only |
 
-Preset J is faster end-to-end than every Claude model tested, for 2.6 quality
-points, at zero cost and offline. **But** at 1,145 tokens that sits at the
-favourable end of the curve — at production's 2,360-token median, Preset J's
-TTFT alone is ~3.8 s. Cloud is far less sensitive to prompt growth, so the
-local advantage narrows and eventually inverts as prompts get longer.
+Anything under ~25 tok/s is WebUI-only: too slow to keep up with streaming TTS for voice.
+Quality at temperature 0.7 varies by several points from run to run, so a small gap between
+models is noise. See `services/llama-server/README.md` for the full tables and the context
+ladder.
 
-### Model Comparison — current (AGX Orin 64GB MAXN, llama.cpp b10626, 116-point suite)
-
-| Model | Preset | Quality | Speed | Vision | Recommendation |
-|-------|--------|---------|-------|--------|----------------|
-| Gemma 4 31B | D | **97.4%** | 6.75 tok/s | Yes | Highest quality; WebUI only |
-| Qwen3 4B Instruct | A | 94.8% | 36.71 tok/s | No | Voice-only, any hardware |
-| **Qwen3.6 35B-A3B (MoE)** | J | **94.0%** | **37.11 tok/s** | Yes | **Production** (64GB) |
-| Qwen3.8 27B (dense) | K | 94.0% | 8.28 tok/s | Yes | Ties J on quality, 4.5x slower |
-| Qwen3-Coder-Next | H | 94.0% | 34.37 tok/s | No | Coding, 256K ctx |
-| Gemma 4 26B-A4B (MoE) | G | 93.1% | 31.48 tok/s | Yes | Vision/tools unverified |
-| Qwen3.5 27B (dense) | E | 93.1% | 7.55 tok/s | Yes | WebUI tier |
-| Qwen3.6 27B (dense) | I | 92.2% | 7.47 tok/s | Yes | WebUI tier |
-| Qwen3.5 35B-A3B (MoE) | F | 91.4% | 34.97 tok/s | Yes | Stable alt |
-| Gemma 3 4B IT | A3 | 89.7% | 37.93 tok/s | Yes | 16GB Orin (helmet) |
-| Qwen3.5 4B | A2 | 89.7% | 31.19 tok/s | Yes | Small hardware + vision |
-| Gemma 3 12B IT | C | 89.7% | 16.51 tok/s | Yes | WebUI quality tier |
-
-Anything under ~25 tok/s is WebUI-only — too slow to keep up with streaming TTS
-for voice. See `services/llama-server/README.md` for the full table, TTFT
-figures, and context-scaling data.
-
-> Scores carry roughly ±3 points of run-to-run variance at temp 0.7 on this
-> suite; do not read a 1–2 point move as a regression.
+The comparison with Claude models used the retired `<command>` suite and was removed. It will
+be redone with `llm_testing/quality`, which replays a captured DAWN prompt through any
+provider.
 
 ### Model Comparison — historical (Orin 16GB, 105-point suite)
 
@@ -408,9 +392,8 @@ not line up with the table above.
 
 | Metric | Cloud | Local (Qwen3.6 35B-A3B, Preset J) |
 |--------|-------|-----------------------------------|
-| **Quality** | 96.6-99.1% (Claude) | 94.0% (97.4% with Gemma 4 31B) |
-| **Speed** | ~1.2s LLM | ~37.1 tok/s generation, ~482 tok/s prompt |
-| **Total Latency** | ~3.1s | ~4.1s on a typical live turn (2,360-tok prompt) |
+| **First token, typical turn** | provider-dependent | 0.86 s from the cache (~32 s on a miss) |
+| **Generation** | provider-dependent | 29.1 tok/s at DAWN's prompt size |
 | **Offline?** | No | Yes |
 | **Privacy** | Data sent to API | Fully local |
 | **Cost** | ~$0.01-0.02 each | Free |

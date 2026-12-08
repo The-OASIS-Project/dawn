@@ -62,7 +62,7 @@ Everything is GPLv3. Cloud LLMs are optional — DAWN runs fully local if you wa
    - Local: Qwen3 thinking mode with native template support
 - **Cloud Rate Limiting** — Built-in throttling prevents you from getting rate-limited by cloud providers.
 - **Prompt Caching** — Each conversation is sent append-only: its opening instructions and tools stay fixed, and anything that changes is added at the end. Providers that cache (Claude, OpenAI, OpenRouter, llama.cpp) reuse everything before your new message instead of processing it again, so long conversations and tool-heavy turns answer faster and cost a fraction as much. Very long conversations are summarized between turns, never mid-answer. `dawn-admin cache stats` shows how well caching is working.
-- **Streaming Responses** — DAWN starts speaking while still thinking, just like a real conversation, so you hear the first sentence instead of waiting for the whole reply. With a cloud provider that's typically ~1-2s; with a local LLM it depends heavily on how long the prompt is (see [llama-server latency notes](services/llama-server/README.md#latency-what-actually-governs-perceived-speed)).
+- **Streaming Responses** — DAWN starts speaking while still thinking, just like a real conversation, so you hear the first sentence instead of waiting for the whole reply. With a cloud provider that's typically ~1-2s; with a local LLM it's under a second when the prompt is cached, and much longer when it isn't (see [llama-server latency notes](services/llama-server/README.md#latency-dawns-real-prompt)).
 
 ### Multi-Room Voice (DAP2 Satellites)
 

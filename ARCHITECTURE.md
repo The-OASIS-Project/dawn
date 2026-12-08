@@ -1091,42 +1091,33 @@ parsed-but-not-yet-enforced — see the guide).
 
 **Total** = ASR time + TTFT + TTS time.
 
-AGX Orin 64GB MAXN. **TTFT is dominated by prompt size**, so a single latency
-figure is meaningless without stating which prompt it used. DAWN has three
-different ones in play:
+On a local model, **TTFT depends on how much of the prompt is already cached**. DAWN's
+prompt is large: Preset J's production log (1,163 requests, October to December 2026)
+shows a median full prompt of **29,302 tokens**. Almost all of it is a fixed base, the
+system prompt and the tool definitions. 94% of requests reused most of it from the
+cache, and the median request processed only **88 new tokens**.
 
-| Context | Prompt size |
-|---|---|
-| `test_llama_performance.sh` (speed harness) | ~66 tokens |
-| `test_llm_quality.py` (FRIDAY suite) | 1,145 tokens |
-| **Real DAWN traffic** | **median 2,360**, p90 ~6k |
+| Component | Latency | Source |
+|---|---|---|
+| ASR (Whisper base) | ~110 ms | GPU accelerated |
+| Prompt processing, typical turn (cache reused) | **462 ms** median, p90 2.2 s | Preset J production log (llama.cpp b10626) |
+| TTFT, cached 30K prefix + 500 new tokens | 0.86 s | Preset J, llama.cpp v1.1.1 sweep |
+| TTFT, **cache miss** at 30K | ~32 s | Preset J, llama.cpp v1.1.1 sweep |
+| TTS (Piper) | ~200 ms | First sentence |
 
-Prompt processing is near-linear, so the durable constant is a rate:
-**Preset J processes ~482 tok/s**, giving `TTFT ≈ prompt_tokens ÷ 482`.
+A typical voice turn adds up to under a second before the first word is spoken. A cache
+miss costs half a minute. That happens, for example, on the first turn after llama-server
+restarts.
 
-| Component                                | Latency    | Notes                              |
-| ---------------------------------------- | ---------- | ---------------------------------- |
-| ASR (Whisper base)                       | ~110 ms    | GPU accelerated                     |
-| TTFT @ ~66-tok prompt                    | 264-332 ms | Preset J, benchmark only            |
-| TTFT @ 1,145-tok suite prompt, **cached**| ~0 s       | prefix shared across tests → free   |
-| **TTFT @ 2,360-tok production median**   | **~3.8 s** | Preset J, measured over 2,318 turns |
-| TTS (Piper)                              | ~200 ms    | First sentence                      |
-| **Total, a typical live voice turn**     | **~4.1 s** | ASR + production TTFT + TTS         |
+**The prompt cache is the design constraint.** DAWN's append-only conversation requests
+(`session_prefix.c`: the system prompt is frozen and later changes are appended) exist to
+keep the 29K prefix cacheable, on local servers and cloud providers alike.
 
-Earlier revisions of this table claimed ~1.3 s total. That came from the
-benchmark's small prompt, not production traffic; p90 in production is 12.7 s
-and p99 is 26.4 s. Preset A (Qwen3 4B, no vision) is far better on this axis.
-
-**Prompt caching is as significant as the model.** The FRIDAY suite reuses one
-system prompt across all 13 tests, so after the first call the prefix is cached
-and prompt processing costs ~nothing — its 0.75 s median total is essentially
-generation time alone. Production is not so lucky: the same logs show 1,749
-full re-process events from cache misses, and that is why the production median
-is 3.8 s while a benchmark at a *larger* prompt finishes in under a second.
-DAWN's append-only conversation requests (`session_prefix.c`: a frozen system
-prompt, later changes appended) exist precisely to keep that prefix cacheable. Full detail, per-model rates and the
-measured size→TTFT curve live in
-[services/llama-server/README.md](services/llama-server/README.md#latency-what-actually-governs-perceived-speed).
+An earlier revision of this table quoted a 2,360-token median prompt and 3.8 s TTFT (from
+September 2026). DAWN's base prompt has grown about 12 times since then, and those
+numbers no longer apply. Per-model figures, generation speed at each context size, and
+the context ladder are in
+[services/llama-server/README.md](services/llama-server/README.md#latency-dawns-real-prompt).
 
 **Streaming advantage**: with streaming LLM + TTS the user hears the *first
 sentence* as soon as it is synthesized, rather than waiting for the whole

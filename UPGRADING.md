@@ -12,6 +12,30 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-08 — Local llama-server: raise the context, and leave Gemma 3
+
+This applies only if you run a local model with `services/llama-server`.
+
+**What changed.**
+- **Context size.** DAWN's prompt is now about 29,000 tokens: the system prompt plus the tool
+  definitions. Several llama-server presets used to install with a context too small to hold it:
+  - 16K: Presets A, A2 and B
+  - 32K: Presets D, E, G, I and K
+
+  On those, DAWN's requests don't fit. These presets now install with 64K. A model installed with `-m` (no preset) now gets 64K instead of 8K.
+- **Gemma 3 presets removed.** Presets A3 (Gemma 3 4B) and C (Gemma 3 12B) are gone. Gemma 3's chat
+  template has no tool support, so the model never sees DAWN's tools: it says it did something and
+  makes up the result.
+
+**What you need to do.**
+- **On one of the presets listed above:** set `CONTEXT_SIZE=65536` in
+  `/usr/local/etc/llama-cpp/llama-server.conf` and run `sudo systemctl restart llama-server`. Or
+  re-run `sudo ./install.sh -P <preset>`. Presets F, H, J and J2 already have enough context.
+- **On Gemma 3:** switch to another preset. On a 64GB board, Preset J. On a small board, Preset A2
+  (Qwen3.5 4B, with vision).
+
+---
+
 ## 2026-12-01 — Music library re-scans once to find album art
 
 **What changed.** The music scanner now finds each local track's album art: the picture

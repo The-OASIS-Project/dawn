@@ -4,213 +4,133 @@ This package provides a clean, production-ready setup for running llama-server a
 
 ## Model Options
 
-All speeds measured on **Jetson AGX Orin 64GB at MAXN (60W)** power mode.
+All figures were measured on a **Jetson AGX Orin 64GB at MAXN (60W)**, the only board tested so far.
 Run `sudo nvpmodel -m 0 && sudo jetson_clocks` before benchmarking.
-At 30W mode, speeds are ~3x slower.
+At 30W, expect about a third of these speeds.
 
 ### Recommended Configurations
 
-| Use Case | Model | Preset | Speed | Quality | Vision |
-|----------|-------|--------|-------|---------|--------|
-| **Home (64GB Orin)** | Qwen3.6 35B-A3B MoE | J | 37.01-37.22 tok/s | 94.0% (A) | Yes |
-| **Helmet (16GB Orin)** | Gemma 3 4B IT | A3 | 13.9 tok/s (28W) | 89.7% (B) | Yes |
-| **Voice only (any)** | Qwen3 4B Instruct | A | 36.71 tok/s | 94.8% (A) | No |
+| Use Case | Model | Preset | A turn at DAWN's prompt | Generation at 30K | Vision |
+|----------|-------|--------|-------------------------|-------------------|--------|
+| **Home (64GB Orin)** | Qwen3.6 35B-A3B MoE | J | 0.86 s | 29.1 tok/s | Yes |
+| **Small boards (16GB)** | Qwen3.5 4B | A2 | 0.65 s | 26.5 tok/s | Yes |
 
-### Full Benchmark Results (AGX Orin 64GB MAXN)
+"A turn" means DAWN's real prompt shape: a cached 30K-token prefix plus about 500 new tokens. That shape is
+explained under [Latency](#latency-dawns-real-prompt).
 
-**All figures below were measured in a single sweep on 2026-09-03, llama.cpp
-b10626, AGX Orin 64GB @ MAXN, 116-point FRIDAY suite** — one build, one machine,
-one suite, so the rows are directly comparable to each other for the first time.
+**About the A2 row:** it was measured on the 64GB board. It has not yet been run on a 16GB Orin, and that
+run decides the small-board pick. The previous small-board pick (Gemma 3 4B, Preset A3) was removed.
+Gemma 3's chat template has no tools section, so the model never sees DAWN's tools: it acts out a
+request and invents the result.
 
-TTFT is the range across the harness's three probes, which use **~66-token
-prompts** — far smaller than anything DAWN actually sends, so this column is
-useful for comparing models *to each other* and useless as a latency estimate.
-See [Latency: what actually governs perceived speed](#latency-what-actually-governs-perceived-speed)
-for real numbers. Speed is the mean of the same three probes.
+### Full results: llama.cpp v1.1.1 (b12977), 2026-12-07
 
-Quality carries real run-to-run variance at temp 0.7 — where a model was run
-more than once the spread is given. Treat a 1-3 point gap between models as
-noise, not a ranking.
+One sweep with `llm_testing/scripts/sweep_presets.py`: one build, one board and one suite, so the rows
+compare with each other. Every preset ran at 64K context or more, because DAWN's prompt doesn't fit in
+the 16K and 32K some presets used to ship with.
 
-**4B class (voice-viable on all hardware):**
+The columns:
+- **Turn @30K:** time to first token for a cached 30K prefix plus 500 new tokens. This is what a real
+  DAWN turn costs.
+- **Cold @30K:** the same prompt with nothing cached. This is what a cache miss costs, for example the
+  first turn after the server restarts.
+- **Gen:** generation speed at 2K and at 30K of context. Generation slows as the context fills.
+- **Smoke:** `test_llm_quality_native.py`, 122 points of native tool calling. "t0" is one run at
+  temperature 0; "t0.7" is three runs at 0.7.
+  - It checks that a model calls DAWN's tools correctly, and nothing more.
+  - Four presets score a perfect 122, so it no longer separates the top models.
+  - The pick between finalists is made with `llm_testing/quality` and `llm_testing/memory_eval`, on a
+    real captured prompt.
 
-| Model | Type | Size | Quality | Speed | TTFT (66-tok) | Vision | Notes |
-|-------|------|------|---------|-------|---------------|--------|-------|
-| **Gemma 3 4B IT** | Dense | 2.5 GB | 89.7% (B) | 37.93 tok/s | 84-124 ms | Yes | Fastest 4B + vision |
-| **Qwen3 4B Instruct** | Dense | 2.5 GB | **94.8% (A)** | 36.71 tok/s | **45-59 ms** | No | Best TTFT of any preset |
-| Qwen3.5 4B | SSM hybrid | 2.9 GB | 89.7% (B) | 31.19 tok/s | 163-224 ms | Yes | Vision, SSM overhead |
+| Preset | Model | Size | Vision | Turn @30K | Cold @30K | Gen @2K / @30K | Smoke t0 | Smoke t0.7 |
+|---|---|---|---|---|---|---|---|---|
+| **J** | **Qwen3.6 35B-A3B MoE** | 20.1 GB | Yes | **0.86 s** | 31.8 s | **42.4 / 29.1** | 110 | 115, 116, 119 |
+| J2 | Qwen3.6 35B-A3B MoE (unsloth UD-Q4_K_XL) | 22.4 GB | Yes | 0.89 s | 31.5 s | 38.8 / 27.3 | 116 | 119, 114, 119 |
+| F | Qwen3.5 35B-A3B MoE | 19.9 GB | Yes | 0.88 s | 31.8 s | 39.6 / 27.8 | 116 | 122, 119, 122 |
+| G | Gemma 4 26B-A4B MoE | 15.9 GB | Yes | 1.76 s | 53.6 s | 37.3 / 28.3 | **122** | 122, 122, 120 |
+| H | Qwen3-Coder-Next 80B-A3B MoE | 42.2 GB | No | 1.06 s | 40.9 s | 40.3 / 26.4 | 119 | 116, 121, 119 |
+| A2 | Qwen3.5 4B | 2.9 GB | Yes | **0.65 s** | 24.4 s | 34.7 / 26.5 | 113 | 113, 113, 113 |
+| A | Qwen3 4B Instruct 2507 | 2.5 GB | No | 0.87 s | 31.4 s | 34.7 / 13.9 | 121 | 120, 120, 122 |
+| K | Qwen3.8 27B (unsloth UD) | 16.5 GB | Yes | 2.89 s | 118.6 s | 8.6 / 7.0 | **122** | 116, 122, 116 |
+| I | Qwen3.6 27B | 17.5 GB | Yes | 3.00 s | 126.8 s | 7.8 / 6.5 | **122** | 115, 122, 115 |
+| E | Qwen3.5 27B | 15.9 GB | Yes | 3.03 s | 125.6 s | 7.8 / 6.5 | 119 | 122, 122, 119 |
+| D | Gemma 4 31B | 18.2 GB | Yes | 7.33 s | 239.8 s | 6.4 / 5.3 | **122** | 122, 122, 122 |
+| *Qwen4* | *Qwen4 35B-A3B (unsloth UD-Q4_K_XL)* | *35.2 GB* | *Yes* | *1.05 s* | *39.9 s* | *29.6 / 21.6* | *118* | *121, 110, 118* |
+| *Qwen4 + MTP* | *the same, with multi-token prediction* | *35.2 GB* | *Yes* | *1.09 s* | *41.9 s* | *36.1 / 30.0* | *118* | *122, 111, 118* |
 
-*(Gemma 3 4B on a 16GB Orin @ 28W measured 13.9 tok/s — different hardware, not
-re-run in this sweep.)*
+Qwen4 (in italics) is not a preset yet. Its 35.2 GB includes an 11.5 GB n-gram table in the second
+file. Preset B (Qwen3 4B Thinking) wasn't swept.
 
-**12B+ class (mixed voice/WebUI):**
+Other results:
+- **Vision:** every vision preset passed the vision check.
+- **Thinking leaks:** none, in any reply.
+- **H:** it ran at its configured 256K context and left 2.3 GB free on this board. The board already had
+  16-18 GB in use by other processes, and an earlier measurement found 13 GB free, so the margin depends
+  on what else is running.
 
-| Model | Type | Size | Quality | Speed | TTFT (66-tok) | Vision | Notes |
-|-------|------|------|---------|-------|---------------|--------|-------|
-| Gemma 3 12B IT | Dense | 7.3 GB | 89.7% (B) | 16.51 tok/s | 201-297 ms | Yes | WebUI quality tier |
+What the sweep shows:
+- **The MoE models are the only large models fit for voice.** At 30K of context, the dense 27-31B models
+  take 3-7 s to start a turn and generate at 5-7 tok/s.
+- **J generates fastest of the presets,** and its turn time is a tie with F and J2 for the
+  fastest. The unsloth quant (J2) gains nothing on this board.
+- **G is close behind J on generation at 30K, but slower to start a turn.** It processes prompts more
+  slowly as the context grows: 888 tok/s at 2K, but 561 tok/s at 30K.
+- **A dense 4B model falls behind at DAWN's prompt size.** A generates at 13.9 tok/s at 30K, less than
+  half of J. A2's hybrid attention holds 26.5 tok/s.
+- **MTP speeds Qwen4's generation up by about 39%,** but its prompt processing is slower than J's. As a
+  result it starts a turn later than J.
+- **Quality at temperature 0.7 varies by up to 11 points from run to run** (Qwen4: 110-121). A gap of a
+  few points between models is noise.
 
-**MoE class (voice-viable on 64GB):**
+### Latency: DAWN's real prompt
 
-| Model | Active/Total | Size | Quality | Speed | TTFT (66-tok) | Vision | Notes |
-|-------|-------------|------|---------|-------|---------------|--------|-------|
-| **Qwen3.6 35B-A3B** | ~3B/35B | 20.1 GB | **94.0% (A)** *(91.4-94.0, 4 runs)* | **37.01-37.22 tok/s** | 264-332 ms | Yes | **Home recommended** (Preset J), 128K ctx |
-| Qwen3.5 35B-A3B | 3B/35B | 19.9 GB | 91.4% (A) | 34.97 tok/s | 255-391 ms | Yes | Stable alt (Preset F), 128K ctx |
-| Gemma 4 26B-A4B | 4B/25B | 15.9 GB | 93.1% (A) | 31.48 tok/s | 235-277 ms | Yes | Text now works with `--reasoning off`; vision/tools unverified |
+The prompt DAWN sends was measured from Preset J's production log: 1,163 requests, October to December
+2026.
 
-**Dense large (WebUI only on 64GB):**
+| | Tokens |
+|---|---|
+| Median full prompt | **29,302** |
+| 25th / 90th / 95th percentile | 29,238 / 29,904 / 35,817 |
+| Largest | 53,235 |
+| New tokens per request (median) | **88** |
 
-| Model | Params | Size | Quality | Speed | TTFT (66-tok) | Vision | Notes |
-|-------|--------|------|---------|-------|---------------|--------|-------|
-| **Gemma 4 31B** | 30.7B | 18.2 GB | **97.4% (A)** | 6.75 tok/s | 659-730 ms | Yes | **Highest local quality measured** |
-| Qwen3.8 27B | 27B | 16.5 GB | 94.0% (A) *(93.1-95.7, 3 runs)* | 8.28 tok/s | 625-772 ms | Yes | Preset K (unsloth UD quant) |
-| Qwen3-Coder-Next | 80B/3B MoE | 42.2 GB | 94.0% (A) | 34.37 tok/s | 342-390 ms | No | Coding specialist, 256K ctx |
-| Qwen3.5 27B | 26.9B | 15.9 GB | 93.1% (A) | 7.55 tok/s | 656-948 ms | Yes | Too slow for voice |
-| Qwen3.6 27B | 27B | 17.5 GB | 92.2% (A) *(89.7-92.2, 2 runs)* | 7.47 tok/s | 658-803 ms | Yes | Qwen's flagship 27B coder |
+Almost all of that is a fixed base of about 29.2K tokens: the system prompt and the tool definitions.
+94% of requests reused most of their prompt from the cache. In production, prompt processing took a
+median of 462 ms (90th percentile 2.2 s), and generation ran at a median of 26 tok/s.
 
-### Cloud Baseline Comparison (Claude API)
+Two consequences:
+1. **The cache decides the latency.** A turn that reuses the cache (Turn @30K above) costs under a
+   second on J. A miss costs about 32 s. DAWN's append-only conversation requests
+   (`src/core/session_prefix.c`) exist to keep that prefix cached.
+2. **Measure at the real size.** The old latency figures came from a 66-token probe and a 1,145-token
+   suite, and those sizes rank models differently. G is 25% slower than J to start a turn at 2K, and
+   twice as slow at 30K.
 
-For reference — how local Jetson models compare to cloud flagships on the same
-13-test FRIDAY instruction-following suite:
+An older analysis (September 2026, b10626) found a median prompt of 2,360 tokens and a 3.8 s median
+first-token time. DAWN's base prompt has grown about 12 times since then, and those numbers no longer
+apply.
 
-| Model | Quality | Type |
-|-------|---------|------|
-| Claude Opus 4.7 | 99.1% | Cloud flagship |
-| Claude Haiku 4.5 | 96.5% | Cloud |
-| Claude Sonnet 4.6 | 96.5% | Cloud |
-| **Gemma 4 31B (local)** | **97.4%** | Jetson — highest local, but 6.75 tok/s |
-| Qwen3.8 27B (local) | 94.0% | Jetson (Preset K) — 8.28 tok/s |
-| **Qwen3.6 35B-A3B (local)** | **94.0%** | **Jetson AGX Orin 64GB (Preset J)** |
-| Qwen3 4B (local) | 94.8% | Jetson — any hardware |
-| Qwen3-Coder-Next (local) | 94.0% | Jetson — coding, no vision |
-| Gemma 4 26B-A4B (local) | 93.1% | Jetson (Preset G) |
-| Qwen3.5 35B-A3B (local) | 91.4% | Jetson — stable alt (Preset F) |
+`llm_testing/scripts/bench_prompt_sizes.py` measures any running server at 2K, 8K, 16K and 30K.
 
-Gemma 4 31B at 97.4% now sits **above** Claude Haiku/Sonnet (96.5%) on this
-suite and within 1.7 points of Opus — at zero cost, fully offline. It is also
-6.75 tok/s, so it buys that quality at roughly 5x the latency of Preset J.
-The production pick trades ~3.4 points of quality for 5.5x the speed.
+### Context ladder
 
-Caveat: this is a 13-test, 116-point instruction-following suite with ±3 points
-of run-to-run variance. It measures DAWN's command/tool-formatting behaviour,
-not general capability — do not read it as a general model ranking.
+Prompt processing and generation with the context filled to each size. Each tier runs until the model's
+native maximum or until memory runs out (the sweep stops the server below 2.5 GB free).
 
-### Latency: what actually governs perceived speed
-
-**tok/s is not the number that matters.** Generation speed decides how fast a
-reply *continues*; **prompt processing** decides how long the user waits before
-hearing anything. On long prompts the second dominates, and the two rank models
-differently — Qwen 3.6 27B and Qwen 3.5 35B-A3B are one tok/s tier apart but
-**2.5x** apart on prompt processing.
-
-#### Three different prompt sizes — don't mix them up
-
-Earlier revisions of this document quoted "DAWN's ~1000-token system prompt".
-That figure is the **quality suite's** prompt, not production's. Measured:
-
-| Context | Prompt size | What it is |
-|---|---|---|
-| `test_llama_performance.sh` | **~66 tokens** | the TTFT column in the tables above |
-| `test_llm_quality.py` | **1,145 tokens** (1,139–1,607) | the FRIDAY suite |
-| **Real DAWN traffic** | **median 2,360**, p90 ~6k, max 52k | what users actually pay for |
-
-Production numbers come from 2,318 prompt-eval events in
-`/var/log/llama-cpp/error.log`, attributed to Preset J by tracking which model
-was loaded at the time.
-
-#### Prompt-processing rate (the durable figure)
-
-Processing is near-linear in prompt size, so the useful published constant is a
-**rate**, not a single TTFT — it predicts any prompt size and does not go stale
-as the prompt grows:
-
-| Model | Prompt processing | Median TTFT in production | p90 |
-|---|---|---|---|
-| Qwen3.6 35B-A3B (Preset J) | **~482 tok/s** | 3,834 ms | 12,699 ms |
-| Qwen3.5 35B-A3B (Preset F) | ~562 tok/s | 1,270 ms\* | 9,915 ms |
-| Qwen3.6 27B (Preset I) | **~219 tok/s** | 7,689 ms | 35,796 ms |
-
-\* *Preset F's median reflects smaller prompts in its sample (p50 708 tok), not
-a faster model — compare the rate column, not the median.*
-
-    TTFT ≈ prompt_tokens ÷ prompt_rate
-
-#### Preset J measured curve (n=2,318)
-
-| Prompt tokens | n | Median TTFT | p90 |
-|---|---|---|---|
-| 0–500 | 424 | 476 ms | 680 ms |
-| 500–1k | 116 | 1,349 ms | 1,378 ms |
-| 1k–2k | 517 | 1,993 ms | 3,120 ms |
-| 2k–4k | 396 | 6,663 ms | 9,701 ms |
-| 4k–8k | 845 | 10,355 ms | 15,047 ms |
-| 8k–16k | 10 | 17,423 ms | 23,641 ms |
-
-**Overall median 3.8 s, p90 12.7 s, p99 26.4 s.** Earlier revisions claimed
-"~1.3 s"; that was never measured against a production prompt.
-
-Prompt caching matters as much as the model: the same log holds **1,749
-"re-processing due to lack of cache data"** events, each paying full price. Any
-single TTFT number is meaningless without saying whether the prefix was cached.
-
-**Known gap:** these logs cannot separate voice turns from RAG/document
-workloads — the 52k-token prompts are certainly not voice. Closing that needs
-DAWN's own `ttft_ms` (already computed in `session_manager_llm.c`, currently
-sent to the WebUI and discarded) logged with the session type.
-
-### Local vs cloud: measured, same suite
-
-Identical 13-test FRIDAY suite, `max_tokens=150`, ~1,145-token prompt. This is
-**end-to-end response time**, not TTFT. Cloud figures include network RTT from
-this location.
-
-| Model | Quality | Median | Mean | Max |
+| Preset | 64K | 128K | 256K | 512K |
 |---|---|---|---|---|
-| Claude Opus 4.7 | 99.1% | 1.55 s | 1.79 s | 2.88 s |
-| Claude Sonnet 4.6 | 96.6% | 1.64 s | 1.84 s | 4.38 s |
-| Claude Haiku 4.5 | 96.6% | 1.06 s | 1.27 s | 2.19 s |
-| **Qwen3.6 35B-A3B (Preset J)** | 94.0% | **0.75 s** | 0.99 s | 2.85 s |
-| Qwen3-Coder-Next (H) | 94.0% | 0.65 s | 1.11 s | 3.69 s |
-| Qwen3 4B Instruct (A) | 94.8% | 1.06 s | 1.13 s | 1.65 s |
-| Gemma 4 26B-A4B (G) | 93.1% | 1.41 s | 1.50 s | 2.64 s |
-| Gemma 3 12B (C) | 89.7% | 2.36 s | 2.57 s | 4.00 s |
-| Qwen3.8 27B (K) | 95.7% | 3.99 s | 4.43 s | 10.05 s |
-| Gemma 4 31B (D) | 97.4% | 5.68 s | 5.85 s | 11.27 s |
+| J | 861 tok/s, 21.9 gen | 716, 14.6 | 531, 8.8 | — (256K max) |
+| J2 | 865, 20.9 | 722, 14.1 | 535, 8.7 | — |
+| A2 | 1,099, 21.2 | 878, 15.0 | 633, 9.6 | — |
+| G | 379, 22.7 | 230, 16.1 | 126, 10.2 | — |
+| A | 652, 8.5 | 385, 4.8 | 212, 2.5 | — |
+| D | 88, 4.5 | 54, 3.3 | timed out after 2 h | — |
+| Qwen4 | 729, 17.0 | 700, 11.7 | 639, 7.4 | 547, 4.2 (1M: out of memory) |
 
-**Preset J is faster end-to-end than every Claude model tested** — 0.75 s vs
-Haiku's 1.06 s — for 2.6 quality points, at zero cost and fully offline.
-
-⚠ **These are warm-cache numbers.** The suite reuses one system prompt across
-all 13 tests, so after the first call llama.cpp has the 1,145-token prefix
-cached and prompt processing costs ~nothing — Preset J's 0.75 s median is
-essentially generation time alone (~32 completion tokens at 37 tok/s ≈ 0.86 s).
-It is *not* what a cold turn costs.
-
-That is why a benchmark at 1,145 tokens finishes in under a second while
-production, at a 2,360-token median, shows 3.8 s: production hits the cache far
-less often (1,749 recorded misses). Read the table as "local is competitive with
-cloud **when the prefix is cached**" — which is what DAWN's two-segment prompt
-design is built to achieve, and worth verifying rather than assuming. Cloud
-providers are much less sensitive to prompt growth and to cache state, so the
-local advantage narrows, and can invert, as prompts grow or caching misses.
-
-### Context Scaling: Qwen3.5/3.6 35B-A3B on AGX Orin 64GB MAXN
-
-The hybrid SSM+Transformer architecture (30 SSM + 10 attention layers) makes
-context scaling nearly free. Only the 10 attention layers grow KV cache with
-context size, and with only 2 KV heads per layer the cost is minimal.
-
-Numbers below are measured on **Qwen 3.5 35B-A3B (Preset F)**. **Qwen 3.6
-35B-A3B (Preset J)** inherits the same architecture and shows the same flat
-scaling — 128K context confirmed working in production.
-
-| Context | KV Cache | Gen Speed | TTFT | Free Memory |
-|---------|----------|-----------|------|-------------|
-| 32K | 340 MB | 30.0 tok/s | 188 ms | ~30 GB |
-| 64K | 680 MB | 30.1 tok/s | 171 ms | ~29.7 GB |
-| **128K** | **1360 MB** | **30.2 tok/s** | **168 ms** | **~29 GB** |
-
-128K is the recommended context for Presets F and J on AGX Orin 64GB. Zero
-performance penalty vs 32K, with 4x the usable context for heavy tool workflows.
+- **J's 128K is the right size.** It holds DAWN's largest recorded prompt (53K) with room to spare, and
+  at a full 128K it still generates at 14.6 tok/s.
+- **Qwen4 loses the least speed as context grows** (639 tok/s at 256K, 547 at 512K). It is the only
+  model here that reaches 512K on this board.
 
 ### Qwen 3.8 Status (August 2026) — Preset K, benchmarked
 
@@ -272,13 +192,26 @@ Configuration notes captured from the official model card and template source:
   resident set is ~19.8 GB at 32K, ~23 GB at 128K, ~27.5 GB at 262K.
 - **Filename change**: bartowski dropped the `Qwen_` prefix this generation.
 
-Preset K ships at `CONTEXT_SIZE=32768`, which is what was benchmarked. Native
-context is 262144; raise it only after a context-scaling pass.
+Preset K ships at `CONTEXT_SIZE=65536`, which is what the v1.1.1 sweep ran (DAWN's
+~29K-token prompt doesn't fit the 32K it first shipped with). Native context is 262144.
 
 Preset K sets `MMPROJ` (`mmproj-Qwen3.8-27B-f16.gguf`) different from
 `MMPROJ_FILE` (`mmproj-F16.gguf`): unsloth ships a generic projector name that
 would collide with other models in the shared models directory, so the
 installer renames it after download.
+
+### llama.cpp v1.1.1 upgrade (2026-12-07)
+
+The tables at the top of this file are from the tagged **v1.1.1 (b12977, `1579b0254`)**. Nothing in the
+presets had to change for it.
+
+The speed gain over b10626 was measured the same day, on b12991, a build a few commits newer than the
+tag. The test sent the same requests to Preset J, cold cache, on each build:
+- prompt processing: **+32-39%**
+- generation: **+12-18%**
+- cold time to first token: **24-28% shorter**
+
+The tool-calling suite and a vision check showed no regression.
 
 ### llama.cpp b10626 upgrade (2026-08-25)
 
@@ -321,37 +254,25 @@ and every probe was answered by the *service* — silently benchmarking Qwen 3.6
 dies during startup, or if `/v1/models` reports a model other than the one
 requested. **Always `sudo systemctl stop llama-server` before benchmarking.**
 
-### Gemma 4 Status (April 2026)
+### Gemma 4 Status (December 2026)
 
-**Thinking leak: mostly fixed** on CUDA in llama.cpp b8738+ (PRs #21326, #21327,
-#21343, #21390, #21566 merged early April). Use `--reasoning off` or
-`--chat-template-kwargs '{"enable_thinking":false}'` with a quantized GGUF
-(Q4/Q5/Q8 — F16 may still loop).
+On v1.1.1, with `REASONING_MODE=off`, both Gemma 4 presets work for DAWN:
+- **Vision:** D and G both passed the vision check, with no crash on CUDA. Vision crashed in April
+  (llama.cpp issue #21402).
+- **Tool calling:** both scored 122/122 on the native smoke suite at temperature 0, with no loops and
+  no thinking leaks. Tool calls looped in April (issue #21375). The smoke suite makes one call per
+  question, so longer multi-step tool chains are left to `llm_testing/quality`.
 
-**Text quality is now measurable and good** (2026-09-03 sweep, b10626, with
-`REASONING_MODE=off`): Gemma 4 31B scored **97.4%** — the highest local result
-on this suite — and Gemma 4 26B-A4B scored **93.1% at 31.48 tok/s**, which is
-voice-viable. The thinking problem is solved by `--reasoning off`; what remains
-is everything else.
+Gemma 4 26B-A4B (Preset G) is a finalist alongside J:
+- **Better:** it tops the smoke suite.
+- **Equal:** it generates at the same speed as J at 30K of context (28.3 tok/s against J's 29.1).
+- **Worse:** it takes twice as long to start a turn at DAWN's prompt size (1.76 s against 0.86 s),
+  and its prompt processing falls off with context.
 
-**Still blocking for DAWN** (not re-verified on b10626 — status below is from
-April and needs re-checking before either preset is promoted):
-- **Vision (mmproj) on CUDA crashes** — issue #21402 still open. DAWN uses
-  vision on the home Orin, so this alone blocks production use.
-- **Tool calling loops** — issue #21375 (peg-gemma4 parser) still open.
-  DAWN relies heavily on tool calling.
+Gemma 4 31B (D) is too slow for voice: 7.3 s to start a turn at 30K, and 5.3 tok/s.
 
-Both were re-run on b10626 in the 2026-09-03 sweep: Gemma 4 26B-A4B is
-**93.1% at 31.48 tok/s** vs Qwen 3.6 35B-A3B's **94.0% at 37.1 tok/s** — so on
-the current build Qwen 3.6 is ahead on both axes, and the "ties on quality,
-runs faster" claim from April no longer holds. Gemma 4 26B-A4B is a credible
-fallback rather than an upgrade, and only if #21402 and #21375 are confirmed
-closed.
-
-**Current recommendation:** Use **Qwen 3.6 35B-A3B** (Preset J) for production
-on AGX Orin 64GB — fastest of anything scoring ≥94%. Qwen 3.5 35B-A3B (Preset F)
-is the stable alt, though the sweep put it at 91.4%, below its previously
-recorded 94.8%. Gemma **3** models do not have any of the Gemma 4 issues.
+Gemma **3** was removed (presets A3 and C). Its chat template has no tools section, so DAWN's tools
+never reach the model.
 
 ### Hardware: Jetson AGX Orin 64GB Developer Kit
 
@@ -376,11 +297,11 @@ sudo ./install.sh
 Or install a specific preset non-interactively:
 
 ```bash
-# AGX Orin 64GB: Qwen 3.6 35B-A3B MoE (recommended — 94.0%, ~37 tok/s, vision)
+# AGX Orin 64GB: Qwen 3.6 35B-A3B MoE (recommended: 0.86 s to start a turn, vision)
 sudo ./install.sh -P J
 
-# Small hardware: Qwen3 4B Instruct (94.8% quality, 36.71 tok/s, no vision)
-sudo ./install.sh -P A
+# Small hardware: Qwen3.5 4B (vision; not yet measured on a 16GB board)
+sudo ./install.sh -P A2
 ```
 
 The installer will download model files automatically if they're missing (requires `hf` CLI).
@@ -511,7 +432,7 @@ MODEL="/var/lib/llama-cpp/models/google_gemma-4-26B-A4B-it-Q4_K_M.gguf"
 TEMPLATE=
 REASONING_FORMAT=deepseek
 MMPROJ="/var/lib/llama-cpp/models/mmproj-google_gemma-4-26B-A4B-it-f16.gguf"
-CONTEXT_SIZE=32768
+CONTEXT_SIZE=65536
 TEMPERATURE=1.0
 TOP_P=0.95
 TOP_K=64
@@ -525,7 +446,7 @@ TEMPLATE=
 REASONING_FORMAT=deepseek
 REASONING_MODE=off
 MMPROJ="/var/lib/llama-cpp/models/mmproj-Qwen3.8-27B-f16.gguf"
-CONTEXT_SIZE=32768
+CONTEXT_SIZE=65536
 REPEAT_PENALTY=1.0
 PRESENCE_PENALTY=1.5
 ```
@@ -539,7 +460,7 @@ MODEL="/var/lib/llama-cpp/models/Qwen_Qwen3.5-27B-Q4_K_M.gguf"
 TEMPLATE=
 REASONING_FORMAT=deepseek
 MMPROJ="/var/lib/llama-cpp/models/mmproj-Qwen_Qwen3.5-27B-f16.gguf"
-CONTEXT_SIZE=32768
+CONTEXT_SIZE=65536
 ```
 
 ### For Gemma 4 31B Vision (AGX Orin 64GB):
@@ -548,7 +469,7 @@ MODEL="/var/lib/llama-cpp/models/google_gemma-4-31B-it-Q4_K_M.gguf"
 TEMPLATE=
 REASONING_FORMAT=deepseek
 MMPROJ="/var/lib/llama-cpp/models/mmproj-google_gemma-4-31B-it-f16.gguf"
-CONTEXT_SIZE=32768
+CONTEXT_SIZE=65536
 TEMPERATURE=1.0
 TOP_P=0.95
 TOP_K=64
@@ -582,7 +503,7 @@ budget_medium = 5000   # token budget for the effort chosen above
 | `TEMPLATE` | qwen3_chatml.jinja | Chat template file |
 | `REASONING_FORMAT` | none | `none` for Instruct, `deepseek` for Thinking models |
 | `MMPROJ` | *(empty)* | Path to multimodal projector GGUF (vision models only) |
-| `CONTEXT_SIZE` | 8192 | Context window size (32768 for vision models) |
+| `CONTEXT_SIZE` | 65536 | Context window size. DAWN's prompt is about 29K tokens, so use at least 65536 (131072 for Presets F and J) |
 | `BATCH_SIZE` | 768 | **Critical for quality** - do not reduce |
 | `UNBATCH_SIZE` | 768 | Should match BATCH_SIZE |
 | `GPU_LAYERS` | 99 | Layers to offload to GPU |
@@ -596,7 +517,7 @@ budget_medium = 5000   # token budget for the effort chosen above
 After testing **31+ configurations**, these settings achieve best performance:
 
 - **Batch Size:** 768 (84.8% quality vs 18% at 256)
-- **Context:** 8192 (headroom for conversations)
+- **Context:** at least 65536 (DAWN's prompt is about 29K tokens)
 - **GPU Layers:** 99 (full offload)
 
 **Do NOT reduce batch size** - quality drops dramatically.
@@ -709,10 +630,10 @@ curl http://127.0.0.1:8080/health
 cd ../../llm_testing/scripts
 python3 test_llm_quality_native.py     # tool-calling smoke test against :8080
 ```
-The figures below came from the retired `test_llm_quality.py` (legacy `<command>`
-tags, which DAWN no longer supports) and aren't comparable with the native suite.
-
-**Expected (Instruct):** 84-85% quality, ~15 tok/s
+It scores native tool calling out of 122. Every preset scores 110 or more at
+temperature 0; see the [full results](#full-results-llamacpp-v111-b12977-2026-12-07).
+To measure speed at DAWN's real prompt sizes, use `bench_prompt_sizes.py` in the same
+directory.
 
 ---
 
@@ -738,7 +659,7 @@ grep -E "BATCH_SIZE|CONTEXT_SIZE|MODEL" /usr/local/etc/llama-cpp/llama-server.co
 
 Should show:
 - `BATCH_SIZE=768`
-- `CONTEXT_SIZE=8192`
+- `CONTEXT_SIZE` of at least `65536`
 - Model ending in `Q4_K_M.gguf`
 
 ### Thinking Not Working
@@ -803,17 +724,10 @@ sudo journalctl -u llama-server -n 100
 
 ## Performance Comparison
 
-### AGX Orin 64GB at MAXN (60W) vs Claude Cloud
+### Local vs cloud
 
-| Metric | Claude Opus 4.7 | Claude Sonnet 4.6 | Qwen3.6 35B-A3B (local) | Qwen3 4B (local) | Gemma 3 4B (local) |
-|--------|-----------------|-------------------|-------------------------|------------------|---------------------|
-| Quality | 99.1% | 96.5% | 94.0% (A) | 94.8% (A) | 89.7% (B) |
-| Speed | cloud | cloud | ~37.1 tok/s | 36.71 tok/s | 37.93 tok/s |
-| Vision | Yes | Yes | Yes | No | Yes |
-| Offline | No | No | Yes | Yes | Yes |
-| Privacy | Data sent | Data sent | Fully local | Fully local | Fully local |
-| Cost | ~$0.05/query | ~$0.01/query | Free | Free | Free |
-| Best for | Quality-first | Quality-first | Home/64GB | Voice-only | Helmet/16GB |
+The comparison with Claude models used the retired `<command>` suite, so it was removed. It will be
+redone with `llm_testing/quality`, which replays a real captured DAWN prompt through any provider.
 
 ### Power Mode Impact (Qwen3-4B baseline)
 

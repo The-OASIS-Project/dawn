@@ -71,13 +71,13 @@ define_presets() {
     # separate, Preset-K-only requirement for loading the Qwen 3.8 GGUF.
 
     # SPEED / QUALITY for every preset below were measured in one sweep on
-    # 2026-09-03: llama.cpp b10626, AGX Orin 64GB @ MAXN, 116-point FRIDAY
-    # suite, via the now-retired llm_testing/scripts/test_single_model.sh
-    # (llm_testing/scripts/sweep_presets.py replaces it). One build, one
-    # machine, one suite -- so they are comparable with each other. Quality
-    # carries ~+/-3 points of run-to-run variance at temp 0.7.
-    # Preset B is deliberately "TBD": a thinking model cannot be scored by a
-    # suite that caps generation at 150 tokens (see model_configs.conf).
+    # 2026-12-07 with llm_testing/scripts/sweep_presets.py: llama.cpp v1.1.1
+    # (b12977), AGX Orin 64GB @ MAXN. SPEED is generation with 30K tokens of
+    # context, DAWN's real prompt size. QUALITY is the native tool-calling
+    # smoke suite (test_llm_quality_native.py) at temperature 0, out of 122.
+    # Full tables, including time to first token: README.md.
+    # DAWN's prompt is about 29K tokens, so no preset ships below 64K context.
+    # Preset B is deliberately "TBD": it wasn't swept.
 
     # Preset A: Qwen3 4B Instruct (no vision)
     PRESET_A_LABEL="Qwen3 4B Instruct"
@@ -89,7 +89,7 @@ define_presets() {
     PRESET_A_MMPROJ_FILE=""
     PRESET_A_TEMPLATE="qwen3_chatml.jinja"
     PRESET_A_REASONING="none"
-    PRESET_A_CTX=16384
+    PRESET_A_CTX=65536
     PRESET_A_BATCH=768
     PRESET_A_TEMP="0.7"
     PRESET_A_TOP_P="0.8"
@@ -97,11 +97,11 @@ define_presets() {
     PRESET_A_MIN_P=0
     PRESET_A_REPEAT="1.1"
     PRESET_A_MIN_MEM=6
-    PRESET_A_SPEED="36.71"
-    PRESET_A_QUALITY="94.8% (A)"
+    PRESET_A_SPEED="13.9"
+    PRESET_A_QUALITY="121/122"
     PRESET_A_VISION=0
     PRESET_A_SIZE="2.5 GB"
-    PRESET_A_NOTES="Voice, no vision"
+    PRESET_A_NOTES="No vision; slows at DAWN's prompt size"
 
     # Preset A2: Qwen3.5 4B (vision, hybrid SSM)
     PRESET_A2_LABEL="Qwen3.5 4B Vision"
@@ -114,7 +114,7 @@ define_presets() {
     PRESET_A2_TEMPLATE=""
     PRESET_A2_REASONING="deepseek"
     PRESET_A2_REASONING_MODE="off"
-    PRESET_A2_CTX=16384
+    PRESET_A2_CTX=65536
     PRESET_A2_BATCH=768
     PRESET_A2_TEMP="0.7"
     PRESET_A2_TOP_P="0.8"
@@ -122,8 +122,8 @@ define_presets() {
     PRESET_A2_MIN_P=0
     PRESET_A2_REPEAT="1.1"
     PRESET_A2_MIN_MEM=6
-    PRESET_A2_SPEED="31.19"
-    PRESET_A2_QUALITY="89.7% (B)"
+    PRESET_A2_SPEED="26.5"
+    PRESET_A2_QUALITY="113/122"
     PRESET_A2_VISION=1
     PRESET_A2_SIZE="2.9 GB"
     PRESET_A2_NOTES="Vision, small hardware"
@@ -140,7 +140,7 @@ define_presets() {
     PRESET_B_TEMPLATE="qwen3_official.jinja"
     PRESET_B_REASONING="deepseek"
 
-    PRESET_B_CTX=16384
+    PRESET_B_CTX=65536
     PRESET_B_BATCH=768
     PRESET_B_TEMP="0.7"
     PRESET_B_TOP_P="0.8"
@@ -167,7 +167,7 @@ define_presets() {
     PRESET_D_REASONING="deepseek"
     PRESET_D_REASONING_MODE="off"
 
-    PRESET_D_CTX=32768
+    PRESET_D_CTX=65536
     PRESET_D_BATCH=768
     PRESET_D_TEMP="1.0"
     PRESET_D_TOP_P="0.95"
@@ -175,11 +175,11 @@ define_presets() {
     PRESET_D_MIN_P=0
     PRESET_D_REPEAT="1.0"
     PRESET_D_MIN_MEM=48
-    PRESET_D_SPEED="6.75"
-    PRESET_D_QUALITY="97.4% (A)"
+    PRESET_D_SPEED="5.3"
+    PRESET_D_QUALITY="122/122"
     PRESET_D_VISION=1
     PRESET_D_SIZE="18.2 GB"
-    PRESET_D_NOTES="Highest quality, too slow for voice"
+    PRESET_D_NOTES="Too slow for voice"
 
     # Preset E: Qwen 3.5 27B dense
     PRESET_E_LABEL="Qwen3.5 27B Vision (dense)"
@@ -193,7 +193,7 @@ define_presets() {
     PRESET_E_REASONING="deepseek"
     PRESET_E_REASONING_MODE="off"
 
-    PRESET_E_CTX=32768
+    PRESET_E_CTX=65536
     PRESET_E_BATCH=768
     PRESET_E_TEMP="0.7"
     PRESET_E_TOP_P="0.8"
@@ -201,8 +201,8 @@ define_presets() {
     PRESET_E_MIN_P=0
     PRESET_E_REPEAT="1.1"
     PRESET_E_MIN_MEM=48
-    PRESET_E_SPEED="7.55"
-    PRESET_E_QUALITY="93.1% (A)"
+    PRESET_E_SPEED="6.5"
+    PRESET_E_QUALITY="119/122"
     PRESET_E_VISION=1
     PRESET_E_SIZE="15.9 GB"
     PRESET_E_NOTES="WebUI only"
@@ -227,8 +227,8 @@ define_presets() {
     PRESET_F_MIN_P=0
     PRESET_F_REPEAT="1.1"
     PRESET_F_MIN_MEM=48
-    PRESET_F_SPEED="34.97"
-    PRESET_F_QUALITY="91.4% (A)"
+    PRESET_F_SPEED="27.8"
+    PRESET_F_QUALITY="116/122"
     PRESET_F_VISION=1
     PRESET_F_SIZE="19.9 GB"
     PRESET_F_NOTES="Stable alt for 64GB"
@@ -245,7 +245,7 @@ define_presets() {
     PRESET_G_REASONING="deepseek"
     PRESET_G_REASONING_MODE="off"
 
-    PRESET_G_CTX=32768
+    PRESET_G_CTX=65536
     PRESET_G_BATCH=768
     PRESET_G_TEMP="1.0"
     PRESET_G_TOP_P="0.95"
@@ -253,11 +253,11 @@ define_presets() {
     PRESET_G_MIN_P=0
     PRESET_G_REPEAT="1.0"
     PRESET_G_MIN_MEM=48
-    PRESET_G_SPEED="31.48"
-    PRESET_G_QUALITY="93.1% (A)"
+    PRESET_G_SPEED="28.3"
+    PRESET_G_QUALITY="122/122"
     PRESET_G_VISION=1
     PRESET_G_SIZE="15.9 GB"
-    PRESET_G_NOTES="Voice-viable; vision/tools unverified"
+    PRESET_G_NOTES="Voice-viable; slower turn start than J"
 
     # Preset H: Qwen3-Coder-Next 80B-A3B MoE (coding)
     PRESET_H_LABEL="Qwen3-Coder-Next 80B (MoE)"
@@ -277,8 +277,8 @@ define_presets() {
     PRESET_H_MIN_P=0
     PRESET_H_REPEAT="1.0"
     PRESET_H_MIN_MEM=48
-    PRESET_H_SPEED="34.37"
-    PRESET_H_QUALITY="94.0% (A)"
+    PRESET_H_SPEED="26.4"
+    PRESET_H_QUALITY="119/122"
     PRESET_H_VISION=0
     PRESET_H_SIZE="42.2 GB"
     PRESET_H_NOTES="Coding model, no vision"
@@ -294,7 +294,7 @@ define_presets() {
     PRESET_I_TEMPLATE=""
     PRESET_I_REASONING="deepseek"
     PRESET_I_REASONING_MODE="off"
-    PRESET_I_CTX=32768
+    PRESET_I_CTX=65536
     PRESET_I_BATCH=768
     PRESET_I_TEMP="0.7"
     PRESET_I_TOP_P="0.8"
@@ -302,8 +302,8 @@ define_presets() {
     PRESET_I_MIN_P=0
     PRESET_I_REPEAT="1.0"
     PRESET_I_MIN_MEM=24
-    PRESET_I_SPEED="7.47"
-    PRESET_I_QUALITY="92.2% (A)"
+    PRESET_I_SPEED="6.5"
+    PRESET_I_QUALITY="122/122"
     PRESET_I_VISION=1
     PRESET_I_SIZE="17.5 GB"
     PRESET_I_NOTES="Coding + vision, WebUI tier"
@@ -327,8 +327,8 @@ define_presets() {
     PRESET_J_MIN_P=0
     PRESET_J_REPEAT="1.0"
     PRESET_J_MIN_MEM=48
-    PRESET_J_SPEED="37.11"
-    PRESET_J_QUALITY="94.0% (A)"
+    PRESET_J_SPEED="29.1"
+    PRESET_J_QUALITY="110/122"
     PRESET_J_VISION=1
     PRESET_J_SIZE="20.1 GB"
     PRESET_J_NOTES="RECOMMENDED for 64GB"
@@ -354,11 +354,11 @@ define_presets() {
     PRESET_J2_MIN_P=0
     PRESET_J2_REPEAT="1.0"
     PRESET_J2_MIN_MEM=48
-    PRESET_J2_SPEED="-"
-    PRESET_J2_QUALITY="untested"
+    PRESET_J2_SPEED="27.3"
+    PRESET_J2_QUALITY="116/122"
     PRESET_J2_VISION=1
     PRESET_J2_SIZE="22.4 GB"
-    PRESET_J2_NOTES="Unsloth UD quant of J; not yet benchmarked"
+    PRESET_J2_NOTES="Unsloth UD quant of J; no gain on Orin"
 
     # Preset K: Qwen 3.8 27B Vision, dense (AGX Orin 64GB)
     # Successor to Preset I (Qwen 3.6 27B). Needs llama.cpp b10419+ to load
@@ -380,7 +380,7 @@ define_presets() {
     PRESET_K_TEMPLATE=""
     PRESET_K_REASONING="deepseek"
     PRESET_K_REASONING_MODE="off"
-    PRESET_K_CTX=32768
+    PRESET_K_CTX=65536
     PRESET_K_BATCH=768
     PRESET_K_TEMP="0.7"
     PRESET_K_TOP_P="0.8"
@@ -389,11 +389,11 @@ define_presets() {
     PRESET_K_REPEAT="1.0"
     PRESET_K_PRESENCE="1.5"
     PRESET_K_MIN_MEM=24
-    PRESET_K_SPEED="8.28"
-    PRESET_K_QUALITY="94.0% (A)"
+    PRESET_K_SPEED="7.0"
+    PRESET_K_QUALITY="122/122"
     PRESET_K_VISION=1
     PRESET_K_SIZE="16.5 GB"
-    PRESET_K_NOTES="Ties J on quality, 4.5x slower"
+    PRESET_K_NOTES="WebUI tier, 4x slower than J"
 
     # A3 and C (Gemma 3) were removed 2026-12-08: Gemma 3's chat template has no tool
     # support, so llama.cpp drops DAWN's native tool definitions and the model invents
@@ -866,18 +866,18 @@ parse_args() {
                 echo "  -h, --help             Show this help message"
                 echo ""
                 echo "Presets:"
-                echo "  A   Qwen3 4B Instruct        2.5 GB    Voice, no vision"
+                echo "  A   Qwen3 4B Instruct        2.5 GB    No vision"
                 echo "  A2  Qwen3.5 4B Vision        2.9 GB    Vision, small hardware"
                 echo "  B   Qwen3 4B Thinking        2.5 GB    Reasoning mode"
-                echo "  D   Gemma 4 31B Vision       18.2 GB   Best quality (97.4%), 6.8 tok/s"
+                echo "  D   Gemma 4 31B Vision       18.2 GB   Too slow for voice (5.3 tok/s)"
                 echo "  E   Qwen3.5 27B Vision       15.9 GB   WebUI only (64GB)"
                 echo "  F   Qwen3.5 35B-A3B MoE      19.9 GB   Stable alt for 64GB"
-                echo "  G   Gemma 4 26B-A4B MoE      15.9 GB   93.1%, 31.5 tok/s; vision unverified"
+                echo "  G   Gemma 4 26B-A4B MoE      15.9 GB   Voice-viable, 28.3 tok/s"
                 echo "  H   Qwen3-Coder-Next 80B     42.2 GB   Coding model, no vision"
                 echo "  I   Qwen 3.6 27B Vision      17.5 GB   Coding + vision, WebUI tier"
                 echo "  J   Qwen 3.6 35B-A3B MoE     20.1 GB   RECOMMENDED for 64GB"
                 echo "  J2  Qwen 3.6 35B-A3B MoE UD  22.4 GB   Unsloth UD quant of J"
-                echo "  K   Qwen 3.8 27B Vision      16.5 GB   94.0% but only 8.3 tok/s"
+                echo "  K   Qwen 3.8 27B Vision      16.5 GB   WebUI tier, 7.0 tok/s"
                 echo ""
                 echo "Examples:"
                 echo "  $0                     # Interactive preset selection"
@@ -938,10 +938,11 @@ legacy_install() {
         fi
     fi
 
-    # Defaults for legacy mode
+    # Defaults for legacy mode.  DAWN's prompt is about 29K tokens, so a
+    # smaller context can't hold it.
     SEL_REASONING="none"
     SEL_REASONING_MODE=""
-    SEL_CTX=8192
+    SEL_CTX=65536
     SEL_BATCH=768
     SEL_TEMP="0.7"
     SEL_TOP_P="0.8"
