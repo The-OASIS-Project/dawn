@@ -105,7 +105,9 @@ class TestNullFields(LiveTestCase):
         self.ask("export_memories", {"format": None}, "export_memories_response")
 
     def test_import_memories_null_format(self):
-        self.refused("import_memories", {"format": None})
+        # Retired request (an import is an upload): refused, telling the page to reload.
+        reply = self.refused("import_memories", {"format": None})
+        self.assertIn("reload", reply.get("error", "").lower())
 
     def test_set_channel_llm_null_fields(self):
         for key in ("llm_type", "cloud_provider", "model", "thinking_mode", "reasoning_effort"):
@@ -125,21 +127,6 @@ class TestNullFields(LiveTestCase):
         self.ask("music_queue", {"action": None}, "music_error", self.code("INVALID_REQUEST"))
 
     # -- lists that aren't lists -----------------------------------------------
-
-    def test_import_memories_facts_not_a_list(self):
-        # A null list reads as none: nothing to import.
-        reply = self.ask("import_memories", {"format": "json", "data": {"facts": None}},
-                         "import_memories_response")
-        self.assertEqual(reply.get("imported_facts"), 0, reply)
-        for facts in ("a fact", {"fact_text": "a fact"}):
-            with self.subTest(facts=facts):
-                self.refused("import_memories", {"format": "json", "data": {"facts": facts}})
-
-    def test_import_memories_preferences_not_a_list(self):
-        for prefs in ("a preference", {"category": "a", "value": "b"}):
-            with self.subTest(prefs=prefs):
-                self.refused("import_memories",
-                             {"format": "json", "data": {"preferences": prefs}})
 
     def test_set_tools_config_tools_not_a_list(self):
         for tools in (None, "search"):
@@ -179,8 +166,7 @@ class TestNullFields(LiveTestCase):
             with self.subTest(payload=payload):
                 self.ask("change_password", payload,
                          None if payload is None else "change_password_response")
-                self.ask("import_memories", payload,
-                         None if payload is None else "import_memories_response")
+                self.ask("import_memories", payload, "import_memories_response")
                 self.ask("get_audio_devices", payload, "get_audio_devices_response")
 
 

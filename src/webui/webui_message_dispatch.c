@@ -1236,9 +1236,7 @@ static void dispatch_message(ws_connection_t *conn, const char *type, struct jso
    } else if (strcmp(type, "export_memories") == 0) {
       handle_export_memories(conn, payload);
    } else if (strcmp(type, "import_memories") == 0) {
-      if (payload) {
-         handle_import_memories(conn, payload);
-      }
+      handle_import_memories(conn, payload); /* answers "reload the page" */
    } else if (strcmp(type, "get_memory_fact_source") == 0) {
       if (payload) {
          handle_get_memory_fact_source(conn, payload);

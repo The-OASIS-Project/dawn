@@ -16,14 +16,17 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Bulk fact import (memory restore / paste-in).  The one place an importer
- * creates facts, so every importer gets the same filtering, de-duplication and
- * embedding without having to remember any of it.
+ * Memory import: a DAWN memory file (the JSON export) or pasted text (one
+ * memory per line, as another assistant lists them) read, matched against the
+ * user's store and, on commit, added.  One merge rule: add what's missing,
+ * never change what's here, so importing the same file twice changes nothing.
+ * A preview runs the same code and writes nothing.
  */
 
 #ifndef MEMORY_IMPORT_H
 #define MEMORY_IMPORT_H
 
+#include <json-c/json.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -33,60 +36,77 @@
 extern "C" {
 #endif
 
-/** Outcome of importing one fact. */
-typedef enum {
-   MEMORY_IMPORT_ACCEPTED,  /**< would be / was created */
-   MEMORY_IMPORT_EMPTY,     /**< no text */
-   MEMORY_IMPORT_BLOCKED,   /**< rejected by the injection filter */
-   MEMORY_IMPORT_DUPLICATE, /**< already known (exact or near-duplicate) */
-   MEMORY_IMPORT_FAILED,    /**< commit requested but the DB write failed */
-} memory_import_status_t;
+/** Largest file or paste an import reads (bytes). */
+#define MEMORY_IMPORT_MAX_BYTES (32u * 1024u * 1024u)
 
-/** Confidence for an imported fact or preference that doesn't give one. */
+/** Most memories a pasted list (or a text file) holds. */
+#define MEMORY_IMPORT_MAX_TEXT_LINES 2000
+
+/** Most facts and preferences together a memory file holds. */
+#define MEMORY_IMPORT_MAX_ROWS 200000
+
+/** Entries each attention list of the report holds (its count is the total). */
+#define MEMORY_IMPORT_LIST_MAX 100
+
+/** New facts the report shows as they will be stored. */
+#define MEMORY_IMPORT_SAMPLE_MAX 50
+
+/** Rows matched and written in one hold of the database lock (one transaction). */
+#define MEMORY_IMPORT_CHUNK_ROWS 500
+
+/** The same for pasted text, whose near-duplicate check scans the user's facts
+ *  for every line (about 2.6 ms a line at 17,500 facts on a Jetson Orin). */
+#define MEMORY_IMPORT_TEXT_CHUNK_ROWS 50
+
+/** Pause between chunks, so other users of the database get a turn (ms). */
+#define MEMORY_IMPORT_CHUNK_PAUSE_MS 5
+
+/** A DAWN file's fact is kept whole up to the summary bound (with its NUL); a
+ *  pasted line up to MEMORY_FACT_TEXT_MAX. */
+#define MEMORY_IMPORT_FILE_FACT_MAX MEMORY_SUMMARY_MAX
+
+/** Confidence for an imported fact or preference that doesn't give one, and the
+ *  most a file's own may claim (it may give less). */
 #define MEMORY_IMPORT_DEFAULT_CONFIDENCE 0.8f
 
-/**
- * @brief Confidence from untrusted import data, clamped to [0, 1]
- *
- * @param raw     Value as parsed (any double, including NaN/inf)
- * @return @p raw clamped to [0, 1], or MEMORY_IMPORT_DEFAULT_CONFIDENCE when
- *         it isn't a finite number
- */
-float memory_import_confidence(double raw);
+/** Confidence of a pasted line. */
+#define MEMORY_IMPORT_TEXT_CONFIDENCE 0.7f
+
+typedef enum {
+   MEMORY_IMPORT_FORMAT_AUTO, /**< JSON when the body starts with '{', else text */
+   MEMORY_IMPORT_FORMAT_JSON,
+   MEMORY_IMPORT_FORMAT_TEXT,
+} memory_import_format_t;
+
+typedef struct {
+   int user_id;
+   bool commit;            /**< write (false: preview, nothing written) */
+   bool include_forgotten; /**< import rows the user forgot after the file, and drop the records */
+   memory_import_format_t format;
+} memory_import_opts_t;
 
 /**
- * @brief Make truncated import text valid UTF-8, in place
+ * @brief Import @p body for @p opts->user_id
  *
- * Drops a multi-byte character cut short at the end (by truncation to a field
- * limit) and replaces any other invalid byte, so the text is safe to store and
- * to echo back in JSON.
+ * A commit holds the user's memory extraction while it writes (waiting up to
+ * MEMORY_FORGET_WAIT_SEC for one already running) and writes in chunks of
+ * MEMORY_IMPORT_CHUNK_ROWS; it stops between chunks when the daemon is
+ * stopping, and reports how far it got.  Reads the database: call with no lock
+ * held, never on a thread that must not wait.
+ *
+ * @param opts      Who and how
+ * @param body      The file or pasted text (need not be NUL-terminated)
+ * @param len       Its length
+ * @param added_out Rows added (may be NULL)
+ * @return The report (caller puts it): {success, error?, format, version?,
+ *         exported_at?, include_forgotten, facts{...}, preferences{...},
+ *         attention{...}, sample[], not_imported?, stopped?, applied?, total?};
+ *         NULL only when out of memory
  */
-void memory_import_clean_text(char *s);
-
-/**
- * @brief Import one fact for a user
- *
- * Truncates to MEMORY_FACT_TEXT_MAX (on a UTF-8 character boundary), clamps
- * @p confidence (memory_import_confidence), applies the injection filter and duplicate
- * check, and when @p commit is set creates the fact (told, origin import) and
- * queues it for embedding, so it reaches semantic search and focus injection.
- * With @p commit false nothing is written (preview).
- *
- * @param user_id    Owner
- * @param text       Fact text
- * @param confidence Stored confidence
- * @param outside    Its outside kind, as an export recorded it (outside_kind_t;
- *                   a value out of range reads as UNKNOWN)
- * @param commit     Write the fact (false = dry run)
- * @param out_text   Receives the text as it would be stored (for previews)
- * @return Outcome
- */
-memory_import_status_t memory_import_fact(int user_id,
-                                          const char *text,
-                                          float confidence,
-                                          int outside,
-                                          bool commit,
-                                          char out_text[MEMORY_FACT_TEXT_MAX]);
+json_object *memory_import_run(const memory_import_opts_t *opts,
+                               const char *body,
+                               size_t len,
+                               int *added_out);
 
 #ifdef __cplusplus
 }

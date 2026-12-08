@@ -317,6 +317,24 @@ void webui_forget_memory_fact(ws_connection_t *conn, int64_t fact_id);
 void webui_forget_all_memories(ws_connection_t *conn);
 
 /**
+ * @brief Claim the user's one memory-job slot (webui_conv_memory.c): a count
+ *        or forget of a conversation, Delete All, or an import.  false when one
+ *        is already running for the user (or every slot is taken).  Release
+ *        with webui_memory_job_release().
+ *
+ * @param user_id The user
+ * @return true when claimed
+ */
+bool webui_memory_job_claim(int user_id);
+
+/**
+ * @brief Release a slot webui_memory_job_claim() took
+ *
+ * @param user_id The user
+ */
+void webui_memory_job_release(int user_id);
+
+/**
  * @brief Pin or unpin a conversation
  *
  * Pinned conversations float to a dedicated section at the top of the WebUI list.
@@ -473,14 +491,15 @@ void handle_delete_all_memories(ws_connection_t *conn, struct json_object *paylo
 /**
  * @brief Export all memories for the current user
  *
- * Supports "json" (DAWN lossless) and "text" (human-readable) formats.
+ * Supports "json" (DAWN's own file: facts, preferences, entities and their
+ * relations) and "text" (human-readable) formats.
  */
 void handle_export_memories(ws_connection_t *conn, struct json_object *payload);
 
 /**
- * @brief Import memories from JSON or plain text
- *
- * Supports preview mode (commit=false) and deduplication.
+ * @brief Answer an import_memories request: an import is an upload now
+ *        (POST /api/memory/import, webui_memory_transfer.c), so a page that
+ *        still sends this is told to reload
  */
 void handle_import_memories(ws_connection_t *conn, struct json_object *payload);
 

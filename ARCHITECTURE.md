@@ -412,6 +412,13 @@ DAWN keeps the thread count small. The main thread owns the voice state machine,
 │  Memory undo     — detached, one per user: undoes or   │
 │                    keeps what a consolidation batch    │
 │                    did (waits out an extraction)       │
+│  Memory import   — detached, one per user (the memory- │
+│                    job slot conv memory uses): an      │
+│                    uploaded file read and matched, and │
+│                    on commit written with the user's   │
+│                    extraction held, the auth_db lock   │
+│                    taken per chunk; its report pushed  │
+│                    to the user's tabs                  │
 │  Memory graph    — detached, one per user with a       │
 │                    get_memory_graph in flight: reads   │
 │                    the graph off the lws thread;       │
@@ -746,6 +753,12 @@ Per-module locks (scoped to a single subsystem):
                                                                      registry, then its metrics_mutex for the owner check) BEFORE the deliver_mutex is
                                                                      taken.  A deliberate module-before-session exception to rule 1: the send only
                                                                      queues, so nothing waits on a session while it's held
+  webui_conv_memory::s_inflight_mutex (src/webui/webui_conv_memory.c) — the per-user memory-job slot
+                                                                     (webui_memory_job_claim: a conversation's count or forget, Delete
+                                                                     All, an import).  LEAF: held only to claim or free a slot.  The
+                                                                     slot is taken before the user's extraction hold, the hold before
+                                                                     the auth_db lock (an import holds the hold across its chunks and
+                                                                     takes the auth_db lock once per chunk)
   memory_consolidation_undo::s_inflight_mutex (src/memory/memory_consolidation_undo.c) — users with an undo or
                                                                      Keep running (LEAF: held only to claim or free a slot)
   memory_graph::s_slots_mutex + s_sort_mutex (src/memory/memory_graph.c) — users with a graph build in flight and the

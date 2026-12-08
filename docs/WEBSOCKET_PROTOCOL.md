@@ -106,12 +106,15 @@ When to add what:
 - A new or changed behaviour, or a new request a client must opt into: a feature flag.
 - A removal, or a field whose meaning changed incompatibly: a protocol bump, after a
   deprecation window.
+- A request may be retired without a protocol bump when it keeps answering in its own response
+  type, with an error, and a feature flag names its replacement.
 
 | Flag | Since | Meaning |
 |------|-------|---------|
 | `memory_items` | 2026-12-05 | `get_memory_graph_response` entities carry `name` and `entity_type`, and the daemon answers `get_memory_items`, up to 50 graph items (entity, fact, summary, relation) by item id with their text and details (see Memory Management, Memory graph). Without it, show ids, or read the panel's lists. |
 | `music_art_size_256` | 2026-12-04 | `GET /api/music/art/<art>` also takes `?size=256`, with the same rules as 64 and 128 (see Music, Album art). Each thumbnail size added later gets a flag of its own, `music_art_size_<n>`, and that prefix means nothing else: the sizes a daemon makes are 64 and 128 (with `music_art_sizes`) plus each `n` of a `music_art_size_<n>` flag. Without it, a daemon with `music_art_sizes` treats `size=256` as an unknown size (the full cover, cached for an hour): ask only for the sizes it advertises. |
 | `music_art_sizes` | 2026-12-02 | `GET /api/music/art/<art>` takes `?size=64` or `?size=128`: that thumbnail (longest edge at most that size, never upscaled), or the cover itself where its file is smaller, once the daemon has made it (see Music, Album art). Without it, a daemon ignores `size` and serves the full cover. |
+| `memory_import_upload` | 2026-12-01 | A memory import is an HTTP upload, `POST /api/memory/import` (202 with an `import_id`), whose result is the `memory_import` push (see Memory Management, Importing memories). `import_memories` is answered with an error telling the page to reload. Without it, send `import_memories`. |
 | `context_items` | 2026-12-01 | `context_injection` and `load_conversation_response` carry `context_items`, every memory item the model's context holds for the conversation, and the daemon pushes `context_items_changed` when that set changes without a turn (see Server Messages, `context_items_changed`). Without it, only the items of the latest `context_injection` are known. |
 | `memory_graph` | 2026-11-30 | The daemon answers `get_memory_graph` (the user's memory as ids and links; `MEMORY_DISABLED` while memory is off) and pushes `memory_graph_changed` and `memory_learned` (see Memory Management, Memory graph); `memory_batch` carries `change`, and its ops with a fact carry `subject_entity_id`. Without it, read the panel's lists and treat a `memory_batch` as "something changed". |
 | `login_expiry` | 2026-11-25 | A login ends about a week (6 to 7 days) after its last use (a message the user's own action sent; heartbeats, reconnects and automatic requests don't count), never more than 30 days after sign-in; `expires_at` (epoch seconds) is on the `session` frame, every `pong`, `GET /api/auth/status` and a `login_expiry` frame when use moves it. See How long a login lasts. |
@@ -2423,7 +2426,7 @@ The user's memories, for a backup or for another assistant.
 - `format`: optional, `"json"` (default) or `"text"`; anything else is refused with "Invalid
   format (use 'json' or 'text')". The payload may be left out.
 
-`json` response, lossless enough to import back:
+`json` response (version 1: facts and preferences import back; entities and relations don't):
 ```json
 {
    "type": "export_memories_response",
@@ -2444,60 +2447,150 @@ The user's memories, for a backup or for another assistant.
 ```
 - `outside`: where the item's text came from (`outside_kind_t`, as on documents). `origin`: how a
   fact was learned.
+- Facts are the ones the store treats as current, each with its whole text (not cut at 511
+  bytes). The store's expiry setting decides: with `[memory] expire_enabled` off (the default) a
+  fact past its expiry is still current and is exported; with it on, it is left out. Note
+  glosses (a note's link into memory) are left out: the note makes them. `expires_at` (epoch
+  seconds) is on a fact that has an expiry, and absent otherwise; an import follows the same
+  setting. Both are additions to version 1: a reader that doesn't know them ignores them.
 - An entity's `relations` include its aliases' (an alias has no entry of its own).
 
 `text` response: `{success, format: "text", data, fact_count, pref_count}`, where `data` is one
 string: a `# My Memories` heading, a `## Facts` list (`- <fact>`) and a `## Preferences` list
-(`- <category>: <value>`). No entities.
+(`- <category>: <value>`). No entities. Imported back, its preferences are preferences.
 
 The whole export is one frame, however large. On failure `success: false` with "Failed to read
 memories", "Memory allocation failed" or "Memories changed during the export; try again".
 
-#### `import_memories`
-Add memories from a DAWN JSON export or from pasted text (one fact per line, as another
-assistant lists them). Preview first, then commit.
-```json
-{ "type": "import_memories", "payload": { "format": "text", "text": "- Alice prefers window seats\n- Alice is allergic to peanuts", "commit": false } }
+#### Importing memories (`POST /api/memory/import`)
+An import is an HTTP upload, not a WebSocket request: a DAWN JSON export (version 1) or pasted
+text (one memory per line, as another assistant lists them), as the raw request body. Preview
+first, then import; the daemon keeps nothing in between, so the import posts the same body
+again.
 ```
-```json
-{ "type": "import_memories", "payload": { "format": "json", "data": { "facts": [ … ], "preferences": [ … ] }, "commit": true } }
-```
-- `format`: optional, `"text"` (default) or `"json"`.
-- `commit`: optional, default false. False is a preview: nothing is written and the reply lists
-  what would be imported.
-- `text` (format text): required, at most 256 KB ("Text too large (256KB max)"). Read line by
-  line, at most 200 lines; a line starting `#` is skipped and a leading `- ` or `* ` is dropped;
-  a line under 3 characters is skipped as empty. Each fact gets confidence 0.7.
-- `data` (format json): required; an export's `data` object. Up to 200 of its `facts` and 200 of
-  its `preferences` are read; `entities` are ignored. A fact's `confidence` (clamped to 0–1,
-  default 0.8) and `outside` are kept; a missing or out-of-range `outside` is stored as not known.
-- A fact is cut to 511 bytes and a preference to a 31-byte category and 255-byte value.
-- A request without a `payload` gets no reply.
+POST /api/memory/import?commit=0&format=text
+Cookie: <the login cookie>
 
-Response:
+- Alice prefers window seats
+- Alice is allergic to peanuts
+```
+- `commit`: `1` imports; anything else (or none) is a preview, which writes nothing.
+- `format`: `json` or `text`; without it a body starting with `{` is read as JSON. Text whose
+  first line (after blank lines and a byte order mark) is `# My Memories`, the title DAWN's text
+  export writes, is read as DAWN's own file: the file rules below, not a pasted list's.
+- `forgotten`: `1` imports the rows the preview listed as forgotten too, and drops their forget
+  records.
+- Auth is the login cookie, as the other uploads; a browser's request must be same-origin
+  (`403 {"success":false,"error":"forbidden"}`), and one without a login gets `401`.
+
+HTTP replies (JSON):
+
+| Status | Body | When |
+|---|---|---|
+| 202 | `{"import_id": 7, "max_bytes": 33554432}` | Started; the result comes as the `memory_import` push with this `import_id` |
+| 400 | `{"success": false, "error": "Empty file", "max_bytes": …}` | An empty body |
+| 409 | `{"success": false, "error": "Memory is busy with another change; try again shortly.", "max_bytes": …}` | Another memory job of the user's is running (an import, a forget, Delete All) |
+| 413 | `{"success": false, "error": "File too large", "max_bytes": 33554432}` | Over `max_bytes` (32 MiB), by its Content-Length or as it arrives |
+| 503 | `{"error": "unavailable"}` | The login couldn't be checked |
+
+What an import does (one rule: add what's missing, never change what's here, so the same file
+twice changes nothing):
+- A fact already here (the same text, case, spacing and a trailing full stop aside) is `known`.
+  One here only as an older value something replaced is `kept_current`: listed with the value
+  here now, not added again. A file's fact equal to one of the user's note glosses is `known` (the
+  gloss is not changed). A fact exactly 511 bytes long (what exports before whole texts cut a
+  longer fact to) is also `known` when one of the user's longer facts starts with it. A new one
+  is added with the file's `confidence` (clamped to 0–1, and at most 0.8, the import default: a
+  file can lower a row's confidence, never raise it above that), `source` (`explicit` or
+  `inferred`, else `explicit`), `created_at` (when it's a time before now), `outside`, and
+  `expires_at` when the file gives one. One whose expiry has passed is `expired` and skipped only
+  while `[memory] expire_enabled` is on; with it off, as the store treats its own facts, it is
+  matched like any other. Imported facts are the user's own word (origin import) and have no
+  source conversation; they become searchable by meaning once the background embedder reaches
+  them.
+- A preference with the same value is `known`; with another value it is `kept_current` (the
+  value here stays; both are listed). A new one is added with the file's fields (confidence
+  capped as a fact's) and listed in `new_preferences`, since it goes into every conversation.
+- A fact the user asked to forget after the file was made (any forget, for pasted text or a file
+  without `exported_at`) is skipped as `forgotten` and listed, unless `forgotten=1`.
+- Text the memory filter flags is kept and stored as outside text (`marked_outside`, listed).
+- A file's fact is kept whole up to 2,047 bytes, a pasted line up to 511, a preference to a
+  31-byte category and 255-byte value; longer is cut and counted `shortened`.
+- Pasted text: a blank line is skipped; a leading `- ` or `* ` is dropped. A heading line
+  (starting `#`) is skipped and sets what follows it: under `Preferences` (the text export's
+  `## Preferences`) a `key: value` line whose key has no spaces is a preference; every other line,
+  there or under any other heading or none, is a fact (a line under 3 characters is `invalid`). Each gets
+  confidence 0.7. A line close to a fact already here (the same words in another order, or a
+  near-duplicate) is `known` and listed with what it matched, and nothing stored changes; a line
+  that is the same text as a fact here marks that fact as stated by the user. At most 2,000
+  lines ("Too many lines; a pasted list holds up to 2000. Split it and import the parts."). A
+  line cut to 511 bytes is also matched as it was given.
+- DAWN's own text export (recognised by its `# My Memories` title) is read with the same line
+  and heading rules, but as a file: up to 200,000 rows, facts kept whole up to 2,047 bytes,
+  matched exactly only (no near-duplicates, and nothing stored is changed), and a fact exactly
+  511 bytes long matched as an older export's cut one. It carries no `exported_at`, so, as for
+  pasted text, every forget record applies. `format` is `dawn_text`.
+- A file holds at most 200,000 facts and preferences ("Too many rows; a memory file holds up to
+  200000."). A UTF-8 byte order mark before the body is skipped.
+- A version 1 file's `entities` and their `relations` are not imported; `not_imported` counts
+  them. A file from a newer DAWN (`version` above 1), or a JSON object with neither `facts` nor
+  `preferences`, is refused.
+
+#### `memory_import` (push)
+The result of an upload, sent to every browser tab of the user; match it by `import_id` (it can
+arrive before the 202 reply is read).
 ```json
 {
-   "type": "import_memories_response",
+   "type": "memory_import",
    "payload": {
-      "success": true, "committed": false,
-      "imported_facts": 2, "imported_prefs": 0,
-      "skipped_dupes": 0, "skipped_empty": 0, "skipped_blocked": 0, "skipped_failed": 0,
-      "preview": [
-         { "type": "fact", "text": "Alice prefers window seats", "confidence": 0.7 },
-         { "type": "preference", "category": "communication", "value": "brief answers" }
-      ]
+      "import_id": 7, "committed": false, "success": true, "max_bytes": 33554432,
+      "format": "json", "version": 1, "exported_at": 1785000000, "include_forgotten": false,
+      "facts": { "added": 2, "known": 1, "kept_current": 1, "forgotten": 1, "expired": 0,
+                 "shortened": 0, "marked_outside": 0, "invalid": 0, "failed": 0 },
+      "preferences": { "added": 1, "known": 0, "kept_current": 1, "forgotten": 0, "expired": 0,
+                       "shortened": 0, "marked_outside": 0, "invalid": 0, "failed": 0 },
+      "attention": {
+         "kept_current": [ { "kind": "preference", "category": "drink", "text": "coffee",
+                             "current": "tea" },
+                           { "kind": "fact", "text": "Alice lives in Springfield",
+                             "current": "Alice lives in Shelbyville" } ],
+         "forgotten": [ { "kind": "fact", "text": "Alice likes jam" } ],
+         "marked_outside": [],
+         "near_duplicates": [],
+         "new_preferences": [ { "kind": "preference", "category": "seat", "text": "window" } ],
+         "totals": { "kept_current": 2, "forgotten": 1, "marked_outside": 0, "near_duplicates": 0,
+                     "new_preferences": 1 }
+      },
+      "sample": [ { "text": "Alice prefers window seats", "outside": false } ],
+      "not_imported": { "entities": 3, "relations": 5 }
    }
 }
 ```
-- `preview`: only when `commit` is false.
-- `skipped_dupes`: a fact the user already has (committing marks the existing one as stated by
-  the user). `skipped_blocked`: refused by the memory filter. `skipped_failed`: a fact whose save
-  failed on commit. A preference is upserted by category (no duplicate check).
-- Imported facts are stored without an embedding; they become searchable by meaning once the
-  background embedder reaches them.
-- On failure `success: false` with "Invalid format (use 'json' or 'text')",
-  "Missing data", "Missing text", "Empty text", "Text too large (256KB max)" or "Memory
-  allocation failed".
+- `committed`: false for a preview (nothing written), true for an import.
+- `facts` / `preferences`: how many rows came to each outcome. `shortened` and `marked_outside`
+  count added rows only.
+- `attention`: up to 100 items per list (`totals` has the full counts). `kept_current` items have
+  `current`, the value kept; `near_duplicates` items (pasted text) have `matched`. `forgotten`
+  lists them whether skipped or, with `forgotten=1`, imported. `new_preferences` lists every
+  preference added (or, in a preview, to be added). A preference item has `category`.
+- `sample`: up to 50 new facts, as they will be stored (`outside`: stored as outside text).
+- `version`, `exported_at` and `not_imported`: a JSON file only; `exported_at` only when the file
+  has one before now; `not_imported` only when the file has entities or relations.
+- `include_forgotten`: the `forgotten` argument.
+- `format`: `json`, `text` (a pasted list) or `dawn_text` (DAWN's own text export).
+- On failure `success: false` with `error`: "This isn't a DAWN memory file.", "This file is from
+  a newer DAWN; update to import it.", "Empty file", the two row-count limits above, "Memory is still being saved; try again in a
+  minute." (an import waited for a running memory extraction; nothing was written), "Couldn't
+  read your memory; nothing was imported." or "Out of memory". An import that stops part way
+  (the daemon shutting down, or the database refusing a batch of rows) has `success: false`,
+  `stopped: true`, `applied` and `total` (rows), the counts so far, and `error` "Stopped after
+  N of M; import the file again to finish."
+
+#### `import_memories` (retired)
+Retired without a protocol bump (see When to add what): it still answers in its own response
+type, and the feature flag `memory_import_upload` names its replacement, the upload above. Any
+`import_memories` request is answered `import_memories_response {"success": false, "error":
+"This page is out of date. Reload it to import memories."}`.
 
 #### `delete_memory_preference`
 Delete one of the user's preferences, by its category.
@@ -5492,6 +5585,10 @@ Memory Management, Memory graph.
 A `remember` stored new facts, in place of `memory_graph_changed` for that change.  See Memory
 Management, Memory graph.
 
+#### `memory_import`
+The result of a memory import upload (`POST /api/memory/import`), to every browser tab of the
+user, matched by `import_id`.  See Memory Management, Importing memories.
+
 #### `memory_proposals_changed`
 The count of pending memory proposals changed (signal to refresh a proposals view).
 ```json
@@ -5946,7 +6043,7 @@ Satellites also receive the same streaming messages as WebUI clients:
 | `undo_memory_batch` | `undo_memory_batch_response` (when the worker ends) |
 | `keep_memory_op` | `keep_memory_op_response` (when the worker ends) |
 | `export_memories` | `export_memories_response` |
-| `import_memories` | `import_memories_response` |
+| `import_memories` (retired) | `import_memories_response` (an error: reload the page) |
 | `contacts_list` | `contacts_list_response` |
 | `contacts_search` | `contacts_search_response` |
 | `contacts_add` | `contacts_add_response` |

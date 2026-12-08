@@ -53,6 +53,48 @@ void memory_db_internal_bind_provenance(struct sqlite3_stmt *stmt,
  * overflow.  Pure helper — no locks involved. */
 void memory_db_internal_build_like_pattern(const char *keywords, char *out_pattern, size_t max_len);
 
+/* One fact as memory_db_fact_create_at writes it. */
+typedef struct {
+   const char *text;
+   float confidence;
+   const char *source;
+   int64_t created_at;              /* epoch s */
+   int64_t expires_at;              /* epoch s; 0: durable */
+   const memory_provenance_t *prov; /* NULL: unsourced, conversation origin, not outside */
+   const char *stems;               /* memory_stem_string(text), made with no lock held */
+} memory_db_fact_insert_t;
+
+/* Insert one fact with its normalized hash, its keyword-index entry and its
+ * source, in a savepoint of its own (inside the caller's transaction, or
+ * alone).  MEMORY_DB_SUCCESS with the new id in *id_out (may be NULL), or
+ * MEMORY_DB_FAILURE with nothing written (memory_facts has no unique index,
+ * so a refusal is a constraint, trigger or database error).  Caller holds the
+ * lock. */
+int memory_db_internal_fact_insert_locked(int user_id,
+                                          const memory_db_fact_insert_t *row,
+                                          int64_t *id_out);
+
+/* Add preference @p category = @p value for @p user_id unless the user has one
+ * under that category already (*conflict_out true, nothing written): the file's
+ * confidence, source and time (created and updated), unsourced, @p outside.
+ * Never reinforces or replaces, unlike memory_db_pref_upsert.
+ * MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE.  Caller holds the lock. */
+int memory_db_internal_pref_insert_locked(int user_id,
+                                          const char *category,
+                                          const char *value,
+                                          float confidence,
+                                          const char *source,
+                                          int64_t created_at,
+                                          int outside,
+                                          bool *conflict_out);
+
+/* memory_db_fact_find_similar with the lock held. */
+int memory_db_internal_fact_find_similar_locked(int user_id,
+                                                const char *fact_text,
+                                                memory_fact_t *out_facts,
+                                                int max_facts,
+                                                int *count_out);
+
 /* Remove a fact's keyword-index (FTS5) entry.  Needs the stems it was indexed
  * with (stem the fact text outside the lock).  Caller must hold AUTH_DB_LOCK.
  * Returns 0 on success, non-zero on failure (logged; search degrades). */
