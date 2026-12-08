@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+# RETIRED 2026-12-07, kept only until it is removed; do not extend or trust its scores.
+# It tests the legacy <command>{JSON}</command> tag format, which DAWN no longer
+# supports.  Replacements: test_llm_quality_native.py (tool-calling smoke test),
+# llm_testing/quality (choosing a model; Reachy expressions) and
+# llm_testing/memory_eval (memory decisions and citations).
 """
 DAWN LLM Quality & Instruction-Following Test
 Tests how well each model follows DAWN's command format and maintains FRIDAY persona.
@@ -875,6 +880,10 @@ def load_api_key_from_secrets(provider: str) -> str:
 
 
 if __name__ == "__main__":
+    if "--force" not in sys.argv:
+        sys.exit("Retired: it tests legacy <command> tags, which DAWN no longer supports. Use "
+                 "test_llm_quality_native.py or llm_testing/quality (--force runs it anyway).")
+    sys.argv.remove("--force")
     import argparse
 
     parser = argparse.ArgumentParser(description="DAWN LLM quality test")

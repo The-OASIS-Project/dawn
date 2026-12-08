@@ -72,7 +72,8 @@ define_presets() {
 
     # SPEED / QUALITY for every preset below were measured in one sweep on
     # 2026-09-03: llama.cpp b10626, AGX Orin 64GB @ MAXN, 116-point FRIDAY
-    # suite, via llm_testing/scripts/test_single_model.sh. One build, one
+    # suite, via the now-retired llm_testing/scripts/test_single_model.sh
+    # (llm_testing/scripts/sweep_presets.py replaces it). One build, one
     # machine, one suite -- so they are comparable with each other. Quality
     # carries ~+/-3 points of run-to-run variance at temp 0.7.
     # Preset B is deliberately "TBD": a thinking model cannot be scored by a
@@ -127,29 +128,6 @@ define_presets() {
     PRESET_A2_SIZE="2.9 GB"
     PRESET_A2_NOTES="Vision, small hardware"
 
-    # Preset A3: Gemma 3 4B Vision (fastest 4B with vision)
-    PRESET_A3_LABEL="Gemma 3 4B Vision"
-    PRESET_A3_MODEL="google_gemma-3-4b-it-Q4_K_M.gguf"
-    PRESET_A3_HF_REPO="bartowski/google_gemma-3-4b-it-GGUF"
-    PRESET_A3_HF_FILE="google_gemma-3-4b-it-Q4_K_M.gguf"
-    PRESET_A3_MMPROJ="mmproj-google_gemma-3-4b-it-f16.gguf"
-    PRESET_A3_MMPROJ_REPO="bartowski/google_gemma-3-4b-it-GGUF"
-    PRESET_A3_MMPROJ_FILE="mmproj-google_gemma-3-4b-it-f16.gguf"
-    PRESET_A3_TEMPLATE=""
-    PRESET_A3_REASONING="deepseek"
-    PRESET_A3_CTX=16384
-    PRESET_A3_BATCH=768
-    PRESET_A3_TEMP="1.0"
-    PRESET_A3_TOP_P="0.95"
-    PRESET_A3_TOP_K=64
-    PRESET_A3_MIN_P=0
-    PRESET_A3_REPEAT="1.0"
-    PRESET_A3_MIN_MEM=6
-    PRESET_A3_SPEED="37.93"
-    PRESET_A3_QUALITY="89.7% (B)"
-    PRESET_A3_VISION=1
-    PRESET_A3_SIZE="2.5 GB"
-    PRESET_A3_NOTES="Best for 16GB + vision"
 
     # Preset B: Qwen3 4B Thinking
     PRESET_B_LABEL="Qwen3 4B Thinking"
@@ -176,29 +154,6 @@ define_presets() {
     PRESET_B_SIZE="2.3 GB"
     PRESET_B_NOTES="Reasoning mode"
 
-    # Preset C: Gemma 3 12B Vision
-    PRESET_C_LABEL="Gemma 3 12B Vision"
-    PRESET_C_MODEL="google_gemma-3-12b-it-Q4_K_M.gguf"
-    PRESET_C_HF_REPO="bartowski/google_gemma-3-12b-it-GGUF"
-    PRESET_C_HF_FILE="google_gemma-3-12b-it-Q4_K_M.gguf"
-    PRESET_C_MMPROJ="mmproj-google_gemma-3-12b-it-f16.gguf"
-    PRESET_C_MMPROJ_REPO="bartowski/google_gemma-3-12b-it-GGUF"
-    PRESET_C_MMPROJ_FILE="mmproj-google_gemma-3-12b-it-f16.gguf"
-    PRESET_C_TEMPLATE=""
-    PRESET_C_REASONING="deepseek"
-    PRESET_C_CTX=16384
-    PRESET_C_BATCH=768
-    PRESET_C_TEMP="1.0"
-    PRESET_C_TOP_P="0.95"
-    PRESET_C_TOP_K=64
-    PRESET_C_MIN_P=0
-    PRESET_C_REPEAT="1.0"
-    PRESET_C_MIN_MEM=16
-    PRESET_C_SPEED="16.51"
-    PRESET_C_QUALITY="89.7% (B)"
-    PRESET_C_VISION=1
-    PRESET_C_SIZE="7.3 GB"
-    PRESET_C_NOTES="High quality + vision"
 
     # Preset D: Gemma 4 31B dense
     PRESET_D_LABEL="Gemma 4 31B Vision (dense)"
@@ -440,7 +395,10 @@ define_presets() {
     PRESET_K_SIZE="16.5 GB"
     PRESET_K_NOTES="Ties J on quality, 4.5x slower"
 
-    ALL_PRESETS="A A2 A3 B C D E F G H I J J2 K"
+    # A3 and C (Gemma 3) were removed 2026-12-08: Gemma 3's chat template has no tool
+    # support, so llama.cpp drops DAWN's native tool definitions and the model invents
+    # results.  Only models with native tool calling are offered.
+    ALL_PRESETS="A A2 B D E F G H I J J2 K"
 }
 
 # Get a preset variable by name: get_preset_var F LABEL -> value
@@ -910,9 +868,7 @@ parse_args() {
                 echo "Presets:"
                 echo "  A   Qwen3 4B Instruct        2.5 GB    Voice, no vision"
                 echo "  A2  Qwen3.5 4B Vision        2.9 GB    Vision, small hardware"
-                echo "  A3  Gemma 3 4B Vision        2.5 GB    Fastest 4B + vision"
                 echo "  B   Qwen3 4B Thinking        2.5 GB    Reasoning mode"
-                echo "  C   Gemma 3 12B Vision       7.3 GB    High quality + vision"
                 echo "  D   Gemma 4 31B Vision       18.2 GB   Best quality (97.4%), 6.8 tok/s"
                 echo "  E   Qwen3.5 27B Vision       15.9 GB   WebUI only (64GB)"
                 echo "  F   Qwen3.5 35B-A3B MoE      19.9 GB   Stable alt for 64GB"
@@ -920,6 +876,7 @@ parse_args() {
                 echo "  H   Qwen3-Coder-Next 80B     42.2 GB   Coding model, no vision"
                 echo "  I   Qwen 3.6 27B Vision      17.5 GB   Coding + vision, WebUI tier"
                 echo "  J   Qwen 3.6 35B-A3B MoE     20.1 GB   RECOMMENDED for 64GB"
+                echo "  J2  Qwen 3.6 35B-A3B MoE UD  22.4 GB   Unsloth UD quant of J"
                 echo "  K   Qwen 3.8 27B Vision      16.5 GB   94.0% but only 8.3 tok/s"
                 echo ""
                 echo "Examples:"
@@ -1034,7 +991,7 @@ if [ -n "$CLI_MODEL_PATH" ]; then
 elif [ -n "$CLI_PRESET" ]; then
     # Non-interactive preset mode
     if [[ ! " $ALL_PRESETS " == *" $CLI_PRESET "* ]]; then
-        error "Invalid preset: $CLI_PRESET (valid: A A2 A3 B C D E F G H I J J2 K)"
+        error "Invalid preset: $CLI_PRESET (valid: A A2 B D E F G H I J J2 K)"
     fi
     SELECTED_PRESET="$CLI_PRESET"
     log "Preset $SELECTED_PRESET: $(get_preset_var "$SELECTED_PRESET" LABEL)"

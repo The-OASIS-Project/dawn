@@ -1,4 +1,14 @@
 #!/bin/bash
+# RETIRED 2026-12-07, kept only until it is removed; do not extend.
+# It scores models with the legacy <command>-tag suite (test_llm_quality.py),
+# which DAWN no longer supports.  Replacement: sweep_presets.py (every preset or
+# --only some: realistic-prompt speed, tool-calling smoke quality, vision, and
+# a context ladder), then llm_testing/quality + memory_eval on the shortlist.
+if [ "${1:-}" != "--force" ]; then
+   echo "Retired: use llm_testing/scripts/sweep_presets.py (--force runs it anyway)." >&2
+   exit 1
+fi
+shift
 
 # Test single model with model-specific optimized configuration
 # Uses settings from model_configs.conf for each model
@@ -359,7 +369,7 @@ echo "QUALITY TEST"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 
-./test_llm_quality.py | tee "$RESULTS_DIR/quality_results.txt"
+./test_llm_quality.py --force | tee "$RESULTS_DIR/quality_results.txt"
 
 # Stop server
 echo ""

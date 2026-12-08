@@ -284,10 +284,12 @@ Each phase is a piece of the final design.
 4. **The prefix-hash cross-check** (§3.1).
 5. **Trailing offers.** Haiku 5.5 ends ~19% of text replies with a question (Luna ~2%); a clause in the length
    rule didn't change it. A dedicated, more prominent rule, A/B'd the same way, is the next attempt.
-6. **P5 rest:** the LLM_INTEGRATION_GUIDE points to the suite (done). Retiring
-   `llm_testing/scripts/test_llm_quality.py` waits on moving the llama-server speed scripts
-   (`benchmark_all_models.sh`, `test_single_model.sh`) and the latency figures they produced
-   (`ARCHITECTURE.md`, `services/llama-server/README.md`) to the suite on a local capture.
+6. **P5 rest:** the LLM_INTEGRATION_GUIDE points to the suite (done). The llama-server speed
+   scripts moved to `llm_testing/scripts/sweep_presets.py` (2026-12-07: realistic prompt sizes, cache
+   reuse, the context ladder, the native smoke suite), so `test_llm_quality.py`,
+   `test_cloud_baseline.py`, `benchmark_all_models.sh` and `test_single_model.sh` are marked RETIRED
+   for removal. The latency figures in `ARCHITECTURE.md` and `services/llama-server/README.md` still
+   come from the old scripts and are redone from the new sweep.
 
 ## 5. Decisions
 - **Capture file location:** an admin-named path, opened `O_EXCL|0600` (as `db backup`), rather than a fixed

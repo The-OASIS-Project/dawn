@@ -707,8 +707,10 @@ curl http://127.0.0.1:8080/health
 ### Quality Test
 ```bash
 cd ../../llm_testing/scripts
-python3 test_llm_quality.py
+python3 test_llm_quality_native.py     # tool-calling smoke test against :8080
 ```
+The figures below came from the retired `test_llm_quality.py` (legacy `<command>`
+tags, which DAWN no longer supports) and aren't comparable with the native suite.
 
 **Expected (Instruct):** 84-85% quality, ~15 tok/s
 

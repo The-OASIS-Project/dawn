@@ -69,8 +69,12 @@ different suite, so not comparable with the table above:
 
 1. Install llama.cpp and download models
 2. Use configs from `../scripts/model_configs.conf`
-3. Run: `../scripts/benchmark_all_models.sh`
-4. Quality test: `../scripts/test_llm_quality.py`
+3. Run: `../scripts/sweep_presets.py` (every preset: speed at real prompt sizes, the
+   tool-calling smoke suite, vision, the context ladder; `--only` for some)
+4. To choose between finalists: `llm_testing/quality` and `llm_testing/memory_eval`
+
+The results above predate this and came from the retired `benchmark_all_models.sh`
+and `test_llm_quality.py` (legacy `<command>` tags, which DAWN no longer supports).
 
 See `../docs/MODEL_TEST_ANALYSIS.md` for complete analysis.
 
