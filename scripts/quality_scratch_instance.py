@@ -38,7 +38,8 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 # (section, key) -> (new value as TOML, why).  {scratch} and {repo} are filled in.
 # Paths: the data goes to the scratch directory; the repo-relative paths become
 # absolute so the daemon can run from the scratch directory (where it reads its
-# own secrets.toml: ./secrets.toml comes first).
+# own secrets.toml: ./secrets.toml comes first).  [mcp] dev_mode stays as
+# production has it: config validation refuses a tls_verify=false server without it.
 CHANGES = {
     ("paths", "data_dir"): ('"{scratch}/data"', "scratch database and data, never /var/lib/dawn"),
     ("paths", "music_dir"): ('"{scratch}/music"', "no scan of the real library"),
@@ -54,15 +55,16 @@ CHANGES = {
     ("webui", "ssl_key_path"): ('"{repo}/ssl/dawn.key"', "absolute: runs from the scratch dir"),
     ("webui", "aurora_path"): ('""', "not needed for capture"),
     ("webui", "allowed_origins"): ('""', "localhost only"),
-    ("webui", "bind_address"): ('"127.0.0.1"', "loopback only: the setup token is in SCRATCH.md"),
+    ("webui", "bind_address"): ('"127.0.0.1"', "loopback only: nothing off this machine reaches it"),
     ("shutdown", "passphrase"): ('"scratch-placeholder"', "production's passphrase stays out of a "
                                                          "shareable file"),
-    ("mcp", "dev_mode"): ("false", "no MCP dev mode on a scratch instance"),
     ("sfx", "sound_path"): ('"{repo}/sound_assets/"', "absolute: runs from the scratch dir"),
     ("llm.local", "endpoint"): ('"http://127.0.0.1:8080"', "this machine's llama-server"),
     ("mqtt", "enabled"): ("false", "no commands reach real devices (also removes the tools "
                                    "that need MQTT; see Fidelity)"),
     ("phone", "pcm_port"): ('""', "never open a modem's serial port"),
+    ("localization", "location"): ('"Springfield, Oregon"', "the fixture user's fictional location, "
+                                                          "not the owner's, in a shareable file"),
 }
 
 SECRETS_TEMPLATE = """# Scratch secrets: only what the capture needs.  Never copy production's whole
@@ -72,10 +74,11 @@ SECRETS_TEMPLATE = """# Scratch secrets: only what the capture needs.  Never cop
 # request carries exactly the tools advertised.  Fill a key below only if the
 # tool should be in the capture (see SCRATCH.md, Fidelity).
 
+[secrets]
 # claude_api_key = ""       # memory extraction after each capture conversation
 # tavily_api_key = ""       # search / url_fetch use Tavily in the prod config
 
-# [home_assistant]
+[secrets.home_assistant]
 # token = ""                # the home_assistant tool (the Reachy door/lights cases need it)
 """
 
@@ -136,6 +139,8 @@ def main():
         sys.exit(f"{scratch}/dawn.toml exists: use a new directory")
     os.makedirs(os.path.join(scratch, "data"), mode=0o700, exist_ok=True)
     os.makedirs(os.path.join(scratch, "music"), exist_ok=True)
+    # The embedding model is read from ./models/embeddings (no setting names it).
+    os.symlink(os.path.join(REPO, "models"), os.path.join(scratch, "models"))
 
     with open(args.prod_toml) as f:
         prod = f.read()
@@ -195,7 +200,7 @@ if [ -n "$SCRATCH_PID" ]; then
    exit 1
 fi
 cd {scratch}
-export DAWN_SETUP_TOKEN=scratch-setup LD_LIBRARY_PATH=/usr/local/lib
+export LD_LIBRARY_PATH=/usr/local/lib
 exec {repo}/build-debug/dawn --server --config {scratch}/dawn.toml
 """
 
@@ -208,7 +213,7 @@ if [ -z "$SCRATCH_PID" ]; then
    echo "The scratch daemon isn't running: start it with run.sh." >&2
    exit 1
 fi
-DAWN_SETUP_TOKEN=scratch-setup exec {repo}/build-debug/dawn-admin "$@"
+exec {repo}/build-debug/dawn-admin "$@"
 """
 
 SCRATCH_MD = """# Scratch capture instance
@@ -251,6 +256,10 @@ capture's with llama-server's `/apply-template` and `/tokenize` on its request.
 
 The daemon must be built from the same source as the suite (`make -C
 {repo}/build-debug`): an older build ignores settings the production config has.
+It needs the production config's Whisper model and the embedding model in
+`{repo}/models` (`models/` here links to it): `{repo}/setup_models.sh
+--whisper-model <[asr] model, without .en> --embeddings`. Without the embedding
+model, memory search loses its semantic half and the capture's memory items differ.
 Both scripts refuse while any other DAWN runs on this host: the admin socket's
 name is fixed, so `dawn-admin` would reach whichever daemon is running.
 
@@ -259,7 +268,8 @@ name is fixed, so `dawn-admin` would reach whichever daemon is running.
 {scratch}/run.sh
 
 # 2. Once, in another shell: a throwaway admin (this database is shareable, so
-#    never reuse a real password), then the non-admin `quality-fixture` user in
+#    never reuse a real password; it asks for the first-run setup token the
+#    daemon printed on its stderr), then the non-admin `quality-fixture` user in
 #    the WebUI's user admin (https://localhost:3000).
 {scratch}/admin.sh user create scratch-admin --admin
 
