@@ -161,6 +161,9 @@ int memory_db_delete_user_memories(int user_id) {
       "DELETE FROM memory_consolidation_batches WHERE user_id = ?",
       "DELETE FROM memory_consolidation_ops WHERE user_id = ?",
       "DELETE FROM memory_relations WHERE user_id = ?",
+      /* Before the entities: an alias record's target can't be NULL, which is
+       * what deleting its entity would set it to. */
+      "DELETE FROM memory_entity_aliases WHERE user_id = ?",
       "DELETE FROM memory_entities WHERE user_id = ?",
       "DELETE FROM memory_facts WHERE user_id = ?",
       "DELETE FROM memory_preferences WHERE user_id = ?",
