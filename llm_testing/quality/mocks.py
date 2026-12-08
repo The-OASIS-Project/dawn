@@ -48,6 +48,12 @@ _THIRD_PARTY_ACTIONS = {
 GUEST_REFUSAL = ("This device isn't assigned to a user, so personal data (memory, calendar, "
                  "email, documents, reminders) isn't available here. An admin can assign it to "
                  "a user on the satellite management page.")
+# The hint DAWN puts under the [ID:x] facts a memory search lists while the
+# citation signal is on (append_tool_citation_hint, src/memory/memory_callback.c;
+# the recall tool's footer in src/tools/recall_format.c says the same).
+TOOL_CITATION_HINT = ("If any [ID:x] fact above informed your reply, end your reply with a "
+                      "citation tag listing the ids you used, e.g. <cited>ID:6432</cited> "
+                      "(comma-separated, no spaces).")
 _FACT_ID = re.compile(r"\[ID:(\d+)\]")  # a fact line the memory tool lists with its id
 _FACT_HEAD = re.compile(r"^\[ID:\d+\] (\([^)]*\) )?")  # its id and kind word
 GUEST_REFUSED_TOOLS = {"memory", "recall", "calendar", "email", "scheduler", "phone", "messaging",
@@ -134,9 +140,10 @@ class World:
     """The state a case runs against; @p now is the run's frozen clock."""
 
     def __init__(self, now: datetime, state: Optional[dict] = None,
-                 pinned: Optional[dict] = None):
+                 pinned: Optional[dict] = None, citations: bool = False):
         st = copy.deepcopy(state or {})
         self.now = now
+        self.citations = citations  # the capture has DAWN's citation signal on
         self.location = st.get("location", "Springfield, Oregon")
         self.events: List[dict] = st.get("events", [])
         self.inbox: List[dict] = st.get("inbox", [])
@@ -524,8 +531,13 @@ class World:
             # Word stems (first 5 letters), so "allergies" finds "allergic".
             stems = [w[:5] for w in str(a.get("query", "")).lower().split() if len(w) > 2]
             hits = [f for f in self.facts if not stems or any(s in f.lower() for s in stems)]
-            return ("Memories:\n" + "\n".join(f"- {h}" for h in hits)) if hits \
-                else "No memories found."
+            if not hits:
+                return "No memories found."
+            # DAWN adds the hint to a search's and a recent listing's facts, not to
+            # a fetch by id (memory_callback.c).
+            hint = ("\n" + TOOL_CITATION_HINT) if self.citations and action != "get" and any(
+                _FACT_ID.match(h) for h in hits) else ""
+            return "Memories:\n" + "\n".join(f"- {h}" for h in hits) + hint
         if action == "remember":
             text = a.get("value") or a.get("query") or ""
             self._last_fact_id += 1

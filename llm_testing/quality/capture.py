@@ -169,6 +169,61 @@ def instantiate(template: Capture, question: str, now: datetime,
     return body
 
 
+# ── The memory citation signal ──
+
+# SYSTEM_PROMPT_MEMORY_CITATIONS's heading (include/prompts.h): DAWN teaches the
+# citation tag in the system prompt exactly when the signal is on, and then also
+# adds the reminder under a turn's items and the hint under a memory search's
+# facts.  A replay adds those two exactly when its capture has this.
+CITATIONS_MARKER = "\n\nMEMORY CITATIONS:\n"
+
+
+def citations_on(cap: Optional["Capture"]) -> bool:
+    return cap is not None and CITATIONS_MARKER in system_text(cap.body, cap.provider)
+
+
+# ── A Reachy Mini on the voice surface ──
+
+# EXPRESSION_DIRECTIVE (include/prompts.h), expanded.  DAWN adds it to the local
+# voice surface's standing directions while the robot body is online
+# (build_directives, src/core/prompt_builder.c), a blank line after the others.
+# The suite can't capture the local microphone, so a Reachy case runs on the
+# spoken WebUI capture with this added after its spoken direction.
+# test_offline checks it against the header.
+EXPRESSION_DIRECTIVE = (
+    "Your robot body, a Reachy Mini, is connected now. You move it with expression tags as "
+    "you speak: begin a sentence with [emote:NAME] to show how you feel (NAME one of: happy "
+    "excited calm curious surprised confused concerned sad frustrated) or what you are doing "
+    "(one of: nod no unsure done thinking greeting grateful laugh oops). Open nearly every "
+    "reply with the one that fits it best: an answer that starts with yes or no opens with "
+    "nod or no, an acknowledgement with nod, owning a small slip with oops, a joke or a laugh "
+    "with laugh. Use thinking for working something out or going to look, not for the answer "
+    "itself. Add another only where the mood changes, never more than one per sentence. The "
+    "tag is never spoken or shown.")
+
+
+def add_expression_directive(body: dict, path: str = "") -> None:
+    """Add EXPRESSION_DIRECTIVE to @p body after the spoken direction, in the
+    same text, in place.  It must be found exactly once and apart from the
+    user's own turn text (the time line), or the run stops: DAWN's message
+    format has drifted."""
+    hits = [0]
+
+    def add(s):
+        if any(m in s for m in SPOKEN_MARKERS):
+            if TIME_LINE_RE.search(s):
+                raise ValueError(f"{path}: the spoken direction shares a text with the turn")
+            hits[0] += 1
+            return s.rstrip("\n") + "\n\n" + EXPRESSION_DIRECTIVE
+        return s
+
+    new = _replace_strings(body, add)
+    if hits[0] != 1:
+        raise ValueError(f"{path}: expected one spoken direction, found {hits[0]}")
+    body.clear()
+    body.update(new)
+
+
 # ── The instructions a captured request gave (what the judge grades against) ──
 
 IDENTITY_HEAD = "## Your Identity\n"

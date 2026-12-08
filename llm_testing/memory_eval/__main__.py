@@ -46,15 +46,20 @@ def case_hash(mc: cases_mod.MemoryCase) -> str:
 
 def run_case(template, mc: cases_mod.MemoryCase, run: int, now, keys) -> dict:
     """One run of @p mc on @p template, as a results row."""
-    world = World(now, mc.case.state, mc.case.mocks)
-    traj = loop.run_case(template, mc.case.turns, world, now, keys, items=mc.items)
-    s, res, why = score.score_case(mc, traj)
+    citations = capture.citations_on(template)
+    world = World(now, mc.case.state, mc.case.mocks, citations=citations)
+    traj = loop.run_case(template, mc.case.turns, world, now, keys,
+                         items=mc.items_for(citations),
+                         later_items=mc.later_items_for(citations))
+    s, res, why = score.score_case(mc, traj, citations)
     return {
         "case": mc.id, "category": mc.decision, "run": run, "score": s, "checks": res,
+        "citations": citations, "cites_expected": mc.cites is not None,
         "why": why, "decision": mc.decision, "tags": mc.tags, "case_surface": mc.case_surface,
         "memory_context": mc.context(),
-        "turns": [{"user": t.user, "answer": t.answer, "ttft_s": t.ttft_s, "total_s": t.total_s,
-                   "requests": t.requests, "error": t.error,
+        "turns": [{"user": t.user, "answer": t.answer, "raw": t.raw, "texts": t.texts,
+                   "ttft_s": t.ttft_s, "total_s": t.total_s, "requests": t.requests,
+                   "error": t.error,
                    "steps": [{"tool": st.name, "args": st.args, "result": st.result}
                              for st in t.steps]} for t in traj.turns],
         "usage": traj.usage, "unmocked": world.unmocked, "judge_criteria": mc.case.judge,
@@ -113,6 +118,10 @@ def cmd_run(args):
         if lacking:
             print(f"warning: {model} has no {', '.join(lacking)} capture; its cases on that "
                   f"surface don't run", file=sys.stderr)
+        if any(mc.cites is not None for mc in mcases) and not any(
+                capture.citations_on(t) for t in by_key.values() if t.model == model):
+            print(f"warning: {model}'s captures have the citation signal off ([memory.decay] "
+                  f"citation_enabled): its citation cases are unscored", file=sys.stderr)
     for key, tpl in by_key.items():
         mine = [mc for mc in mcases if mc.case.surface == tpl.surface]
         if not mine:
@@ -170,7 +179,7 @@ def _bucket(verdict: str) -> str:
 
 
 def _table(title: str, groups: Dict[str, List[str]]) -> List[str]:
-    cols = ("pass", "fail", "mixed", "unjudged", "error")
+    cols = ("pass", "fail", "mixed", "unjudged", "unscored", "error")
     lines = [f"  {title:24s}" + "".join(f"{c:>9s}" for c in cols)]
     for name, vs in groups.items():
         counts = defaultdict(int)

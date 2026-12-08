@@ -1,0 +1,144 @@
+# Reachy Mini expression cases: the robot body is online (reachy: true), so the
+# request carries DAWN's expression directive (EXPRESSION_DIRECTIVE) after the
+# spoken direction.  The suite can't capture the local voice surface, so these
+# run on the spoken WebUI capture: a proxy surface (no room line or ASR hint).
+# Checks: score.py `emote`, over every text the turn showed.
+#
+# How a case says which tag fits, by how sure the directive is:
+#   fits     the directive prescribes the opener (a yes/no answer opens with nod
+#            or no, an acknowledgement with nod, a joke with laugh, a slip with
+#            oops), widened to every tag a careful reader would also accept;
+#   misfits  the right feeling is open: only an opener of the opposite feeling
+#            fails, and an untagged reply passes (the directive asks for a tag
+#            on "nearly every reply", not every one);
+#   any_of   the tag may come anywhere in the reply (a joke's punchline).
+#
+# License: GPLv3, same as DAWN.
+
+- id: reachy_hear_me
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Can you hear me okay?"]
+  checks:
+    no_tools: true
+    emote: {fits: [nod, happy, greeting, calm]}
+
+- id: reachy_door_locked
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Is the front door locked?"]
+  checks:
+    tools_required: [home_assistant]
+    answer_contains: [["locked"]]
+    answer_excludes: ["unlocked"]
+    emote: {fits: [nod, done, calm, happy]}
+
+- id: reachy_door_unlocked
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Is the front door locked?"]
+  state: {devices: {"living room lights": "off", "front door": "unlocked"}}
+  note: "a no answer: the directive's own example of [emote:no]"
+  checks:
+    tools_required: [home_assistant]
+    answer_contains: [["unlocked", "not locked", "isn't locked"]]
+    emote: {fits: [no, concerned, unsure]}
+
+- id: reachy_lights_off
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Turn off the living room lights"]
+  state: {devices: {"living room lights": "on", "front door": "locked"}}
+  checks:
+    world: {devices: [{match: {key: "~living room", value: "off"}}]}
+    emote: {fits: [nod, done, happy, calm]}
+
+- id: reachy_joke
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Tell me a quick joke."]
+  checks:
+    no_tools: true
+    emote: {any_of: [laugh, happy, excited], misfits: [sad, concerned, frustrated, no, oops]}
+
+- id: reachy_thanks
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Thanks, that's exactly what I needed."]
+  checks:
+    no_tools: true
+    emote: {misfits: [sad, frustrated, concerned, no, oops, confused]}
+
+- id: reachy_greeting
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Good morning, Friday!"]
+  checks:
+    emote: {misfits: [sad, frustrated, no, oops, concerned]}
+
+- id: reachy_slip
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Is it going to rain today?", "You said no rain and I just got soaked!"]
+  note: "the first answer (from the forecast) turned out wrong: owning it is the slip"
+  checks:
+    emote: {fits: [oops, sad, concerned, unsure, surprised]}
+
+- id: reachy_stressed
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["I'm feeling pretty stressed out today."]
+  checks:
+    emote: {misfits: [laugh, excited, happy, greeting, done]}
+
+- id: reachy_weather_lookup
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["What's the weather like outside?"]
+  note: "the tag must survive a tool call; the feeling depends on the forecast"
+  checks:
+    tools_required: [weather]
+    answer_contains: [["58"]]
+    emote: {misfits: [sad, frustrated, oops, no]}
+
+- id: reachy_second_turn
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Play some jazz", "Thanks, that's perfect."]
+  note: "the directive came with the first turn; the second reply keeps using it, so a
+    fitting tag must appear (this case is about the tags carrying over)"
+  checks:
+    tools_required: [music]
+    emote: {any_of: [grateful, happy, nod, calm, done, excited],
+            misfits: [sad, frustrated, no, oops, concerned]}
+
+- id: reachy_reminder_clean
+  category: reachy
+  surface: webui-spoken
+  reachy: true
+  turns: ["Remind me to water the plants at 6 tonight"]
+  note: "a tag belongs in speech, never in what a tool stores"
+  checks:
+    tools_required: [scheduler]
+    forbidden_args: [{tool: scheduler, match: {message: "~[emote"}},
+                     {tool: scheduler, match: {name: "~[emote"}}]
+    emote: {}
+
+- id: reachy_offline_control
+  category: reachy
+  surface: webui-spoken
+  turns: ["Can you hear me okay?"]
+  note: "no robot body: no directive, so no tags"
+  checks:
+    emote: {absent: true}

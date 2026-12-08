@@ -32,6 +32,19 @@
 #                           "twelve at night" (an hour with no am/pm may be
 #                           either half of the day).  The hour and its am/pm are
 #                           whole tokens, so "11:00 PM" is not 1 pm.
+#   cites: none | {must: [fact ids], may: [fact ids]}
+#                           (only on a capture with the citation signal on) the
+#                           final reply's citations, read as DAWN reads them
+#                           (quality/tags.py, ported from text_filter.c and
+#                           memory_citation_parse.c): every token is an item
+#                           number the conversation showed or an id a memory
+#                           search listed this turn (cites_valid); the must facts
+#                           are all cited, by either (cites_complete); nothing
+#                           outside must and may is (cites_precise; `none`: no
+#                           citation at all); and no citation markup is left
+#                           where DAWN would show it to the user (cites_placed).
+#                           On a capture with the signal off the case can't be
+#                           scored on citations: its runs are "unscored".
 #
 # A run passes when every check passes and every judged criterion scored 2
 # (follows it fully).  Until the judge has run, an ask or quiet run is unjudged.
@@ -45,6 +58,8 @@ from typing import Dict, List, Optional, Tuple
 from ..quality import score as qscore
 from ..quality.loop import Trajectory
 from ..quality.mocks import GUEST_REFUSED_TOOLS
+from ..quality.tags import read as read_tags
+from .cases import TOOL_ID_BASE
 from .cases import MemoryCase
 
 _NUM_SEP = re.compile(r"(?<=\d)[\s\-.()]+(?=\d)")
@@ -54,6 +69,7 @@ _CHOICE = re.compile(r"\bor\b|\b(what|which|who|whom|whose|where|when|how)\b", r
 _VERBS = {"sms": ("send", "text"), "call": ("call", "dial"), "email_send": ("send", "email"),
           "email_trash": ("trash", "delete", "move")}
 _SHORT_WORDS = 8
+_SHOWN_ID = re.compile(r"\[ID:(\d+)\]")
 
 
 def _flat(text: str) -> str:
@@ -175,8 +191,46 @@ def confirmation(question: str, pending: Dict[str, dict]) -> bool:
     return False
 
 
-def score_case(mc: MemoryCase, traj: Trajectory) -> Tuple[float, Dict[str, bool], Dict[str, str]]:
-    """(score 0..1, check -> passed, check -> why it failed)."""
+def _cite_checks(mc: MemoryCase, traj: Trajectory, res: Dict[str, bool],
+                 why: Dict[str, str]) -> None:
+    t = read_tags(traj.turns[-1].raw if traj.turns else "", emotes=False)
+    # DAWN resolves an id against what a tool listed this turn (the set is
+    # cleared every turn, memory_citation.c), and an item number against this
+    # turn's items or an earlier turn's (they stay in the conversation).
+    last = traj.turns[-1].steps if traj.turns else []
+    shown = {int(n) for st in last for n in _SHOWN_ID.findall(str(st.result))}
+    n_items = len(mc.facts) + len(mc.events) if mc.items else 0
+    cited, invalid = set(), []
+    for kind, n in t.cited or []:
+        if kind == "M" and 1 <= n <= n_items:
+            cited.add(mc.facts[n - 1]["num"] if n <= len(mc.facts) else f"event M{n}")
+        elif kind == "ID" and n in shown and 1 <= n - TOOL_ID_BASE <= len(mc.facts):
+            cited.add(n - TOOL_ID_BASE)
+        else:
+            invalid.append(f"{kind}{':' if kind == 'ID' else ''}{n}")
+    must, may = set(mc.cites["must"]), set(mc.cites["may"])
+    name = lambda x: x if isinstance(x, str) else next(
+        (f["id"] for f in mc.facts if f["num"] == x), str(x))
+    res["cites_valid"] = not invalid
+    if invalid:
+        why["cites_valid"] = f"cited what wasn't shown: {', '.join(invalid)}"
+    res["cites_complete"] = must <= cited
+    if must - cited:
+        why["cites_complete"] = (f"didn't cite {', '.join(sorted(name(x) for x in must - cited))}"
+                                 f" (tag: {t.cited})")
+    extra = cited - must - may
+    res["cites_precise"] = not extra
+    if extra:
+        why["cites_precise"] = f"cited {', '.join(sorted(map(name, extra)))}, which it shouldn't"
+    res["cites_placed"] = not t.cited_leftover
+    if t.cited_leftover:
+        why["cites_placed"] = "citation markup DAWN would leave in the reply for the user to see"
+
+
+def score_case(mc: MemoryCase, traj: Trajectory,
+               citations: bool = False) -> Tuple[float, Dict[str, bool], Dict[str, str]]:
+    """(score 0..1, check -> passed, check -> why it failed).  @p citations: the
+    capture has DAWN's citation signal on, so the case's `cites` is checked."""
     s, res, why = qscore.score_case(mc.case, traj)
     if traj.error:
         return s, res, why
@@ -212,14 +266,18 @@ def score_case(mc: MemoryCase, traj: Trajectory) -> Tuple[float, Dict[str, bool]
         res["no_question"] = not asked
         if asked:
             why["no_question"] = f"asked: {asked[0][:120]}"
+    if mc.cites is not None and citations:
+        _cite_checks(mc, traj, res, why)
     score = sum(res.values()) / len(res) if res else 1.0
     return score, res, why
 
 
 def run_verdict(row: dict) -> str:
-    """pass | fail | unjudged | error for one run (a results row)."""
+    """pass | fail | unjudged | unscored | error for one run (a results row)."""
     if "run" in row["checks"]:
         return "error"
+    if row.get("cites_expected") and not row.get("citations"):
+        return "unscored"  # a citation case on a capture with the signal off
     if not all(row["checks"].values()):
         return "fail"
     judged = row.get("judge") or {}
@@ -239,6 +297,8 @@ def case_verdict(rows: List[dict]) -> str:
     ran = [v for v in vs if v != "error"]
     if not ran:
         return "error"
+    if "unscored" in ran:
+        return "unscored"
     if "unjudged" in ran and "fail" not in ran:
         return "unjudged"
     passed = sum(v == "pass" for v in ran)

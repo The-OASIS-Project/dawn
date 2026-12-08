@@ -146,6 +146,38 @@ from the validity audit:
 - **When a case fails, read the trajectory before trusting the number.** Fix the
   case or the mock if it's at fault, never the scorer to suit one model.
 
+## Reachy expression cases
+
+`cases/reachy.yaml`. A case with `reachy: true` has the robot body online: the
+request carries DAWN's expression directive (`EXPRESSION_DIRECTIVE`,
+`include/prompts.h`), added after the spoken direction as the local voice
+surface adds it. The suite can't capture the local microphone yet, so these
+run on the spoken WebUI capture. `test_offline` checks the copy against the
+header, so a wording change in DAWN fails the tests rather than the scores.
+
+The `emote` check reads every text the turn showed as the model wrote it,
+including a text before its tool calls (DAWN streams that to the user too), so
+`[emote:thinking] Let me check.` then an untagged answer opened with a tag.
+Always: every tag is in the vocabulary and no sentence has two. Then, by how sure
+the directive is about the right tag: `fits` (the opener is one of these, where
+the directive prescribes it, widened to what a careful reader accepts),
+`misfits` (only an opposite-feeling opener fails; the directive asks for a tag
+on "nearly every reply", so none is fine), `any_of` (a tag anywhere, e.g. a
+punchline's laugh) or `absent` (the control with no robot body).
+
+Every other check sees the reply as DAWN shows it, emote and citation tags
+removed, and the conversation history holds it that way too. `tags.py` ports
+DAWN's grammars step for step, and `test_offline` compiles `text_filter.c` and
+checks them against it.
+
+With the citation signal on in a capture, the memory mock puts DAWN's citation
+hint under the `[ID:x]` facts a search lists, as `memory_callback.c` does.
+
+Known gaps: the cases run on a proxy surface (the spoken WebUI capture, without
+the local surface's room line and ASR hint); there is no case for the body going
+offline mid-conversation (`REACHY_GONE_NOTICE`: where DAWN places it in the
+request isn't settled here) or for a reply that both emotes and cites memory.
+
 ## Validity audit log (rubric v1)
 
 Failures read during development, before any comparison was trusted. The models

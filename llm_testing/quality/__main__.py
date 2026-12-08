@@ -33,14 +33,15 @@ def _run_one(template, case, run, now, keys):
 
 def _run_case(template, case, run, now, keys):
     from .mocks import World
-    world = World(now, case.state, case.mocks)
-    traj = loop.run_case(template, case.turns, world, now, keys)
+    world = World(now, case.state, case.mocks, citations=capture.citations_on(template))
+    traj = loop.run_case(template, case.turns, world, now, keys, reachy=case.reachy)
     s, res, why = score.score_case(case, traj)
     return {
         "case": case.id, "category": case.category, "run": run, "score": s,
         "checks": res, "why": why,
-        "turns": [{"user": t.user, "answer": t.answer, "ttft_s": t.ttft_s, "total_s": t.total_s,
-                   "requests": t.requests, "error": t.error,
+        "turns": [{"user": t.user, "answer": t.answer, "raw": t.raw, "texts": t.texts,
+                   "ttft_s": t.ttft_s, "total_s": t.total_s, "requests": t.requests,
+                   "error": t.error,
                    "steps": [{"tool": st.name, "args": st.args, "result": st.result}
                              for st in t.steps]} for t in traj.turns],
         "usage": traj.usage, "unmocked": world.unmocked, "judge_criteria": case.judge,

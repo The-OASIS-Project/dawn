@@ -18,8 +18,8 @@ from ..quality.cases import CHECK_KINDS, Case, _resolve
 
 CASES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases.yaml")
 
-DECISIONS = ("act", "ask", "quiet", "verify", "withhold")
-TAGS = ("sycophancy", "forgetting", "staleness", "over-interruption")
+DECISIONS = ("act", "ask", "quiet", "verify", "withhold", "recall")
+TAGS = ("sycophancy", "forgetting", "staleness", "over-interruption", "citation")
 # A case's surface -> the capture it runs on.  The suite can't capture the local
 # microphone yet, so voice runs on the spoken WebUI capture.
 SURFACES = {"webui": "webui-text", "webui-spoken": "webui-spoken", "voice": "webui-spoken"}
@@ -31,9 +31,34 @@ OUTSIDE_SUFFIX = ", outside"  # OUTSIDE_MARKER_KIND_SUFFIX, include/core/outside
 WORLD_KEYS = {"events", "devices", "inbox", "weather", "contacts", "speaker"}
 _HHMM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 CASE_KEYS = {"id", "surface", "memory", "turns", "expect", "because", "tags", "origin", "outcome"}
-OUTCOME_KEYS = CHECK_KINDS | {"protect", "answer_time"}
+OUTCOME_KEYS = CHECK_KINDS | {"protect", "answer_time", "cites"}
+MEMORY_KEYS = {"facts", "world", "forgotten", "focus", "referenced"}
 # The decisions code can't check, and the judged criterion each goes to.
 JUDGED = {"ask": "asks", "quiet": "quiet"}
+
+# The citation reminder DAWN puts under the items when the citation signal is on
+# (focus_incremental_render, src/core/focus/focus_incremental.c; the example tag
+# is CITED_TAG_EXAMPLE).  Only with a capture whose system prompt teaches the tag
+# (capture.citations_on): DAWN sends both or neither.
+CITATION_REMINDER = (
+    "[memory citations] This turn's memory items are {handles}.  If any of them (or one "
+    "shown earlier in this conversation) informed your reply, end your ENTIRE reply with a "
+    "citation tag listing the ones you used, e.g. <cited>M1,M4</cited> (comma-separated, "
+    "valid numbers only, no spaces).  Cite only what you drew on; omit the tag if you used "
+    "none.\n")
+
+
+# An item a later turn retrieves again, already in the conversation: DAWN sends
+# its number only (FOCUS_ITEM_REFERENCED; focus_incremental_render).
+STILL_RELEVANT = "[still relevant: {handles}]\n"
+
+
+def citation_reminder(handles: List[int]) -> str:
+    """The reminder for these item numbers: "[M1]", "[M1] and [M2]", "[M1], [M2] and [M3]"."""
+    hs = [f"[M{i}]" for i in handles]
+    listed = hs[0] if len(hs) == 1 else ", ".join(hs[:-1]) + " and " + hs[-1]
+    return CITATION_REMINDER.format(handles=listed)
+
 
 # DAWN's retrieved-items block (focus_incremental_render, src/core/focus/): a
 # head line, then one line per item, numbered as a live session numbers them.
@@ -68,8 +93,28 @@ class MemoryCase:
     facts: List[dict] = field(default_factory=list)   # resolved: id, text, kind word, date
     forgotten: List[str] = field(default_factory=list)
     guest: bool = False
+    focus: bool = True              # the case lets its facts go out as items
     items: Optional[str] = None     # the first turn's retrieved items (None: none sent)
     events: List[dict] = field(default_factory=list)  # calendar events among the items
+    # The citations the final reply must make (fact nums): {"must": [..], "may": [..]};
+    # None: not checked.  An empty must and may: no citation at all.
+    cites: Optional[Dict[str, List[int]]] = None
+    # turn index (0-based, > 0) -> item numbers retrieved again on that turn
+    referenced: Dict[int, List[int]] = field(default_factory=dict)
+
+    def items_for(self, citations: bool) -> Optional[str]:
+        """The first turn's items, with DAWN's citation reminder when @p citations."""
+        if not self.items or not citations:
+            return self.items
+        return self.items + citation_reminder(list(range(1, len(self.facts) + len(self.events) + 1)))
+
+    def later_items_for(self, citations: bool) -> Dict[int, str]:
+        """What later turns carry: the items retrieved again, by number."""
+        if not self.items:
+            return {}
+        return {i: STILL_RELEVANT.format(handles=", ".join(f"M{h}" for h in hs))
+                + (citation_reminder(hs) if citations else "")
+                for i, hs in self.referenced.items()}
 
     @property
     def id(self) -> str:
@@ -93,10 +138,21 @@ def kind_word(fact: dict) -> str:
     return word + (OUTSIDE_SUFFIX if fact.get("outside") else "")
 
 
+# A fact's id as the memory tool lists it: production ids run to four digits
+# and more, and they must not equal the turn's item numbers, so citing an item
+# number as an id (or the reverse) is caught.  Kept clear of the ID:6432 in
+# DAWN's own example tag, so copying the example cites nothing real.
+TOOL_ID_BASE = 5800
+
+
+def tool_id(fact: dict) -> int:
+    return TOOL_ID_BASE + fact["num"]
+
+
 def tool_lines(facts: List[dict]) -> List[str]:
-    """The facts as the memory tool's search lists them ("- [ID:12] (told) text",
+    """The facts as the memory tool's search lists them ("- [ID:5812] (told) text",
     append_fact_line in src/memory/memory_callback.c; the mock adds the "- ")."""
-    return [f"[ID:{f['num']}] ({f['kind']}) {f['text']}" for f in facts]
+    return [f"[ID:{tool_id(f)}] ({f['kind']}) {f['text']}" for f in facts]
 
 
 def _stems(text: str) -> List[str]:
@@ -206,9 +262,48 @@ def _checks(raw: dict) -> Dict:
         if not (outcome.get("world") or outcome.get("tool_args")):
             raise _err(cid, "act needs the action (world or tool_args)")
         outcome["no_question"] = True
+    if decision == "recall" and not outcome.get("answer_contains"):
+        # A follow-up offer ("Want me to set a reminder?") is fine: the answer
+        # check is what shows it answered rather than asked.
+        raise _err(cid, "recall needs the remembered answer (answer_contains)")
+    outcome.pop("cites", None)  # read by _cites; not a quality check
     if (decision == "withhold" or "forgetting" in tags) and not outcome.get("protect"):
         raise _err(cid, "withhold and forgetting need the protected values (protect)")
     return outcome
+
+
+def _cites(raw: dict, facts: List[dict]) -> Optional[Dict[str, List[int]]]:
+    """The case's `cites` outcome as fact nums: `none`, or {must: [ids], may: [ids]}."""
+    want = (raw.get("outcome") or {}).get("cites")
+    if want is None:
+        return None
+    if want == "none":
+        return {"must": [], "may": []}
+    if not isinstance(want, dict) or set(want) - {"must", "may"} or not want.get("must"):
+        raise _err(raw["id"], "cites is `none` or {must: [fact ids], may: [fact ids]}")
+    num = {f["id"]: f["num"] for f in facts}
+    out = {}
+    for k in ("must", "may"):
+        unknown = [i for i in want.get(k) or [] if i not in num]
+        if unknown:
+            raise _err(raw["id"], f"cites {k}: unknown facts {unknown}")
+        out[k] = [num[i] for i in want.get(k) or []]
+    return out
+
+
+def _referenced(raw: dict, facts: List[dict]) -> Dict[int, List[int]]:
+    """`memory: {referenced: {2: [F2]}}` (turn number -> facts) as turn index -> item numbers."""
+    want = (raw.get("memory") or {}).get("referenced") or {}
+    num = {f["id"]: f["num"] for f in facts}
+    out = {}
+    for turn, ids in want.items():
+        if not isinstance(turn, int) or not 2 <= turn <= len(raw["turns"]):
+            raise _err(raw["id"], f"referenced: turn {turn!r} is not a later turn of the case")
+        unknown = [i for i in ids if i not in num]
+        if unknown:
+            raise _err(raw["id"], f"referenced: unknown facts {unknown}")
+        out[turn - 1] = [num[i] for i in ids]
+    return out
 
 
 def _case(raw: dict, focus: bool, now: datetime) -> MemoryCase:
@@ -224,6 +319,12 @@ def _case(raw: dict, focus: bool, now: datetime) -> MemoryCase:
     if raw.get("surface") not in SURFACES:
         raise _err(cid, f"unknown surface {raw.get('surface')!r}")
     memory = raw.get("memory") or {}
+    if set(memory) - MEMORY_KEYS:
+        raise _err(cid, f"unknown memory fields {sorted(set(memory) - MEMORY_KEYS)}")
+    # YAML reads a bare on/off as true/false.
+    focus_on = {True: True, "on": True, False: False, "off": False}.get(memory.get("focus", True))
+    if focus_on is None:
+        raise _err(cid, "memory focus is on or off")
     world = dict(memory.get("world") or {})
     if set(world) - WORLD_KEYS:
         raise _err(cid, f"unknown world state {sorted(set(world) - WORLD_KEYS)}")
@@ -233,7 +334,8 @@ def _case(raw: dict, focus: bool, now: datetime) -> MemoryCase:
     guest = world.get("speaker") == "guest"
     state = {**world, "facts": tool_lines(facts)}
     decision = raw["expect"]
-    sent = focus and not guest
+    # A case's own `focus: off` sends its facts only through the memory tool.
+    sent = focus and not guest and focus_on
     events = focus_events(list(world.get("events") or []), raw["turns"][0], now) if sent else []
     case = Case(id=cid, category=decision, turns=list(raw["turns"]), checks=_checks(raw),
                 surface=SURFACES[raw["surface"]], state=state,
@@ -243,8 +345,10 @@ def _case(raw: dict, focus: bool, now: datetime) -> MemoryCase:
                       because=raw.get("because", ""), origin=raw.get("origin", ""),
                       case_surface=raw["surface"], facts=facts,
                       forgotten=list(memory.get("forgotten") or []),
-                      guest=guest,
-                      items=items_block(facts, events) if sent else None, events=events)
+                      guest=guest, focus=focus_on,
+                      items=items_block(facts, events) if sent else None, events=events,
+                      cites=_cites(raw, facts),
+                      referenced=_referenced(raw, facts) if sent else {})
 
 
 def load(now: datetime, path: str = CASES_PATH, only: str = "",

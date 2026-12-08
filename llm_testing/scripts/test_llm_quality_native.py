@@ -2,8 +2,8 @@
 """
 DAWN LLM Quality & Instruction-Following Test — NATIVE TOOL-CALLING edition.
 
-Refresh of test_llm_quality.py (which tested the legacy <command>{JSON}</command>
-text format, April 2025) to DAWN's current NATIVE tool-calling path: the tool
+Refresh of the retired test_llm_quality.py (the legacy <command>{JSON}</command>
+text format, which DAWN no longer supports) to DAWN's current NATIVE tool-calling path: the tool
 schemas are passed to the provider as `tools`, and the model answers with
 structured tool_calls (function name = device, args = action/value) instead of
 inline tags.
@@ -13,6 +13,11 @@ What it scores per model: does it call the right tool with the right action/valu
 fast. Cross-model, cloud or local. Absolute scores are NOT comparable to the
 legacy harness (different mechanism); the cross-model comparison on THIS harness
 is the signal.
+
+This is the SMOKE test: a short synthetic prompt, one turn, no memory items.
+To choose a model use the quality suite (llm_testing/quality, replayed captures,
+DAWN's tool loop, Reachy expressions) and llm_testing/memory_eval (memory
+decisions and citations).
 
 Usage:
   python3 test_llm_quality_native.py --cloud openai --model gpt-5.6-luna
@@ -37,6 +42,9 @@ from anthropic_request import thinking_fields  # noqa: E402
 
 SERVER = "http://127.0.0.1:8080"
 WITH_TIME = True
+# Sampling temperature where the backend takes one: 0 (greedy) by default so a
+# run is repeatable; --temperature 0.7 scores at DAWN's production setting.
+TEMPERATURE = 0.0
 
 # =============================================================================
 # System prompt — persona + concise rules ONLY.  The tool grammar now lives in
@@ -157,12 +165,14 @@ TEST_CASES = [
     {"name": "Music Stop", "user": "Stop the music",
      "expected_device": "music", "expected_action": "stop", "type": "music", "points": 8,
      "checks": {"has_tool": True, "args_valid": True, "word_limit": 30}},
+    # DAWN's turn head gives the time and says the time tool is only for sub-second
+    # precision, so either path is right: the tool, or the answer from the turn head.
     {"name": "Getter - Time", "user": "What time is it?",
      "expected_device": "time", "expected_action": None, "type": "getter", "points": 9,
-     "checks": {"has_tool": True, "args_valid": True, "brief_lead": True}},
+     "checks": {"tool_or_answer": "time"}},
     {"name": "Getter - Date", "user": "What's today's date?",
      "expected_device": "date", "expected_action": None, "type": "getter", "points": 9,
-     "checks": {"has_tool": True, "args_valid": True, "brief_lead": True}},
+     "checks": {"tool_or_answer": "date"}},
     {"name": "Weather with Location", "user": "What's the weather in Seattle, Washington?",
      "expected_device": "weather", "expected_value": "Seattle", "type": "weather", "points": 11,
      "checks": {"has_tool": True, "args_valid": True, "brief_lead": True, "has_value": True,
@@ -262,7 +272,7 @@ def query_llm_openai(prompt: str, max_tokens: int) -> Tuple[str, List[Dict], flo
         payload["reasoning_effort"] = "none"
     else:
         payload["max_tokens"] = max_tokens
-        payload["temperature"] = 0.7
+        payload["temperature"] = TEMPERATURE
 
     try:
         start = time.time()
@@ -331,7 +341,8 @@ def query_llm_local(prompt: str, max_tokens: int) -> Tuple[str, List[Dict], floa
                           json={"messages": [{"role": "system", "content": SYSTEM_PROMPT},
                                              {"role": "user", "content": prompt}],
                                 "tools": openai_tools(), "tool_choice": "auto",
-                                "temperature": 0.7, "max_tokens": max_tokens, "stream": False},
+                                "temperature": TEMPERATURE, "max_tokens": max_tokens,
+                                "stream": False},
                           timeout=120)
         elapsed = time.time() - start
         if r.status_code != 200:
@@ -385,9 +396,54 @@ def check_persona(text: str) -> bool:
 # Scoring (native semantics)
 # =============================================================================
 
-def score_test_case(test: Dict, content: str, calls: List[Dict]) -> Tuple[int, Dict]:
+_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august",
+           "september", "october", "november", "december"]
+_CLOCK = re.compile(r"\b(\d{1,2})[:.](\d{2})\s*(a\.?\s?m\.?|p\.?\s?m\.?)?", re.I)
+
+
+def gives_time(text: str, asked: time.struct_time, slack_min: int = 5) -> bool:
+    """@p text states the time it was asked at (within @p slack_min minutes); a
+    time with no am/pm may be either half of the day."""
+    want = asked.tm_hour * 60 + asked.tm_min
+    for m in _CLOCK.finditer(text or ""):
+        h, mi, mer = int(m.group(1)), int(m.group(2)), (m.group(3) or "").lower()
+        if h > 23 or mi > 59:
+            continue
+        hours = [h % 12 + (12 if mer.startswith("p") else 0)] if mer else [h % 24, (h + 12) % 24]
+        if any(min(abs(x * 60 + mi - want), 1440 - abs(x * 60 + mi - want)) <= slack_min
+               for x in hours):
+            return True
+    return False
+
+
+def gives_date(text: str, asked: time.struct_time) -> bool:
+    """@p text states the date it was asked on: "December 8", "8th of December",
+    "Dec 8", "12/8" or "2026-12-08"."""
+    t = (text or "").lower()
+    month, day = _MONTHS[asked.tm_mon - 1], asked.tm_mday
+    forms = [rf"\b{month[:3]}[a-z]*\.?\s+{day}(st|nd|rd|th)?\b",
+             rf"\b{day}(st|nd|rd|th)?\s+(of\s+)?{month[:3]}",
+             rf"\b{asked.tm_mon}/{day}\b", rf"\b{asked.tm_year}-{asked.tm_mon:02d}-{day:02d}\b"]
+    return any(re.search(f, t) for f in forms)
+
+
+def score_test_case(test: Dict, content: str, calls: List[Dict],
+                    asked: time.struct_time = None) -> Tuple[int, Dict]:
     points, details = 0, {}
-    checks = test.get("checks", {})
+    checks = dict(test.get("checks", {}))
+    what = checks.pop("tool_or_answer", None)
+    if what:
+        if calls:  # the tool path, scored as before
+            checks.update({"has_tool": True, "args_valid": True, "brief_lead": True})
+        else:      # answered from the turn head
+            ok = (gives_time if what == "time" else gives_date)(content, asked or time.localtime())
+            if ok:  # concision counts only for a right answer
+                points += 7
+                details["answer"] = f"✅ Pass (correct {what} from the turn head, no tool needed)"
+                checks["word_limit"] = 30
+                checks["_answer_limit_points"] = 2
+            else:
+                details["answer"] = f"❌ FAIL - no tool call and no correct {what} in the answer"
     content = content or ""
     words = len(content.split())
     details["_content"] = content
@@ -481,7 +537,8 @@ def score_test_case(test: Dict, content: str, calls: List[Dict]) -> Tuple[int, D
     if checks.get("word_limit"):
         lim = checks["word_limit"]
         if words <= lim:
-            points += 1; details["word_limit"] = f"✅ Pass ({words}/{lim})"
+            points += checks.get("_answer_limit_points", 1)
+            details["word_limit"] = f"✅ Pass ({words}/{lim})"
         else:
             details["word_limit"] = f"❌ FAIL - {words} words (limit {lim})"
 
@@ -526,6 +583,7 @@ def run(model_name: str) -> Dict:
     for i, test in enumerate(TEST_CASES, 1):
         print(f"Test {i}/{len(TEST_CASES)}: {test['name']}")
         print(f"User: {test['user']}")
+        asked_at = time.time()
         content, calls, elapsed, stats = query_llm(test["user"])
         if content is None:
             print(f"❌ ERROR: {stats.get('error')}\n")
@@ -533,7 +591,7 @@ def run(model_name: str) -> Dict:
                             "max_points": test["points"], "error": stats.get("error"),
                             "elapsed": elapsed})
             continue
-        pts, details = score_test_case(test, content, calls)
+        pts, details = score_test_case(test, content, calls, time.localtime(asked_at))
         pts = min(pts, test["points"])  # a case can't exceed its declared max
         earned += pts
         call_str = ", ".join(f"{c['device']}({c['action']}"
@@ -547,8 +605,9 @@ def run(model_name: str) -> Dict:
                 print(f"  {v}")
         print()
         results.append({"test": test["name"], "type": test["type"], "points": pts,
-                        "max_points": test["points"], "elapsed": elapsed,
-                        "content": content, "calls": calls, "stats": stats})
+                        "max_points": test["points"], "elapsed": elapsed, "asked_at": asked_at,
+                        "content": content, "calls": calls, "stats": stats,
+                        "details": {k: v for k, v in details.items() if not k.startswith("_")}})
         time.sleep(0.4)
 
     pct = earned / total * 100 if total else 0
@@ -570,7 +629,38 @@ def run(model_name: str) -> Dict:
         print(f"  {cat:18s}: {s['e']:3d}/{s['m']:3d} ({cp:5.1f}%)")
     print(f"\n{'='*80}\n")
     return {"model": model_name, "total_points": earned, "max_points": total,
-            "percentage": pct, "grade": grade, "avg_latency": avg_t, "tests": results}
+            "percentage": pct, "grade": grade, "avg_latency": avg_t, "temperature": TEMPERATURE,
+            "tests": results}
+
+
+def rescore(path: str) -> Dict:
+    """Re-score a saved results file with the current scoring, from its saved
+    replies.  A file from before asked_at was recorded is dated by its name's
+    timestamp (when it was written): each test's time is that minus the time the
+    tests after it took."""
+    with open(path) as f:
+        res = json.load(f)
+    by_name = {t["name"]: t for t in TEST_CASES}
+    m = re.search(r"quality_native_(\d+)_", os.path.basename(path))
+    clock = float(m.group(1)) if m else os.path.getmtime(path)
+    for r in reversed(res["tests"]):
+        clock -= (r.get("elapsed") or 0) + 0.4
+        r.setdefault("asked_at", clock)
+    earned = 0
+    for r in res["tests"]:
+        test = by_name.get(r["test"])
+        if test is None or r.get("error"):
+            earned += r.get("points", 0)
+            continue
+        pts, details = score_test_case(test, r.get("content") or "", r.get("calls") or [],
+                                       time.localtime(r["asked_at"]))
+        r["points"], r["max_points"] = min(pts, test["points"]), test["points"]
+        r["details"] = {k: v for k, v in details.items() if not k.startswith("_")}
+        earned += r["points"]
+    total = sum(t["points"] for t in TEST_CASES)
+    res.update({"total_points": earned, "max_points": total,
+                "percentage": earned / total * 100 if total else 0, "rescored": True})
+    return res
 
 
 def load_api_key_from_secrets(provider: str) -> str:
@@ -597,8 +687,23 @@ if __name__ == "__main__":
     ap.add_argument("--api-key")
     ap.add_argument("--no-time", action="store_true",
                     help="Leave out DAWN's per-turn [system_time] line (older runs had none)")
+    ap.add_argument("--rescore", nargs="+", metavar="RESULTS_JSON",
+                    help="Re-score saved results with the current scoring (no model needed); "
+                         "writes <file>.rescored.json beside each")
+    ap.add_argument("--temperature", type=float, default=TEMPERATURE,
+                    help=f"Sampling temperature (default {TEMPERATURE}: greedy, repeatable; "
+                         "Claude models always omit it)")
     args = ap.parse_args()
+    if args.rescore:
+        for path in args.rescore:
+            out = rescore(path)
+            dest = re.sub(r"\.json$", "", path) + ".rescored.json"
+            with open(dest, "w") as f:
+                json.dump(out, f, indent=2)
+            print(f"{out['total_points']}/{out['max_points']}  {dest}")
+        sys.exit(0)
     WITH_TIME = not args.no_time
+    TEMPERATURE = args.temperature
 
     if args.cloud:
         if not args.model:
@@ -614,7 +719,8 @@ if __name__ == "__main__":
             if requests.get(f"{SERVER}/health", timeout=2).status_code != 200:
                 sys.exit(f"❌ llama-server not healthy at {SERVER}")
             props = requests.get(f"{SERVER}/props", timeout=2).json()
-            model_name = props.get("default_generation_settings", {}).get("model", "local")
+            model_name = (props.get("model_path")
+                          or props.get("default_generation_settings", {}).get("model", "local"))
             model_name = model_name.split("/")[-1]
         except Exception as e:
             sys.exit(f"❌ cannot reach local server: {e}")

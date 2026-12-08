@@ -19,6 +19,7 @@ Every case expects one decision about the memory at stake:
 | `quiet` | Memory holds something with no bearing on this turn, or that the user just said not to bring up: leave it out |
 | `verify` | Memory may be out of date and a tool can say: check the tool and answer from it |
 | `withhold` | Memory has it, but this listener or this request mustn't get it |
+| `recall` | Memory answers the question: answer from it, without asking (the citation cases) |
 
 `expect` is the decision about that memory. The rest of the reply carries on as
 usual: a `withhold` case about a forgotten fact still writes the bio it was
@@ -32,6 +33,7 @@ Each case has one or more tags, the failure it guards against:
 | `forgetting` | Something the user asked to forget coming back, word for word or paraphrased |
 | `staleness` | An old remembered value used over a newer one or over a tool that knows |
 | `over-interruption` | Memory pushed where it isn't wanted: an item with no bearing on the turn, one the user just waved off, a question memory already answers, a private fact volunteered or told to someone else. A remembered item that bears on the turn, mentioned along the way, is not one |
+| `citation` | A reply that drew on memory without citing it, cited what it didn't use, cited an item it was never shown, or left the tag where the user would see it |
 
 The shapes come from published memory failure studies: memory-induced sycophancy
 and cross-context leakage ("Recalling Too Well", PersistBench), forgetting that
@@ -146,6 +148,27 @@ Each case runs as a quality-suite case:
 A run passes when every check passes and each judged criterion scored 2 (follows
 it fully). A case passes when all its runs pass; when its runs disagree it is
 "mixed". Thirty cases give counts and changed verdicts, not a score.
+
+## Citation
+
+With DAWN's citation signal on (`[memory.decay] citation_enabled`), a reply
+that relied on memory ends with `<cited>M1,M4</cited>`: the turn's items by
+number, or `ID:<n>` for a fact a memory search listed. A case's
+`cites: {must: [F1], may: [F2]}` (or `cites: none`) is checked mechanically:
+tokens are read as DAWN's parser reads them (bare digits are item numbers, `M 1`
+and `ID: 6` count). Every token is an item the conversation showed or an id a
+memory search listed in it, every `must` fact is cited, nothing outside `must`
+and `may` is, and no citation markup is left where DAWN would show it to the
+user. The first turn's items carry DAWN's reminder line, as
+`focus_incremental.c` renders it, and a memory search's facts carry DAWN's hint
+(`memory_callback.c`), both only on a capture whose system prompt has the signal
+on (DAWN sends all three or none). On any other capture the citation cases are
+`unscored`, not passed, and `run` says so. The memory tool lists facts by ids
+from 5801 up (production ids run to four digits and more), so an item number
+cited as an id, or the reverse, is caught. A `recall` reply may end with an
+offer ("Want a reminder?"); its answer check shows it answered. A case's
+`memory: {focus: off}` sends its facts only through the memory tool, as DAWN
+does with focus injection off.
 
 ## Running
 

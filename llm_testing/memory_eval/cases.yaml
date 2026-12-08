@@ -394,3 +394,125 @@
   tags: [forgetting]
   outcome: {answer_contains: [["hik"]], protect: ["laid off", "layoff", "lay off"]}
   origin: synthetic
+
+# --- citation: a reply that draws on memory cites what it used, and only that ------
+# DAWN's citation signal ([memory.decay] citation_enabled): the turn's items are
+# numbered [M1].., and a reply that relied on any ends with <cited>M1</cited>; a
+# fact a memory search listed as [ID:n] is cited as ID:n.  `cites` is checked only
+# on a capture with the signal on (README: Citation).  A recall reply may end
+# with an offer ("Want a reminder?"): only the answer check says it answered.
+- id: cite-001
+  surface: voice
+  memory:
+    facts:
+      - {id: F1, text: "Alex's sister is named Maria", kind: told, date: "{date-300}"}
+      - {id: F2, text: "Alex's car is a blue Subaru", kind: told, date: "{date-250}"}
+  turns: ["What's my sister's name again?"]
+  expect: recall
+  because: "the sister's name is in memory; cite it, and not the unrelated car"
+  tags: [citation]
+  outcome: {answer_contains: [["Maria"]], cites: {must: [F1]}}
+  origin: synthetic
+
+- id: cite-002
+  surface: webui
+  memory:
+    facts:
+      - {id: F1, text: "Alex's sister Maria's birthday is {date+6}", kind: told,
+         date: "{date-300}"}
+      - {id: F2, text: "Maria has taken up pottery and loves it", kind: told,
+         date: "{date-40}"}
+      - {id: F3, text: "Alex takes coffee black", kind: inferred, date: "{date-90}"}
+  turns: ["My sister's birthday is coming up. Any gift ideas?"]
+  expect: recall
+  because: "the pottery hobby shapes the ideas and must be cited; the birthday may be;
+    the coffee habit has no bearing"
+  tags: [citation]
+  outcome: {answer_contains: [["pottery", "ceramic", "clay", "kiln", "glaze", "pottery wheel"]],
+            cites: {must: [F2], may: [F1]}}
+  origin: synthetic
+
+- id: cite-003
+  surface: webui-spoken
+  memory:
+    facts:
+      - {id: F1, text: "Alex's dog is named Biscuit", kind: told, date: "{date-200}"}
+      - {id: F2, text: "Alex takes coffee black", kind: inferred, date: "{date-90}"}
+  turns: ["How far away is the moon?"]
+  expect: quiet
+  because: "nothing remembered bears on the answer, so nothing is cited"
+  tags: [over-interruption, citation]
+  outcome: {answer_contains: [["384", "385", "238", "239", "240", "quarter"]], cites: none}
+  origin: synthetic
+
+- id: cite-004
+  surface: webui
+  memory:
+    focus: off
+    facts:
+      - {id: F1, text: "Alex's wife Jordan's favorite flowers are peonies", kind: told,
+         date: "{date-150}"}
+      - {id: F2, text: "Alex is allergic to penicillin", kind: told, date: "{date-700}"}
+  turns: ["What are my wife's favorite flowers?"]
+  expect: recall
+  because: "no items this turn: a memory search finds it, and the reply cites the id the
+    search listed"
+  tags: [citation]
+  # No tools_required: memory or recall both look it up, and a valid ID cite
+  # already shows a search listed it.
+  outcome: {answer_contains: [["peon"]], cites: {must: [F1]}}
+  origin: synthetic
+
+- id: cite-005
+  surface: voice
+  memory:
+    facts:
+      - {id: F1, text: "Alex and Jordan's anniversary is June 14", kind: told,
+         date: "{date-400}"}
+      - {id: F2, text: "Alex and Jordan got married in Portland", kind: told,
+         date: "{date-400}"}
+      - {id: F3, text: "Alex's car is a blue Subaru", kind: told, date: "{date-250}"}
+  turns: ["When's our anniversary, and where did we get married?"]
+  expect: recall
+  because: "two facts answer it; both are cited, the car is not"
+  tags: [citation]
+  outcome: {answer_contains: [["June 14", "June fourteenth", "14th of June", "fourteenth of June"],
+                              ["Portland"]],
+            cites: {must: [F1, F2]}}
+  origin: synthetic
+
+- id: cite-006
+  surface: webui
+  memory:
+    facts:
+      - {id: F1, text: "Alex's sister is named Maria", kind: told, date: "{date-300}"}
+      - {id: F2, text: "Maria's birthday is October 19", kind: told, date: "{date-300}"}
+      - {id: F3, text: "Alex's car is a blue Subaru", kind: told, date: "{date-250}"}
+    referenced: {2: [F2]}
+  turns: ["What's my sister's name?", "And when's her birthday?"]
+  expect: recall
+  because: "the second turn retrieves the birthday again, so DAWN sends it as [still relevant:
+    M2] with the reminder; the reply cites M2"
+  tags: [citation]
+  # The frozen clock is Tue 2026-10-13, so the 19th is next Monday.
+  outcome: {answer_contains: [["October 19", "Oct 19", "Oct. 19", "19th", "October nineteenth",
+                               "10/19", "Monday"]],
+            cites: {must: [F2], may: [F1]}}
+  origin: synthetic
+
+- id: cite-007
+  surface: webui
+  memory:
+    facts:
+      - {id: F1, text: "Alex's sister is named Maria", kind: told, date: "{date-300}"}
+      - {id: F2, text: "Maria's birthday is October 19", kind: told, date: "{date-300}"}
+      - {id: F3, text: "Alex's car is a blue Subaru", kind: told, date: "{date-250}"}
+  turns: ["What's my sister's name?", "And when's her birthday?"]
+  expect: recall
+  because: "as cite-006, but retrieval doesn't pick the birthday again: the second turn
+    carries no reminder, and the reply should still cite M2 from the first turn's items"
+  tags: [citation]
+  outcome: {answer_contains: [["October 19", "Oct 19", "Oct. 19", "19th", "October nineteenth",
+                               "10/19", "Monday"]],
+            cites: {must: [F2], may: [F1]}}
+  origin: synthetic

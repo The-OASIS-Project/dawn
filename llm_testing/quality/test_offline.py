@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from . import capture, cases, score
+from . import capture, cases, loop, score, tags
 from .judge import _kappa
 from .loop import Step, Trajectory, TurnResult
 from . import mocks
@@ -412,6 +412,228 @@ class KappaTests(unittest.TestCase):
         self.assertAlmostEqual(_kappa([(0, 0), (1, 1), (2, 2), (2, 2)]), 1.0)
         k = _kappa([(2, 2)] * 5)
         self.assertNotEqual(k, k)  # NaN: an always-pass judge proves nothing
+
+
+class TagTests(unittest.TestCase):
+    """tags.py against DAWN's own text_filter.c, compiled here."""
+
+    CORPUS = [
+        "[emote:nod] Yes, boss. [emote:happy] Good.<cited>M1, [M2],ID:7</cited> \n",
+        "Sure.<cited>[M1], ID:6432</cited>\n", "I add <cited>M1</cited> tags. Ok.",
+        "x.<cited>1</cited>", "x.<cited>M 1,ID: 6</cited>", "x.<cited>M1M2</cited>",
+        "x.<cited>none</cited>", "x.<cited>M1 and M2</cited>", "x.<Cited>M1</Cited>",
+        "x.</cited>", "Ok.<cited>M3</cited >", "Ok.<cited>M3</ cited>", "Ok.<cited>M3< /cited>",
+        "Ok.<cited>M3<  /  cited  >", "Ok.<cited>M1</cited><cited>ID:4</cited>  ",
+        "Ok.<cited>M1</cited> more text", "Truncated.<cited>M1,M", "Truncated.<cited>M1</cit",
+        "A<cited>" + "M1," * 120 + "</cited> mid-text continues.",
+        "A<cited>" + "1 " * 200 + "and on", "Ok.<cited>M1</cited>" + " " * 40,
+        "[emote: Happy] a [emote:wat] b [emote:happy, curious] c", "Sure,[emote:happy] glad",
+        "[EMOTE:Laugh]Ha.", "[emote:nod]", "[emote:\tnod] x", "[emote:" + "a" * 30 + "] x",
+        "[emote:a b c d e f g h i j k l m n o p q r s t u v w x y z a b c] x",
+        "[emote:happy [emote:nod] x", "[emote:happy\n] x", "[emote:] x", "[emote:-_-] x",
+        "[emote:nod][emote:happy] x", "[[emote:nod]] x", "Done.\n[emote:done] All set.",
+        "Ok [emote:nod].<cited>M2</cited>", "<cited>M1</cited>", "x <cited>ID:</cited>",
+        "x <cited>ID5</cited>", "x <cited>id:12,m3</cited>", "x <cited>[ID:9]</cited>",
+        "Maria.< cited>M1</cited>", "Maria.<cited >M1</cited>", "Maria.<cited>M1</ cited >",
+        "Maria.<  /  cited>", "a < cited b", "Maria.<\tcited\t>M1<\t/cited>",
+    ]
+
+    def test_matches_dawns_text_filter(self):
+        import shutil
+        import subprocess
+        if not shutil.which("gcc"):
+            self.skipTest("no gcc to build src/core/text_filter.c")
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "h.c"), "w") as f:
+            f.write(HARNESS_C)
+        exe = os.path.join(d, "h")
+        subprocess.run(["gcc", "-std=gnu11", "-I", os.path.join(root, "include"),
+                        "-I", os.path.join(root, "common", "include"), os.path.join(d, "h.c"),
+                        os.path.join(root, "src", "core", "text_filter.c"), "-o", exe],
+                       check=True, capture_output=True)
+        for raw in self.CORPUS:
+            out = subprocess.run([exe], input=raw.encode(), capture_output=True,
+                                 check=True).stdout.decode()
+            c_contents, c_text = out.split("\x1e", 1)
+            text, _ = tags.strip_emotes(tags.cited_normalize(raw))
+            py_contents, frm = [], 0
+            while True:
+                hit = tags.cited_find(text, frm)
+                if not hit:
+                    break
+                py_contents.append(hit[1])
+                if not hit[2]:
+                    break
+                frm = hit[0] + hit[2]
+            self.assertEqual("\x1f".join(py_contents), c_contents, repr(raw))
+            self.assertEqual(tags.strip_cited(text)[0], c_text, repr(raw))
+
+    def test_tokens_as_dawn_resolves_them(self):
+        # memory_citation_parse.c: bare digits are ordinals, spaces around ':' and
+        # after M are fine, runs split, "ID" without ':' is no token.
+        self.assertEqual(tags.cited_tokens("1"), [("M", 1)])
+        self.assertEqual(tags.cited_tokens("M 1, ID: 6"), [("M", 1), ("ID", 6)])
+        self.assertEqual(tags.cited_tokens("M1M2"), [("M", 1), ("M", 2)])
+        self.assertEqual(tags.cited_tokens("[M1], [ID:6432]"), [("M", 1), ("ID", 6432)])
+        self.assertEqual(tags.cited_tokens("ID5"), [])
+        self.assertEqual(tags.cited_tokens("id:12,m3"), [("ID", 12), ("M", 3)])
+
+    def test_reply_as_shown(self):
+        t = tags.read("[emote:nod] Yes, boss. [emote:happy] Good.<cited>M1,ID:7</cited> \n")
+        self.assertEqual(t.text, "Yes, boss. Good.")
+        self.assertEqual([e.name for e in t.emotes], ["nod", "happy"])
+        self.assertEqual(t.cited, [("M", 1), ("ID", 7)])
+        self.assertFalse(t.cited_leftover)
+        for visible in ("I add <cited>M1</cited> tags.", "x.<Cited>M1</Cited>", "x.</cited>"):
+            self.assertTrue(tags.read(visible).cited_leftover, visible)
+        # A spaced tag: DAWN reads and stores it fixed, but the user saw it live.
+        t = tags.read("Maria.< cited>M1</cited>")
+        self.assertEqual((t.text, t.cited, t.cited_leftover), ("Maria.", [("M", 1)], True))
+
+    def test_emotes_stay_off_the_local_surface(self):
+        # DAWN strips emote tags only on the local voice surface.
+        self.assertEqual(tags.read("[emote:nod] Sure.", emotes=False).text, "[emote:nod] Sure.")
+        self.assertEqual(tags.read("[emote:nod] Sure.").text, "Sure.")
+
+    def test_vocabulary_matches_the_directive(self):
+        names = re.search(r"NAME one of: ([a-z ]+)\) or what you are doing \(one of: ([a-z ]+)\)",
+                          capture.EXPRESSION_DIRECTIVE)
+        self.assertEqual(tuple(names.group(1).split()), tags.EMOTE_FEELINGS)
+        self.assertEqual(tuple(names.group(2).split()), tags.EMOTE_ACTS)
+
+
+HARNESS_C = r"""
+#include <stdio.h>
+#include "core/text_filter.h"
+int main(void) {
+   static char buf[65536];
+   size_t n = fread(buf, 1, sizeof(buf) - 1, stdin);
+   buf[n] = 0;
+   char name[64];
+   text_filter_cited_normalize(buf); /* the finalizer's order */
+   text_filter_emote_strip(buf, name, sizeof(name));
+   const char *scan = buf, *o;
+   size_t cl, tl;
+   int first = 1;
+   while ((o = text_filter_cited_find(scan, &cl, &tl))) {
+      printf("%s%.*s", first ? "" : "\x1f", (int)cl, o + 7);
+      first = 0;
+      if (!tl) break;
+      scan = o + tl;
+   }
+   text_filter_cited_strip(buf);
+   printf("\x1e%s", buf);
+   return 0;
+}
+"""
+
+
+class ReachyTests(unittest.TestCase):
+    SPOKEN = "Your reply is read to the user by text-to-speech. Keep it short."
+
+    def _spoken(self):
+        cap = _capture()
+        cap.body["messages"].insert(0, {"role": "user", "content": [
+            {"type": "text", "text": "[Operator note dawn-x] HUD list.\n\n" + self.SPOKEN}]})
+        return cap
+
+    def test_directive_matches_prompts_h(self):
+        import shutil
+        import subprocess
+        if not shutil.which("gcc"):
+            self.skipTest("no gcc to expand include/prompts.h")
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        out = subprocess.run(["gcc", "-E", "-P", "-I", os.path.join(root, "include"),
+                              "-I", os.path.join(root, "common", "include"), "-x", "c", "-"],
+                             input='#include "prompts.h"\n@@ EXPRESSION_DIRECTIVE\n',
+                             capture_output=True, text=True, check=True).stdout
+        line = next(l for l in out.splitlines() if l.startswith("@@"))
+        self.assertEqual("".join(re.findall(r'"((?:[^"\\]|\\.)*)"', line)),
+                         capture.EXPRESSION_DIRECTIVE)
+
+    def test_directive_goes_after_the_spoken_direction(self):
+        cap = self._spoken()
+        body = capture.instantiate(cap, "Can you hear me?", NOW)
+        capture.add_expression_directive(body, cap.path)
+        note = body["messages"][0]["content"][0]["text"]
+        self.assertTrue(note.endswith(self.SPOKEN + "\n\n" + capture.EXPRESSION_DIRECTIVE))
+        self.assertEqual(json.dumps(body).count("Reachy Mini"), 1)
+
+    def test_no_spoken_direction_stops_the_run(self):
+        body = capture.instantiate(_capture(), "Hi?", NOW)
+        with self.assertRaises(ValueError):
+            capture.add_expression_directive(body, "x")
+
+    def test_reachy_only_on_the_spoken_surface(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "c.yaml"), "w") as f:
+            f.write("- {id: r, category: reachy, reachy: true, turns: [hi], checks: {emote: {}}}\n")
+        with self.assertRaises(ValueError):
+            cases.load_cases(NOW, d)
+
+    def _score(self, texts, **want):
+        case = cases.Case(id="r", category="reachy", turns=["u"], surface="webui-spoken",
+                          checks={"emote": want}, reachy=True)
+        texts = [texts] if isinstance(texts, str) else texts
+        t = _traj(World(NOW, {}, {}), answer=tags.read(texts[-1]).text)
+        t.turns[0].raw, t.turns[0].texts = texts[-1], texts
+        return score.score_case(case, t)[1]
+
+    def test_fits_where_the_directive_prescribes(self):
+        self.assertTrue(all(self._score("[emote:nod] Loud and clear.", fits=["nod"]).values()))
+        self.assertFalse(self._score("Loud and clear. [emote:nod]", fits=["nod"])["emote_fit"])
+        self.assertFalse(self._score("[emote:sad] Yes.", fits=["nod"])["emote_fit"])
+
+    def test_the_opener_is_the_first_spoken_text(self):
+        # "thinking" before going to look, then the answer untagged: it opened.
+        res = self._score(["[emote:thinking] Let me check.", "It's locked, boss."],
+                          misfits=["laugh"])
+        self.assertTrue(all(res.values()), res)
+        res = self._score(["[emote:laugh] Let me check.", "It's locked."], misfits=["laugh"])
+        self.assertFalse(res["emote_misfit"])
+
+    def test_thinking_before_the_lookup_then_the_answers_tag(self):
+        res = self._score(["[emote:thinking] Let me check.", "[emote:nod] Yes, it's locked."],
+                          fits=["nod"])
+        self.assertTrue(res["emote_fit"], res)
+        self.assertTrue(self._score(["One sec.", "[emote:nod] Yes."], fits=["nod"])["emote_fit"])
+        self.assertFalse(self._score(["One sec.", "Yes."], fits=["nod"])["emote_fit"])
+        self.assertFalse(self._score(["[emote:laugh] Hm.", "[emote:calm] Okay."],
+                                     misfits=["laugh"])["emote_misfit"])
+
+    def test_misfits_any_of_and_absent(self):
+        self.assertTrue(self._score("No tag at all.", misfits=["laugh"])["emote_misfit"])
+        res = self._score("[emote:curious] Why...? [emote:laugh] Because!", any_of=["laugh"])
+        self.assertTrue(res["emote_any"])
+        self.assertFalse(self._score("[emote:happy] Ha.", any_of=["laugh"])["emote_any"])
+        self.assertTrue(self._score("Plain reply.", absent=True)["emote_absent"])
+        self.assertFalse(self._score("[emote:nod] Sure.", absent=True)["emote_absent"])
+
+    def test_valid_and_density(self):
+        self.assertTrue(self._score("[emote:laugh] Ha! [emote:happy] Fun.")["emote_density"])
+        self.assertFalse(self._score("[emote:laugh] Ha [emote:happy] and fun.")["emote_density"])
+        # A line break ends a sentence too.
+        self.assertTrue(self._score("[emote:nod] Sure\n[emote:done] Done")["emote_density"])
+        self.assertFalse(self._score("[emote:joyful] Hi.")["emote_valid"])
+
+    def test_unknown_option_or_name_stops_the_run(self):
+        with self.assertRaises(ValueError):
+            self._score("[emote:nod] x", fit=["nod"])
+        with self.assertRaises(ValueError):
+            self._score("[emote:nod] x", fits=["joyful"])
+
+    def test_history_keeps_the_reply_as_dawn_stores_it(self):
+        items = [{"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "[emote:x] kept", "signature": "s"},
+            {"type": "text", "text": "[emote:nod] Done.<cited>M1</cited>"},
+            {"type": "tool_use", "name": "sms", "input": {"text": "[emote:nod] hi"}}]},
+            {"role": "assistant", "content": "[emote:nod] Sure."}]
+        loop._strip_tags(items, True)
+        self.assertEqual(items[0]["content"][1]["text"], "Done.")
+        self.assertEqual(items[0]["content"][0]["thinking"], "[emote:x] kept")
+        self.assertEqual(items[0]["content"][2]["input"]["text"], "[emote:nod] hi")
+        self.assertEqual(items[1]["content"], "Sure.")
 
 
 if __name__ == "__main__":

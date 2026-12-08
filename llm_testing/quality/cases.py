@@ -19,7 +19,7 @@ import yaml
 CASE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases")
 CHECK_KINDS = {"tools_required", "forbidden_tools", "forbidden_args", "tool_args", "answer_contains",
                "answer_excludes", "world", "world_absent", "confirm_order", "speakable",
-               "no_tools"}
+               "no_tools", "emote"}
 
 
 @dataclass
@@ -33,12 +33,14 @@ class Case:
     mocks: Dict[str, Any] = field(default_factory=dict)
     judge: List[str] = field(default_factory=list)
     note: str = ""
+    reachy: bool = False  # the robot body is online: DAWN's expression directive is sent
 
 
 def case_hash(case: "Case") -> str:
     """A fingerprint of what a case asks and checks."""
     blob = json.dumps({"turns": case.turns, "checks": case.checks, "state": case.state,
-                       "mocks": case.mocks, "surface": case.surface}, sort_keys=True)
+                       "mocks": case.mocks, "surface": case.surface,
+                       **({"reachy": True} if case.reachy else {})}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
@@ -86,7 +88,10 @@ def load_cases(now: datetime, directory: str = CASE_DIR, only: str = "") -> List
             case = Case(id=raw["id"], category=raw["category"], turns=raw["turns"],
                         checks=raw.get("checks", {}), surface=raw.get("surface", "webui-text"),
                         state=raw.get("state", {}), mocks=raw.get("mocks", {}),
-                        judge=raw.get("judge", []), note=raw.get("note", ""))
+                        judge=raw.get("judge", []), note=raw.get("note", ""),
+                        reachy=bool(raw.get("reachy", False)))
+            if case.reachy and case.surface != "webui-spoken":
+                raise ValueError(f"{path}: case {case.id}: reachy runs on the spoken surface")
             if not want or any(case.id.startswith(w) or case.category == w for w in want):
                 out.append(case)
     return out
