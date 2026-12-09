@@ -113,13 +113,72 @@ bool memory_db_fact_expiry_hidden(int64_t expires_at) {
 }
 
 /* v48 FTS5 maintenance helper — caller must hold AUTH_DB_LOCK.  Forward
- * declared so memory_db_fact_create can call it (the delete counterpart is
+ * declared so the fact insert can call it (the delete counterpart is
  * memory_db_internal_fts5_delete_fact_locked, shared with memory_db_forget.c). */
 static int fts5_insert_fact_stems_locked(int64_t fact_id, const char *fact_stems);
 
 /* =============================================================================
  * Fact Operations
  * ============================================================================= */
+
+int memory_db_internal_fact_insert_locked(int user_id,
+                                          const memory_db_fact_insert_t *row,
+                                          int64_t *id_out) {
+   if (id_out)
+      *id_out = 0;
+
+   /* The fact, its keyword-index entry and its source commit together (a
+    * savepoint nests inside a caller's transaction). */
+   const bool sp = sqlite3_exec(s_db.db, "SAVEPOINT fact_create", NULL, NULL, NULL) == SQLITE_OK;
+
+   sqlite3_stmt *stmt = s_db.stmt_memory_fact_create;
+   sqlite3_reset(stmt);
+   sqlite3_bind_int(stmt, 1, user_id);
+   sqlite3_bind_text(stmt, 2, row->text, -1, SQLITE_STATIC);
+   sqlite3_bind_double(stmt, 3, row->confidence);
+   sqlite3_bind_text(stmt, 4, row->source, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 5, row->created_at);
+   sqlite3_bind_int64(stmt, 6, (int64_t)memory_normalize_and_hash(row->text));
+   memory_db_internal_bind_provenance(stmt, 7, row->prov);
+   sqlite3_bind_int(stmt, 10, row->prov ? row->prov->origin : MEMORY_ORIGIN_CONVERSATION);
+   sqlite3_bind_int(stmt, 11, row->prov ? row->prov->outside : OUTSIDE_NONE);
+   if (row->expires_at > 0) {
+      sqlite3_bind_int64(stmt, 12, row->expires_at);
+   } else {
+      sqlite3_bind_null(stmt, 12);
+   }
+
+   int rc = sqlite3_step(stmt);
+   sqlite3_reset(stmt);
+
+   if (rc != SQLITE_DONE) {
+      OLOG_ERROR("memory_db: fact_create failed: %s", sqlite3_errmsg(s_db.db));
+      if (sp) {
+         sqlite3_exec(s_db.db, "ROLLBACK TO fact_create", NULL, NULL, NULL);
+         sqlite3_exec(s_db.db, "RELEASE fact_create", NULL, NULL, NULL);
+      }
+      return MEMORY_DB_FAILURE;
+   }
+
+   const int64_t id = sqlite3_last_insert_rowid(s_db.db);
+
+   /* v48: keep memory_facts_fts in sync so BM25 search can find this
+    * fact.  Failure logged inside the helper but not propagated — search
+    * works from the JOIN against memory_facts; a missing FTS5 row just
+    * means this fact won't surface for keyword-rank queries until next
+    * recompute.  Stems were computed pre-lock; pass them through to keep
+    * the stemmer mutex out of the auth_db critical section. */
+   (void)fts5_insert_fact_stems_locked(id, row->stems);
+   if (row->prov) {
+      memory_db_internal_source_add_locked(MEMORY_SOURCE_FACT, id, row->prov->conv_id);
+   }
+   if (sp) {
+      sqlite3_exec(s_db.db, "RELEASE fact_create", NULL, NULL, NULL);
+   }
+   if (id_out)
+      *id_out = id;
+   return MEMORY_DB_SUCCESS;
+}
 
 int memory_db_fact_create_at(int user_id,
                              const char *fact_text,
@@ -140,9 +199,6 @@ int memory_db_fact_create_at(int user_id,
     * valid_from / on-disk SQLite column type for consistency. */
    const int64_t created_at = (created_at_override > 0) ? created_at_override : (int64_t)time(NULL);
 
-   /* Compute normalized hash for deduplication */
-   uint32_t normalized_hash = memory_normalize_and_hash(fact_text);
-
    /* v48: pre-stem fact_text OUTSIDE the auth_db lock so the stemmer's
     * mutex stays a leaf lock (per ARCHITECTURE.md §"Mutex Lock Ordering
     * Hierarchy"; auth_db must remain leaf for SQLite writes).  Doing this
@@ -152,60 +208,27 @@ int memory_db_fact_create_at(int user_id,
    char fact_stems[MEMORY_FACT_STEMS_MAX];
    (void)memory_stem_string(fact_text, fact_stems, sizeof(fact_stems));
 
+   const memory_db_fact_insert_t row = {
+      .text = fact_text,
+      .confidence = confidence,
+      .source = source,
+      .created_at = created_at,
+      .prov = prov,
+      .stems = fact_stems,
+   };
+   int64_t id = 0;
+
    AUTH_DB_LOCK_OR_FAIL();
-
-   /* The fact, its keyword-index entry and its source commit together (a
-    * savepoint nests inside a caller's transaction). */
-   const bool sp = sqlite3_exec(s_db.db, "SAVEPOINT fact_create", NULL, NULL, NULL) == SQLITE_OK;
-
-   sqlite3_stmt *stmt = s_db.stmt_memory_fact_create;
-   sqlite3_reset(stmt);
-   sqlite3_bind_int(stmt, 1, user_id);
-   sqlite3_bind_text(stmt, 2, fact_text, -1, SQLITE_STATIC);
-   sqlite3_bind_double(stmt, 3, confidence);
-   sqlite3_bind_text(stmt, 4, source, -1, SQLITE_STATIC);
-   sqlite3_bind_int64(stmt, 5, created_at);
-   sqlite3_bind_int64(stmt, 6, (int64_t)normalized_hash);
-   memory_db_internal_bind_provenance(stmt, 7, prov);
-   sqlite3_bind_int(stmt, 10, prov ? prov->origin : MEMORY_ORIGIN_CONVERSATION);
-   sqlite3_bind_int(stmt, 11, prov ? prov->outside : OUTSIDE_NONE);
-
-   int rc = sqlite3_step(stmt);
-   sqlite3_reset(stmt);
-
-   if (rc != SQLITE_DONE) {
-      OLOG_ERROR("memory_db: fact_create failed: %s", sqlite3_errmsg(s_db.db));
-      if (sp) {
-         sqlite3_exec(s_db.db, "ROLLBACK TO fact_create", NULL, NULL, NULL);
-         sqlite3_exec(s_db.db, "RELEASE fact_create", NULL, NULL, NULL);
-      }
-      AUTH_DB_UNLOCK();
-      return MEMORY_DB_FAILURE;
-   }
-
-   int64_t id = sqlite3_last_insert_rowid(s_db.db);
-
-   /* v48: keep memory_facts_fts in sync so BM25 search can find this
-    * fact.  Failure logged inside the helper but not propagated — search
-    * works from the JOIN against memory_facts; a missing FTS5 row just
-    * means this fact won't surface for keyword-rank queries until next
-    * recompute.  Stems were computed pre-lock; pass them through to keep
-    * the stemmer mutex out of the auth_db critical section. */
-   (void)fts5_insert_fact_stems_locked(id, fact_stems);
-   if (prov) {
-      memory_db_internal_source_add_locked(MEMORY_SOURCE_FACT, id, prov->conv_id);
-   }
-   if (sp) {
-      sqlite3_exec(s_db.db, "RELEASE fact_create", NULL, NULL, NULL);
-   }
-
+   const int rc = memory_db_internal_fact_insert_locked(user_id, &row, &id);
    AUTH_DB_UNLOCK();
+   if (rc != MEMORY_DB_SUCCESS) {
+      return rc;
+   }
 
    if (id_out)
       *id_out = id;
 
-   OLOG_INFO("memory_db: created fact %ld for user %d (hash=%u)", (long)id, user_id,
-             normalized_hash);
+   OLOG_INFO("memory_db: created fact %ld for user %d", (long)id, user_id);
    return MEMORY_DB_SUCCESS;
 }
 
@@ -1113,22 +1136,14 @@ int memory_db_fact_delete(int64_t fact_id, int user_id) {
    return MEMORY_DB_NOT_FOUND;
 }
 
-int memory_db_fact_find_similar(int user_id,
-                                const char *fact_text,
-                                memory_fact_t *out_facts,
-                                int max_facts,
-                                int *count_out) {
-   if (count_out)
-      *count_out = 0;
-   if (!fact_text || !out_facts || max_facts <= 0) {
-      return MEMORY_DB_FAILURE;
-   }
-
+int memory_db_internal_fact_find_similar_locked(int user_id,
+                                                const char *fact_text,
+                                                memory_fact_t *out_facts,
+                                                int max_facts,
+                                                int *count_out) {
    /* Extract key words from fact for similarity search */
    char pattern[MEMORY_FACT_TEXT_MAX];
    memory_db_internal_build_like_pattern(fact_text, pattern, sizeof(pattern));
-
-   AUTH_DB_LOCK_OR_FAIL();
 
    sqlite3_stmt *stmt = s_db.stmt_memory_fact_find_similar;
    sqlite3_reset(stmt);
@@ -1148,10 +1163,29 @@ int memory_db_fact_find_similar(int user_id,
    }
 
    sqlite3_reset(stmt);
+   *count_out = count;
+   return MEMORY_DB_SUCCESS;
+}
+
+int memory_db_fact_find_similar(int user_id,
+                                const char *fact_text,
+                                memory_fact_t *out_facts,
+                                int max_facts,
+                                int *count_out) {
+   if (count_out)
+      *count_out = 0;
+   if (!fact_text || !out_facts || max_facts <= 0) {
+      return MEMORY_DB_FAILURE;
+   }
+
+   int count = 0;
+   AUTH_DB_LOCK_OR_FAIL();
+   const int rc = memory_db_internal_fact_find_similar_locked(user_id, fact_text, out_facts,
+                                                              max_facts, &count);
    AUTH_DB_UNLOCK();
    if (count_out)
       *count_out = count;
-   return MEMORY_DB_SUCCESS;
+   return rc;
 }
 
 /* Exact repeats: the hash narrows, the text decides (the hash ignores word

@@ -449,13 +449,14 @@ static const auth_db_stmt_def_t s_stmts[] = {
    /* Memory fact statements.  The SELECTs share one projection
     * (MEMORY_FACT_COLS, read by populate_fact_from_row).  source_* columns
     * (v40) are bound 7-9, NULL when no provenance, then origin and outside
-    * (v113); the category column takes its DEFAULT. */
+    * (v113), then expires_at (NULL: durable); the category column takes its
+    * DEFAULT. */
    { "memory_fact_create",
      "INSERT INTO memory_facts (user_id, fact_text, confidence, source, "
      "created_at, normalized_hash, "
      "source_conversation_id, source_msg_id_start, source_msg_id_end, "
-     "origin_unsourced, origin, outside) "
-     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?7 IS NULL, ?10, ?11)",
+     "origin_unsourced, origin, outside, expires_at) "
+     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?7 IS NULL, ?10, ?11, ?12)",
      &s_db.stmt_memory_fact_create },
 
    /* CWE-639 defense-in-depth: SQL filters on (id, user_id) so a foreign
@@ -690,6 +691,13 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "source_msg_id_end=excluded.source_msg_id_end, "
      "reinforcement_count=reinforcement_count+1",
      &s_db.stmt_memory_pref_upsert },
+   /* An import's preference: added only when the category is new (never
+    * reinforces or replaces); unsourced. */
+   { "memory_pref_insert_new",
+     "INSERT INTO memory_preferences (user_id, category, value, confidence, source, created_at, "
+     "updated_at, origin_unsourced, outside) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7) "
+     "ON CONFLICT(user_id, category) DO NOTHING",
+     &s_db.stmt_memory_pref_insert_new },
    { "memory_pref_get",
      "SELECT id, user_id, category, value, confidence, source, created_at, updated_at, "
      "reinforcement_count, outside FROM memory_preferences WHERE user_id = ? AND category = ?",

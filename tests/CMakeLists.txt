@@ -164,6 +164,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v116.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v117.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v118.c
+    ${SRC_ROOT}/src/auth/auth_db_migrations_v119.c
     ${SRC_ROOT}/src/core/tz.c
     ${SRC_ROOT}/src/core/user_tz.c
     ${SRC_ROOT}/src/core/iso8601.c
@@ -3541,6 +3542,18 @@ dawn_add_unit_test(test_memory_consolidate
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# The memory import on a real schema: the merge rule, forget records, the
+# filter's tag, field bounds, pasted text, and rows as the create path writes them.
+dawn_add_unit_test(test_memory_import
+   SOURCES test_memory_import.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+           ${SRC_ROOT}/src/memory/memory_import.c
+           ${SRC_ROOT}/src/memory/memory_db_import.c
+           ${SRC_ROOT}/src/memory/memory_export.c
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
+   LABEL   ci)
+
 # Undo and Keep of what a batch did: each op kind's undo and its stale check,
 # owner checks, list paging and the record's caps.
 dawn_add_unit_test(test_memory_consolidation_db
@@ -3744,6 +3757,7 @@ add_dependencies(test_memory_remember models_toml_builtin)
 add_dependencies(test_memory_supersede_kinds models_toml_builtin)
 add_dependencies(test_memory_consolidate models_toml_builtin)
 add_dependencies(test_memory_consolidation_db models_toml_builtin)
+add_dependencies(test_memory_import models_toml_builtin)
 add_dependencies(test_memory_extraction_run models_toml_builtin)
 if(ENABLE_WEBUI)
    add_dependencies(test_webui_memory_batches models_toml_builtin)
