@@ -41,6 +41,7 @@ option(DAWN_ENABLE_DOCUMENT_SEARCH_TOOL "Enable RAG document search tool" ON)
 option(DAWN_ENABLE_CALENDAR_TOOL "Enable CalDAV calendar integration" ON)
 option(DAWN_ENABLE_EMAIL_TOOL "Enable IMAP/SMTP email integration" ON)
 option(DAWN_ENABLE_SCHWAB_TOOL "Enable Charles Schwab stocks tool (quotes + portfolio)" ON)
+option(DAWN_ENABLE_YOUTUBE_TOOL "Enable YouTube channel analytics + public lookup tool" ON)
 option(DAWN_ENABLE_SFX_TOOL "Enable sound effect playback tool" ON)
 option(DAWN_ENABLE_RENDER_VISUAL_TOOL "Enable visual rendering tool (SVG/HTML diagrams)" ON)
 option(DAWN_ENABLE_PHONE_TOOL "Enable phone call and SMS tool (requires ECHO daemon)" ON)
@@ -396,6 +397,26 @@ if(DAWN_ENABLE_SCHWAB_TOOL)
     message(STATUS "DAWN: Schwab stocks tool ENABLED")
 else()
     message(STATUS "DAWN: Schwab stocks tool DISABLED")
+endif()
+
+# YouTube Tool — the user's channel analytics (read-only Google OAuth) and public
+# lookups (Data API key). Reuses oauth_client.c; only json-c + libcurl otherwise.
+if(DAWN_ENABLE_YOUTUBE_TOOL)
+    add_definitions(-DDAWN_ENABLE_YOUTUBE_TOOL)
+    list(APPEND TOOL_SOURCES
+        src/tools/youtube_tool.c
+        src/tools/youtube_service.c
+        src/tools/youtube_video.c
+        src/tools/youtube_reach.c
+        src/tools/youtube_report.c
+        src/tools/youtube_client.c)
+    # oauth_client.c may already be included by calendar, email or schwab
+    if(NOT DAWN_ENABLE_CALENDAR_TOOL AND NOT DAWN_ENABLE_EMAIL_TOOL AND NOT DAWN_ENABLE_SCHWAB_TOOL)
+        list(APPEND TOOL_SOURCES src/tools/oauth_client.c)
+    endif()
+    message(STATUS "DAWN: YouTube tool ENABLED")
+else()
+    message(STATUS "DAWN: YouTube tool DISABLED")
 endif()
 
 # Shared OAuth WebUI handler (needed by calendar or email for Google OAuth).

@@ -238,6 +238,15 @@ int oauth_build_google_provider(const char *scopes, oauth_provider_config_t *out
                                 redirect_uri, scopes, out);
 }
 
+int oauth_build_youtube_provider(oauth_provider_config_t *out) {
+   if (oauth_build_google_provider(YOUTUBE_OAUTH_SCOPE, out) != 0) {
+      return 1;
+   }
+   snprintf(out->provider, sizeof(out->provider), "youtube");
+   out->exclusive_scopes = true;
+   return 0;
+}
+
 int oauth_schwab_provider(const char *client_id,
                           const char *client_secret,
                           const char *redirect_uri,
@@ -405,7 +414,8 @@ int oauth_get_auth_url(const oauth_provider_config_t *provider,
    /* Google-only incremental-auth params */
    if (!provider->minimal_auth_params) {
       int n = snprintf(url_buf + off, url_len - (size_t)off,
-                       "&access_type=offline&prompt=consent&include_granted_scopes=true");
+                       "&access_type=offline&prompt=consent%s",
+                       provider->exclusive_scopes ? "" : "&include_granted_scopes=true");
       if (n < 0 || (size_t)n >= url_len - (size_t)off) {
          OLOG_ERROR("oauth: auth URL truncated");
          return 1;

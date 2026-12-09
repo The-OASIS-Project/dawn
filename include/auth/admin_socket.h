@@ -305,7 +305,12 @@ typedef enum {
    /** Arm or stop LLM request capture; admin_auth_prefix + "<username>\0<dir>\0<count>"
     *  (count "0" stops).  Admin auth required: captures hold a user's prompts. */
    ADMIN_MSG_LLM_CAPTURE = 0xE7,
-   /* Next free operator opcode: 0xE8.  (Range ends 0xEF.) */
+   /* YouTube channel linking (docs/YOUTUBE_SETUP.md), same trust and wire
+    * formats as the Schwab trio above. */
+   ADMIN_MSG_YOUTUBE_AUTH_URL = 0xE8,      /**< generate the read-only Google authorize URL */
+   ADMIN_MSG_YOUTUBE_AUTH_COMPLETE = 0xE9, /**< link from the pasted redirect URL */
+   ADMIN_MSG_YOUTUBE_STATUS = 0xEA,        /**< linked state + what the grant can read */
+   /* Next free operator opcode: 0xEB.  (Range ends 0xEF.) */
 } admin_msg_type_t;
 
 /**

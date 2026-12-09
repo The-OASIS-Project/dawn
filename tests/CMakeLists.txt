@@ -252,6 +252,14 @@ dawn_add_unit_test(test_schwab_quotes
    LIBS    unity ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# YouTube tool helpers — Pacific-time dates, durations, references, Analytics
+# result tables and Reporting API CSVs; pure (json-c only), no network.
+dawn_add_unit_test(test_youtube_report
+   SOURCES test_youtube_report.c
+           ${SRC_ROOT}/src/tools/youtube_report.c
+   LIBS    unity ${JSONC_LIBRARIES}
+   LABEL   ci)
+
 # MCP HTTP+SSE transport — exercised against an in-test loopback HTTP+SSE
 # server (no external network), so it is CI-safe.
 dawn_add_unit_test(test_mcp_transport

@@ -1170,6 +1170,7 @@ if(ENABLE_AUTH)
         src/auth/admin_socket_ota.c
         src/auth/admin_socket_research.c
         src/auth/admin_socket_schwab.c
+        src/auth/admin_socket_youtube.c
         src/auth/admin_socket_cache.c
         src/auth/admin_socket_llm.c
         src/auth/auth_db_session.c

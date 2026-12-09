@@ -960,6 +960,20 @@ admin_resp_code_t admin_client_schwab_auth_complete(int fd,
 admin_resp_code_t admin_client_schwab_status(int fd, int user_id, char *response, size_t resp_len);
 
 /**
+ * @brief YouTube channel linking, the same paste-the-redirect flow as Schwab.
+ */
+admin_resp_code_t admin_client_youtube_auth_url(int fd,
+                                                int user_id,
+                                                char *response,
+                                                size_t resp_len);
+admin_resp_code_t admin_client_youtube_auth_complete(int fd,
+                                                     int user_id,
+                                                     const char *redirect_url,
+                                                     char *response,
+                                                     size_t resp_len);
+admin_resp_code_t admin_client_youtube_status(int fd, int user_id, char *response, size_t resp_len);
+
+/**
  * @brief Push an update offer to one satellite by uuid.
  *
  * The daemon resolves the device's tier→platform, mints a one-time download

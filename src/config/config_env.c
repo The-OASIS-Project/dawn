@@ -168,6 +168,7 @@ void config_apply_env(dawn_config_t *config, secrets_config_t *secrets) {
    ENV_SECRET("GEMINI_API_KEY", secrets->gemini_api_key);
    ENV_SECRET("OPENROUTER_API_KEY", secrets->openrouter_api_key);
    ENV_SECRET("TAVILY_API_KEY", secrets->tavily_api_key);
+   ENV_SECRET("YOUTUBE_API_KEY", secrets->youtube_api_key);
    ENV_SECRET("TELEGRAM_BOT_TOKEN", secrets->telegram_bot_token);
    ENV_SECRET("DISCORD_BOT_TOKEN", secrets->discord_bot_token);
    ENV_SECRET("SLACK_APP_TOKEN", secrets->slack_app_token);
@@ -1993,6 +1994,8 @@ json_object *secrets_to_json_status(const secrets_config_t *secrets) {
                           json_object_new_boolean(secrets && secrets->schwab_redirect_url[0]));
    json_object_object_add(obj, "tavily_api_key",
                           json_object_new_boolean(secrets && secrets->tavily_api_key[0]));
+   json_object_object_add(obj, "youtube_api_key",
+                          json_object_new_boolean(secrets && secrets->youtube_api_key[0]));
    json_object_object_add(obj, "telegram_bot_token",
                           json_object_new_boolean(secrets && secrets->telegram_bot_token[0]));
    json_object_object_add(obj, "discord_bot_token",
@@ -2910,6 +2913,7 @@ int secrets_write_toml(const secrets_config_t *secrets, const char *path) {
    WRITE_SECRET("gemini_api_key", secrets->gemini_api_key);
    WRITE_SECRET("openrouter_api_key", secrets->openrouter_api_key);
    WRITE_SECRET("tavily_api_key", secrets->tavily_api_key);
+   WRITE_SECRET("youtube_api_key", secrets->youtube_api_key);
    WRITE_SECRET("mqtt_username", secrets->mqtt_username);
    WRITE_SECRET("mqtt_password", secrets->mqtt_password);
    WRITE_SECRET("satellite_registration_key", secrets->satellite_registration_key);

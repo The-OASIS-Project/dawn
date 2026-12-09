@@ -126,6 +126,13 @@ int handle_schwab_auth_complete_cmd(int client_fd, const char *payload, uint16_t
 int handle_schwab_status_cmd(int client_fd, const char *payload, uint16_t payload_len);
 #endif
 
+#ifdef DAWN_ENABLE_YOUTUBE_TOOL
+/* YouTube channel linking (admin_socket_youtube.c, docs/YOUTUBE_SETUP.md). */
+int handle_youtube_auth_url_cmd(int client_fd, const char *payload, uint16_t payload_len);
+int handle_youtube_auth_complete_cmd(int client_fd, const char *payload, uint16_t payload_len);
+int handle_youtube_status_cmd(int client_fd, const char *payload, uint16_t payload_len);
+#endif
+
 /* LLM request capture for the quality suite (admin_socket_llm.c) */
 int handle_llm_capture_cmd(int client_fd, const char *payload, uint16_t payload_len);
 

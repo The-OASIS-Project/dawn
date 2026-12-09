@@ -1555,6 +1555,12 @@ void handle_set_secrets(ws_connection_t *conn, struct json_object *payload) {
          safe_strscpy(mutable_secrets->tavily_api_key, str);
       }
    }
+   if (json_object_object_get_ex(payload, "youtube_api_key", &val)) {
+      const char *str = json_object_get_string(val);
+      if (str) {
+         safe_strscpy(mutable_secrets->youtube_api_key, str);
+      }
+   }
    if (json_object_object_get_ex(payload, "mqtt_username", &val)) {
       const char *str = json_object_get_string(val);
       if (str) {
