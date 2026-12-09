@@ -1052,6 +1052,43 @@ static void test_paste_near_twins_preview_as_they_commit(void) {
    TEST_ASSERT_EQUAL_INT(1, facts_of(s_other));
 }
 
+/* An export from before whole texts holds a forgotten long fact cut to 511
+ * bytes: the forget record it was cut from makes it forgotten too. */
+static void test_old_cut_row_of_a_forgotten_fact_is_forgotten(void) {
+   char long_text[1201];
+   varied_text(long_text, sizeof(long_text) - 1);
+   int64_t id = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_fact_create(s_user, long_text, 0.8f, "explicit", NULL, &id));
+   memory_forget_result_t fr;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget(id, s_user, &fr));
+
+   char cut[512];
+   memcpy(cut, long_text, 511);
+   cut[511] = '\0';
+   char other[512];
+   memcpy(other, cut, sizeof(other));
+   other[100] = 'X'; /* 511 bytes, the start of no forgotten fact */
+   char file[2048];
+   snprintf(file, sizeof(file), "{\"facts\":[{\"fact_text\":\"%s\"},{\"fact_text\":\"%s\"}]}", cut,
+            other);
+
+   json_object *r = import(file, true);
+   TEST_ASSERT_EQUAL_INT(1, count(r, "facts", "forgotten"));
+   TEST_ASSERT_EQUAL_INT(1, count(r, "facts", "added")); /* the other one */
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_forgotten WHERE user_id = ?1", s_user,
+                              NULL));
+
+   r = import_as(s_user, file, true, true, MEMORY_IMPORT_FORMAT_AUTO);
+   TEST_ASSERT_EQUAL_INT(1, count(r, "facts", "added"));
+   TEST_ASSERT_EQUAL_INT(1, count(r, "facts", "known"));
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_forgotten WHERE user_id = ?1", s_user,
+                              NULL));
+   TEST_ASSERT_EQUAL_INT(2, facts_of(s_user));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_same_file_twice_adds_nothing);
@@ -1079,6 +1116,7 @@ int main(void) {
    RUN_TEST(test_quiet_filter_check_gives_the_same_verdict);
    RUN_TEST(test_forgotten_long_fact_stays_forgotten);
    RUN_TEST(test_paste_near_twins_preview_as_they_commit);
+   RUN_TEST(test_old_cut_row_of_a_forgotten_fact_is_forgotten);
    RUN_TEST(test_old_text_export_cut_on_a_space_is_known);
    RUN_TEST(test_delete_all_with_alias_records);
    RUN_TEST(test_paste_twice_adds_nothing_the_second_time);

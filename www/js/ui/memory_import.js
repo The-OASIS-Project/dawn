@@ -466,6 +466,7 @@
       showStatus('');
       importState.posting = true;
       importState.early.clear();
+      updateCommitButton(); /* the switch and Import stay off while this is out */
       let response;
       let reply = null;
       try {
@@ -526,7 +527,12 @@
       updateImportPreviewBtn();
       if (importState.waiting && !importState.waiting.commit) {
          stopWaiting();
+      }
+      if (importState.posting || !importState.waiting) {
+         /* A preview still out is for other content now (its reply is dropped). */
+         importState.posting = false;
          setButton('memory-import-preview-btn', { text: 'Preview' });
+         updateImportPreviewBtn();
       }
       showStatus('');
       if (importState.previewData) {
@@ -540,6 +546,9 @@
    /* The socket dropped: a frame for the import waited on can't come now. */
    function onDisconnect() {
       if (!busy()) return;
+      /* A reply to a POST still out is for a result this socket may have
+       * missed: drop it too. */
+      importState.gen++;
       stopWaiting();
       importState.posting = false;
       importState.early.clear();
@@ -646,6 +655,12 @@
       const p = importState.previewData;
       if (!p) return;
       const forgotten = byId('memory-import-forgotten');
+      /* While a request is out nothing re-arms: one import with one set of options. */
+      if (forgotten) forgotten.disabled = busy();
+      if (busy()) {
+         setButton('memory-import-commit-btn', { disabled: true });
+         return;
+      }
       const include = !!(forgotten && forgotten.checked);
       const n = addedTotal(p) + (include ? forgottenTotal(p) : 0);
       setButton('memory-import-commit-btn', {

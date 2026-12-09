@@ -39,10 +39,6 @@
 /* First size of the import's forget-record list (likewise). */
 #define FORGOTTEN_TEXTS_INITIAL 16
 
-/* Bytes of a character the old export's cut split that the import's UTF-8
- * repair turned into '?' (a UTF-8 character is at most 4 bytes). */
-#define IMPORT_CUT_REPAIRED_MAX 3
-
 /* Closest existing facts a pasted line is compared with for a near-duplicate. */
 #define IMPORT_SIMILAR_CANDIDATES 3
 
@@ -160,10 +156,7 @@ static bool match_cut(import_stmts_t *st,
    if (!st->prefix && sqlite3_prepare_v2(s_db.db, PREFIX_SQL, -1, &st->prefix, NULL) != SQLITE_OK) {
       return false;
    }
-   size_t len = strlen(row->text);
-   for (int k = 0; k < IMPORT_CUT_REPAIRED_MAX && len > 0 && row->text[len - 1] == '?'; k++) {
-      len--;
-   }
+   const size_t len = memory_import_cut_prefix_len(row->text);
    sqlite3_reset(st->prefix);
    sqlite3_bind_int(st->prefix, 1, user_id);
    sqlite3_bind_text(st->prefix, 2, row->text, (int)len, SQLITE_STATIC);

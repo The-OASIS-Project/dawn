@@ -84,6 +84,7 @@ typedef struct {
 /* A forget record, by folded text. */
 typedef struct {
    char *fold;
+   char *text; /* as stored: an old export's cut row is matched by its first bytes */
    int64_t id;
 } forget_entry_t;
 
@@ -640,6 +641,19 @@ static int cmp_forget(const void *a, const void *b) {
 
 /* The forget records made after the file (all, for pasted text or a file
  * without a time), each fact row given those naming it. */
+/* A row at the old export's cut: a forget record longer than the cut whose
+ * text starts with the row's bytes (the fact the row was cut from), or NULL. */
+static const forget_entry_t *cut_forget(const import_t *imp, const memory_db_import_row_t *row) {
+   const size_t len = memory_import_cut_prefix_len(row->text);
+   for (int k = 0; k < imp->n_forgets; k++) {
+      const char *text = imp->forgets[k].text;
+      if (strlen(text) > MEMORY_FACT_TEXT_MAX - 1 && memcmp(text, row->text, len) == 0) {
+         return &imp->forgets[k];
+      }
+   }
+   return NULL;
+}
+
 static bool load_forgets(import_t *imp) {
    memory_forgotten_text_t *list = NULL;
    int count = 0;
@@ -657,6 +671,8 @@ static bool load_forgets(import_t *imp) {
       char *fold = memory_text_fold(list[k].text);
       if (fold && fold[0]) {
          imp->forgets[imp->n_forgets].fold = fold;
+         imp->forgets[imp->n_forgets].text = list[k].text; /* taken */
+         list[k].text = NULL;
          imp->forgets[imp->n_forgets++].id = list[k].id;
       } else {
          free(fold);
@@ -689,6 +705,10 @@ static bool load_forgets(import_t *imp) {
          key.fold = (char *)fold;
          hit = bsearch(&key, imp->forgets, (size_t)imp->n_forgets, sizeof(*imp->forgets),
                        cmp_forget);
+      }
+      if (!hit && row->old_cut) {
+         hit = cut_forget(imp, row);
+         fold = hit ? hit->fold : NULL;
       }
       if (!hit) {
          continue;
@@ -983,6 +1003,7 @@ static void import_free(import_t *imp) {
    }
    for (int k = 0; k < imp->n_forgets; k++) {
       free(imp->forgets[k].fold);
+      free(imp->forgets[k].text);
    }
    free(imp->forgets);
    free(imp->forget_ids);

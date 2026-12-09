@@ -28,12 +28,33 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "memory/memory_types.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** Bytes of a character the old export's 511-byte cut split, which the
+ *  import's UTF-8 repair turned into '?' (a UTF-8 character is at most 4). */
+#define MEMORY_IMPORT_CUT_REPAIRED_MAX 3
+
+/**
+ * @brief The bytes of @p text (a row at the old export's cut) that the fact it
+ *        was cut from starts with: the text without the '?' the repair left
+ *        for a split character
+ *
+ * @param text The row's text
+ * @return Its length less up to MEMORY_IMPORT_CUT_REPAIRED_MAX trailing '?'
+ */
+static inline size_t memory_import_cut_prefix_len(const char *text) {
+   size_t len = strlen(text);
+   for (int k = 0; k < MEMORY_IMPORT_CUT_REPAIRED_MAX && len > 0 && text[len - 1] == '?'; k++) {
+      len--;
+   }
+   return len;
+}
 
 typedef enum {
    MEMORY_IMPORT_ROW_FACT,
