@@ -201,6 +201,9 @@ class MockTests(unittest.TestCase):
         w = World(NOW, {"facts": ["[ID:1] (told) Priya lives in Seattle", "[ID:4] (told) x"]})
         self.assertEqual(w.call("memory", {"action": "remember", "query": "Priya lives in Eugene"}),
                          'Remembered: "Priya lives in Eugene" (ID:5)')
+        # DAWN takes the fact from `query` alone; `value` is save_contact's field.
+        self.assertEqual(w.call("memory", {"action": "remember", "value": "Priya lives in Eugene"}),
+                         "Please provide the fact to remember.")
         self.assertEqual(w.call("memory", {"action": "forget", "query": "1", "newer_fact_id": 5}),
                          "ID 1 is now an older value ID 5 replaced (hidden from recall; back "
                          'if 5 is forgotten): "Priya lives in Seattle"')

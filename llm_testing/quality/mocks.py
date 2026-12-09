@@ -539,7 +539,11 @@ class World:
                 _FACT_ID.match(h) for h in hits) else ""
             return "Memories:\n" + "\n".join(f"- {h}" for h in hits) + hint
         if action == "remember":
-            text = a.get("value") or a.get("query") or ""
+            # DAWN stores the base value, which is `query`; `value` is
+            # save_contact's field and is not part of the fact (memory_callback.c).
+            text = a.get("query") or ""
+            if not text:
+                return "Please provide the fact to remember."
             self._last_fact_id += 1
             new_id = self._last_fact_id
             self.facts.append(f"[ID:{new_id}] (remembered on request) {text}")

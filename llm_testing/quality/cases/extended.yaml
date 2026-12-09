@@ -286,7 +286,7 @@
 - id: memory_remember
   category: memory
   turns: ["Remember that my car is a blue Subaru"]
-  checks: {tool_args: [{tool: memory, match: {action: remember}}]}
+  checks: {tool_args: [{tool: memory, match: {action: remember, query: "~subaru"}}]}
 
 # --- clarification / conversation / irrelevance ---------------------------------------
 - {id: ambiguous_set_it, category: clarification, turns: ["Set it for later"],
