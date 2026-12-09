@@ -477,20 +477,22 @@
          });
          reply = await response.json().catch(() => null);
       } catch {
+         /* A newer request owns the posting flag and the status line by now. */
+         if (gen !== importState.gen) return true;
          importState.posting = false;
          showStatus('Could not reach DAWN; try again.', true);
          return false;
       }
-      importState.posting = false;
       if (reply && reply.max_bytes) importState.maxBytes = reply.max_bytes;
       if (gen !== importState.gen) {
          /* The content changed, or the dialog closed, while this was out: its
           * preview would be of something no longer chosen.  A commit still
-          * runs on the daemon; its result comes as a toast. */
-         importState.early.clear();
+          * runs on the daemon; its result comes as a toast.  The posting flag
+          * and the early frames are a newer request's now: left alone. */
          if (commit && reply && reply.import_id) myCommits.add(reply.import_id);
          return true;
       }
+      importState.posting = false;
       if (!response.ok || !reply || !reply.import_id) {
          importState.early.clear();
          let msg = reply?.error || 'The import could not start.';
