@@ -991,6 +991,67 @@ static void test_quiet_filter_check_gives_the_same_verdict(void) {
    TEST_ASSERT_EQUAL_INT(2, hits);
 }
 
+/* A forgotten fact longer than 511 bytes is recognised whole: in a file, in
+ * DAWN's text export, and pasted (a line cut to 511, matched as given). */
+static void test_forgotten_long_fact_stays_forgotten(void) {
+   char long_text[1201];
+   varied_text(long_text, sizeof(long_text) - 1);
+   int64_t id = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_fact_create(s_user, long_text, 0.8f, "explicit", NULL, &id));
+   memory_forget_result_t fr;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget(id, s_user, &fr));
+   TEST_ASSERT_EQUAL_INT(0, facts_of(s_user));
+
+   char file[1600];
+   snprintf(file, sizeof(file), "{\"facts\":[{\"fact_text\":\"%s\"}]}", long_text);
+   char text_export[1600];
+   snprintf(text_export, sizeof(text_export), "# My Memories\n\n## Facts\n- %s\n", long_text);
+   char paste[1600];
+   snprintf(paste, sizeof(paste), "- %s\n", long_text);
+   const char *const bodies[] = { file, text_export, paste };
+   for (size_t k = 0; k < 3; k++) {
+      json_object *r = import(bodies[k], false);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(1, count(r, "facts", "forgotten"),
+                                    bodies[k] == file    ? "json"
+                                    : bodies[k] == paste ? "paste"
+                                                         : "text");
+      TEST_ASSERT_EQUAL_INT(0, count(r, "facts", "added"));
+      json_object_put(r);
+   }
+
+   /* The switch brings it back, and its forget record goes. */
+   json_object *r = import_as(s_user, file, true, true, MEMORY_IMPORT_FORMAT_AUTO);
+   TEST_ASSERT_EQUAL_INT(1, count(r, "facts", "added"));
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT(1200, q("SELECT length(fact_text) FROM memory_facts WHERE user_id = ?1",
+                                 s_user, NULL));
+   TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_forgotten WHERE user_id = ?1", s_user,
+                              NULL));
+}
+
+/* Lines of one paste that are near-duplicates of each other (the same words,
+ * or one inside the other) are decided alike by a preview and a commit. */
+static void test_paste_near_twins_preview_as_they_commit(void) {
+   const char *const pastes[] = {
+      "- Alice enjoys hiking in hills\n- Hiking in hills Alice enjoys\n",
+      "- Example Person enjoys hiking in the hills a lot\n"
+      "- Example Person enjoys hiking in the hills\n",
+   };
+   for (size_t k = 0; k < 2; k++) {
+      for (int commit = 0; commit < 2; commit++) {
+         json_object *r = import_as(k == 0 ? s_user : s_other, pastes[k], commit, false,
+                                    MEMORY_IMPORT_FORMAT_TEXT);
+         TEST_ASSERT_EQUAL_INT(1, count(r, "facts", "added"));
+         TEST_ASSERT_EQUAL_INT(1, count(r, "facts", "known"));
+         TEST_ASSERT_EQUAL_INT(1, json_object_array_length(list(r, "near_duplicates")));
+         json_object_put(r);
+      }
+   }
+   TEST_ASSERT_EQUAL_INT(1, facts_of(s_user));
+   TEST_ASSERT_EQUAL_INT(1, facts_of(s_other));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_same_file_twice_adds_nothing);
@@ -1016,6 +1077,8 @@ int main(void) {
    RUN_TEST(test_text_export_is_a_file_past_the_paste_cap);
    RUN_TEST(test_text_export_is_matched_exactly);
    RUN_TEST(test_quiet_filter_check_gives_the_same_verdict);
+   RUN_TEST(test_forgotten_long_fact_stays_forgotten);
+   RUN_TEST(test_paste_near_twins_preview_as_they_commit);
    RUN_TEST(test_old_text_export_cut_on_a_space_is_known);
    RUN_TEST(test_delete_all_with_alias_records);
    RUN_TEST(test_paste_twice_adds_nothing_the_second_time);

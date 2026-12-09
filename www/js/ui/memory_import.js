@@ -36,7 +36,9 @@
       source: 'paste', // 'paste' or 'file'
       file: null, // The chosen File, or null
       posting: false, // a POST is out (its import_id not known yet)
-      waiting: null, // {id, commit}: the import this tab posted, its frame not in yet
+      gen: 0, // bumped on every change of what would be imported (and on close/open)
+      waiting: null, // {id, commit, gen, body}: the import this tab posted, its frame not in yet
+      previewBody: null, // exactly what the shown preview was made from (posted again to import)
       timers: [], // the waiting import's slow / give-up timers
       early: new Map(), // import_id -> a memory_import frame that came before its 202
       previewData: null, // The preview's memory_import payload
@@ -266,6 +268,8 @@
    }
 
    function resetImportState() {
+      importState.gen++;
+      importState.previewBody = null;
       stopWaiting();
       importState.posting = false;
       importState.early.clear();
@@ -351,7 +355,9 @@
    /* Back from the report to the entry, keeping what was pasted or chosen. */
    function changeSource() {
       if (busy()) return;
+      importState.gen++;
       importState.previewData = null;
+      importState.previewBody = null;
       importState.includeForgotten = false;
       showEntryView();
       showStatus('');
@@ -411,9 +417,9 @@
    }
 
    /* Wait for import @p id's frame: say so when it's slow, give up after a while. */
-   function startWaiting(id, commit) {
+   function startWaiting(id, commit, gen, body) {
       stopWaiting();
-      importState.waiting = { id, commit };
+      importState.waiting = { id, commit, gen, body };
       importState.timers.push(setTimeout(() => showStatus('Still working…', false), SLOW_MS));
       importState.timers.push(
          setTimeout(() => {
@@ -441,9 +447,11 @@
    }
 
    /* Post the import; the result comes as a memory_import frame. */
+   /* An import posts exactly the body its preview was made from. */
    async function postImport(commit) {
-      const body = importBody();
+      const body = commit ? importState.previewBody : importBody();
       if (!body) return false;
+      const gen = importState.gen;
       if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) {
          showStatus('Not connected to DAWN; try again when the connection is back.', true);
          return false;
@@ -474,6 +482,14 @@
       }
       importState.posting = false;
       if (reply && reply.max_bytes) importState.maxBytes = reply.max_bytes;
+      if (gen !== importState.gen) {
+         /* The content changed, or the dialog closed, while this was out: its
+          * preview would be of something no longer chosen.  A commit still
+          * runs on the daemon; its result comes as a toast. */
+         importState.early.clear();
+         if (commit && reply && reply.import_id) myCommits.add(reply.import_id);
+         return true;
+      }
       if (!response.ok || !reply || !reply.import_id) {
          importState.early.clear();
          let msg = reply?.error || 'The import could not start.';
@@ -483,8 +499,7 @@
          return false;
       }
       if (commit) myCommits.add(reply.import_id);
-      if (!modalOpen()) return true; /* closed meanwhile: a commit's result comes as a toast */
-      startWaiting(reply.import_id, commit);
+      startWaiting(reply.import_id, commit, gen, body);
       /* The frame may have come before this reply; others are stale. */
       const early = importState.early.get(reply.import_id);
       importState.early.clear();
@@ -507,6 +522,7 @@
     * Reset to preview mode when content changes after a preview
     */
    function onImportContentChanged() {
+      importState.gen++; /* a reply to what was posted before is for other content */
       updateImportPreviewBtn();
       if (importState.waiting && !importState.waiting.commit) {
          stopWaiting();
@@ -515,6 +531,7 @@
       showStatus('');
       if (importState.previewData) {
          importState.previewData = null;
+         importState.previewBody = null;
          setButton('memory-import-preview-btn', { hidden: false, text: 'Preview' });
          setButton('memory-import-commit-btn', { hidden: true });
       }
@@ -554,7 +571,7 @@
       const w = importState.waiting;
       const mine = myCommits.delete(id);
       if (mine) refreshList();
-      if (!w || w.id !== id || !modalOpen()) {
+      if (!w || w.id !== id || w.gen !== importState.gen || !modalOpen()) {
          if (importState.posting) {
             importState.early.set(id, payload);
             if (importState.early.size > EARLY_FRAMES_MAX) {
@@ -577,7 +594,7 @@
          showImportResult(payload);
          return;
       }
-      showPreview(payload);
+      showPreview(payload, w.body);
    }
 
    function resultText(p) {
@@ -586,8 +603,9 @@
       return `Imported ${n} ${n === 1 ? 'memory' : 'memories'}`;
    }
 
-   function showPreview(payload) {
+   function showPreview(payload, body) {
       importState.previewData = payload;
+      importState.previewBody = body;
       renderImportReport(payload, false);
       showReportView();
       setButton('memory-import-preview-btn', { hidden: true });

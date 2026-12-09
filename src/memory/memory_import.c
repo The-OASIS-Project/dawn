@@ -44,7 +44,6 @@
 #include "memory/memory_export.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_forget.h"
-#include "memory/memory_forgotten.h"
 #include "memory/memory_similarity.h"
 #include "memory/memory_stem.h"
 #include "utils/string_utils.h"
@@ -589,6 +588,52 @@ static bool mark_repeats(import_t *imp) {
    return true;
 }
 
+/* Whether @p hay contains @p needle, ASCII case aside (as SQL LIKE). */
+static bool contains_ci(const char *hay, const char *needle) {
+   const size_t n = strlen(needle);
+   const size_t h = strlen(hay);
+   for (size_t i = 0; i + n <= h; i++) {
+      if (strncasecmp(hay + i, needle, n) == 0) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/* A pasted line that is a near-duplicate of an earlier one (the same
+ * normalized hash, or contained in it at the near-duplicate threshold, the
+ * check made against stored facts) is decided by it, so a preview (nothing
+ * written) and a commit (the earlier one stored) agree.  At most
+ * MEMORY_IMPORT_MAX_TEXT_LINES lines, so the pairwise pass stays small. */
+static bool mark_near_repeats(import_t *imp) {
+   int *primary = malloc((size_t)(imp->n ? imp->n : 1) * sizeof(int));
+   if (!primary) {
+      return false;
+   }
+   int m = 0;
+   for (int i = 0; i < imp->n; i++) {
+      memory_db_import_row_t *row = &imp->rows[i];
+      if (!row->near_check || row->outcome != MEMORY_IMPORT_PENDING || row->first) {
+         continue;
+      }
+      for (int k = 0; k < m; k++) {
+         const memory_db_import_row_t *earlier = &imp->rows[primary[k]];
+         if (earlier->hash == row->hash ||
+             (contains_ci(earlier->text, row->text) &&
+              memory_is_duplicate(row->text, earlier->text, MEMORY_SIMILARITY_THRESHOLD))) {
+            row->first = earlier;
+            row->first_near = true;
+            break;
+         }
+      }
+      if (!row->first) {
+         primary[m++] = i;
+      }
+   }
+   free(primary);
+   return true;
+}
+
 static int cmp_forget(const void *a, const void *b) {
    return strcmp(((const forget_entry_t *)a)->fold, ((const forget_entry_t *)b)->fold);
 }
@@ -596,27 +641,28 @@ static int cmp_forget(const void *a, const void *b) {
 /* The forget records made after the file (all, for pasted text or a file
  * without a time), each fact row given those naming it. */
 static bool load_forgets(import_t *imp) {
-   memory_forgotten_list_t list;
+   memory_forgotten_text_t *list = NULL;
+   int count = 0;
    const int64_t since = imp->json && imp->exported_at > 0 ? imp->exported_at : 1;
-   if (memory_forgotten_load(imp->opts->user_id, 0, 0, since, &list) != MEMORY_DB_SUCCESS) {
+   if (memory_db_forgotten_texts(imp->opts->user_id, since, &list, &count) != MEMORY_DB_SUCCESS) {
       return false;
    }
    bool ok = true;
-   if (list.count > 0) {
-      imp->forgets = calloc((size_t)list.count, sizeof(*imp->forgets));
-      imp->forget_ids = calloc((size_t)list.count, sizeof(*imp->forget_ids));
+   if (count > 0) {
+      imp->forgets = calloc((size_t)count, sizeof(*imp->forgets));
+      imp->forget_ids = calloc((size_t)count, sizeof(*imp->forget_ids));
       ok = imp->forgets && imp->forget_ids;
    }
-   for (int k = 0; ok && k < list.count; k++) {
-      char *fold = memory_text_fold(list.items[k].text);
+   for (int k = 0; ok && k < count; k++) {
+      char *fold = memory_text_fold(list[k].text);
       if (fold && fold[0]) {
          imp->forgets[imp->n_forgets].fold = fold;
-         imp->forgets[imp->n_forgets++].id = list.items[k].id;
+         imp->forgets[imp->n_forgets++].id = list[k].id;
       } else {
          free(fold);
       }
    }
-   memory_forgotten_free(&list);
+   memory_db_forgotten_texts_free(list, count);
    if (!ok) {
       return false;
    }
@@ -632,18 +678,27 @@ static bool load_forgets(import_t *imp) {
       if (row->kind != MEMORY_IMPORT_ROW_FACT || row->outcome != MEMORY_IMPORT_PENDING) {
          continue;
       }
-      const forget_entry_t key = { .fold = (char *)row->fold };
+      /* As stored, or (a line cut to fit) as given: a forgotten long fact
+       * is recognised whole. */
+      const char *fold = row->fold;
+      forget_entry_t key = { .fold = (char *)fold };
       const forget_entry_t *hit = bsearch(&key, imp->forgets, (size_t)imp->n_forgets,
                                           sizeof(*imp->forgets), cmp_forget);
+      if (!hit && row->fold_full) {
+         fold = row->fold_full;
+         key.fold = (char *)fold;
+         hit = bsearch(&key, imp->forgets, (size_t)imp->n_forgets, sizeof(*imp->forgets),
+                       cmp_forget);
+      }
       if (!hit) {
          continue;
       }
       int lo = (int)(hit - imp->forgets);
       int hi = lo + 1;
-      while (lo > 0 && strcmp(imp->forgets[lo - 1].fold, row->fold) == 0) {
+      while (lo > 0 && strcmp(imp->forgets[lo - 1].fold, fold) == 0) {
          lo--;
       }
-      while (hi < imp->n_forgets && strcmp(imp->forgets[hi].fold, row->fold) == 0) {
+      while (hi < imp->n_forgets && strcmp(imp->forgets[hi].fold, fold) == 0) {
          hi++;
       }
       row->forget_ids = &imp->forget_ids[lo];
@@ -937,7 +992,7 @@ static void import_free(import_t *imp) {
 
 /* Plan and apply; *held when the user's extraction is held (commit). */
 static void run(import_t *imp, bool *held) {
-   if (!mark_repeats(imp)) {
+   if (!mark_repeats(imp) || !mark_near_repeats(imp)) {
       fail(imp, "out of memory", "Out of memory");
       return;
    }
@@ -961,22 +1016,26 @@ json_object *memory_import_run(const memory_import_opts_t *opts,
                                size_t len,
                                int *added_out) {
    import_t imp = { .opts = opts };
+   if (!body) {
+      len = 0; /* no body is an empty one, whatever length came with it */
+      body = "";
+   }
    const size_t bom = strlen(IMPORT_UTF8_BOM);
-   if (body && len >= bom && memcmp(body, IMPORT_UTF8_BOM, bom) == 0) {
+   if (len >= bom && memcmp(body, IMPORT_UTF8_BOM, bom) == 0) {
       body += bom;
       len -= bom;
    }
    size_t lead = 0;
-   while (body && lead < len &&
+   while (lead < len &&
           (body[lead] == ' ' || body[lead] == '\t' || body[lead] == '\r' || body[lead] == '\n')) {
       lead++;
    }
    imp.json = opts->format == MEMORY_IMPORT_FORMAT_JSON ||
               (opts->format == MEMORY_IMPORT_FORMAT_AUTO && lead < len && body[lead] == '{');
-   imp.dawn_text = !imp.json && body && is_dawn_text(body, len);
+   imp.dawn_text = !imp.json && is_dawn_text(body, len);
    if (opts->user_id <= 0) {
       fail(&imp, "no user", "Not signed in");
-   } else if (!body || lead == len) {
+   } else if (lead == len) {
       fail(&imp, "empty", ERR_EMPTY);
    } else if (len > MEMORY_IMPORT_MAX_BYTES) {
       fail(&imp, "too large", "File too large");

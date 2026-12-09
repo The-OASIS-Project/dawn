@@ -82,6 +82,10 @@ struct memory_db_import_row {
    /** An earlier row of the file with the same text (a fact) or category (a
     *  preference), decided first; NULL for the first. */
    const memory_db_import_row_t *first;
+   /** Pasted text: @ref first is a line this one is a near-duplicate of (the
+    *  same words, or contained in it and as close as the near check asks), so
+    *  a preview and a commit decide it alike. */
+   bool first_near;
 
    /* Out */
    memory_import_outcome_t outcome;
@@ -156,6 +160,36 @@ int memory_db_fact_export_list(int user_id, memory_export_fact_t **out, int *cou
  * @param count Its length
  */
 void memory_db_fact_export_free(memory_export_fact_t *facts, int count);
+
+/** A forget record as the import reads it: its whole text. */
+typedef struct {
+   int64_t id;
+   char *text; /**< heap */
+} memory_forgotten_text_t;
+
+/**
+ * @brief @p user_id's forget records made at or after @p since, each with the
+ *        whole text forgotten (memory_forgotten_load keeps 511 bytes; an
+ *        import compares whole facts)
+ *
+ * @param user_id   Owner
+ * @param since     Epoch seconds (1: every record)
+ * @param out       Receives the list (heap; free with memory_db_forgotten_texts_free)
+ * @param count_out Receives its length
+ * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE (*out NULL)
+ */
+int memory_db_forgotten_texts(int user_id,
+                              int64_t since,
+                              memory_forgotten_text_t **out,
+                              int *count_out);
+
+/**
+ * @brief Free a list memory_db_forgotten_texts() returned
+ *
+ * @param items The list (may be NULL)
+ * @param count Its length
+ */
+void memory_db_forgotten_texts_free(memory_forgotten_text_t *items, int count);
 
 #ifdef __cplusplus
 }

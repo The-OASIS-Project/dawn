@@ -95,7 +95,8 @@ typedef struct {
  * held, never on a thread that must not wait.
  *
  * @param opts      Who and how
- * @param body      The file or pasted text (need not be NUL-terminated)
+ * @param body      The file or pasted text (need not be NUL-terminated); NULL is
+ *                  an empty file, refused as one, whatever @p len says
  * @param len       Its length
  * @param added_out Rows added (may be NULL)
  * @return The report (caller puts it): {success, error?, format, version?,

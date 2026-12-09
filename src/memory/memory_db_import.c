@@ -36,6 +36,8 @@
 
 /* First size of the export's fact list (it doubles as it fills). */
 #define EXPORT_FACTS_INITIAL 256
+/* First size of the import's forget-record list (likewise). */
+#define FORGOTTEN_TEXTS_INITIAL 16
 
 /* Bytes of a character the old export's cut split that the import's UTF-8
  * repair turned into '?' (a UTF-8 character is at most 4 bytes). */
@@ -244,6 +246,16 @@ static void decide_fact(import_stmts_t *st,
       row->outcome = MEMORY_IMPORT_KNOWN;
       return;
    }
+   if (near_id == 0 && row->first_near && row->first->outcome == MEMORY_IMPORT_ADDED) {
+      /* A near-duplicate of an earlier line of the paste that was added:
+       * known, as it is in a commit once that one is stored, and in a
+       * preview, which stored nothing. */
+      row->near = true;
+      row->outcome = set_current(row, (const unsigned char *)row->first->text)
+                         ? MEMORY_IMPORT_KNOWN
+                         : MEMORY_IMPORT_FAILED;
+      return;
+   }
    if (row->near_check && near_id == 0 && !near_duplicate(user_id, row, &near_id)) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
@@ -325,6 +337,9 @@ static bool decide_repeat(memory_db_import_row_t *row) {
    if (row->kind != MEMORY_IMPORT_ROW_FACT || !row->first ||
        row->first->outcome == MEMORY_IMPORT_PENDING) {
       return false;
+   }
+   if (row->first_near) {
+      return false; /* matched itself first (decide_fact) */
    }
    row->repeat = true;
    row->outcome = row->first->outcome == MEMORY_IMPORT_ADDED ? MEMORY_IMPORT_KNOWN
@@ -464,6 +479,66 @@ int memory_db_fact_export_list(int user_id, memory_export_fact_t **out, int *cou
       return MEMORY_DB_FAILURE;
    }
    *out = facts;
+   *count_out = n;
+   return MEMORY_DB_SUCCESS;
+}
+
+void memory_db_forgotten_texts_free(memory_forgotten_text_t *items, int count) {
+   for (int i = 0; items && i < count; i++) {
+      free(items[i].text);
+   }
+   free(items);
+}
+
+int memory_db_forgotten_texts(int user_id,
+                              int64_t since,
+                              memory_forgotten_text_t **out,
+                              int *count_out) {
+   *out = NULL;
+   *count_out = 0;
+   if (user_id <= 0) {
+      return MEMORY_DB_FAILURE;
+   }
+   memory_forgotten_text_t *items = NULL;
+   int n = 0;
+   int cap = 0;
+   bool ok = true;
+   AUTH_DB_LOCK_OR_FAIL();
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(s_db.db,
+                               "SELECT id, fact_text FROM memory_forgotten WHERE user_id = ?1 AND "
+                               "created_at >= ?2",
+                               -1, &st, NULL);
+   if (rc == SQLITE_OK) {
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, since);
+   }
+   while (ok && rc == SQLITE_OK && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+      if (n == cap) {
+         const int grown = cap ? cap * 2 : FORGOTTEN_TEXTS_INITIAL;
+         memory_forgotten_text_t *more = realloc(items, (size_t)grown * sizeof(*more));
+         ok = more != NULL;
+         if (!ok) {
+            break;
+         }
+         items = more;
+         cap = grown;
+      }
+      const char *text = (const char *)sqlite3_column_text(st, 1);
+      items[n].id = sqlite3_column_int64(st, 0);
+      items[n].text = strdup(text ? text : "");
+      ok = items[n].text != NULL;
+      n += ok;
+      rc = SQLITE_OK;
+   }
+   sqlite3_finalize(st);
+   AUTH_DB_UNLOCK();
+   if (!ok || rc != SQLITE_DONE) {
+      OLOG_ERROR("memory_db: reading forgotten facts for user %d failed", user_id);
+      memory_db_forgotten_texts_free(items, n);
+      return MEMORY_DB_FAILURE;
+   }
+   *out = items;
    *count_out = n;
    return MEMORY_DB_SUCCESS;
 }

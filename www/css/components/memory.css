@@ -1124,13 +1124,16 @@
 /* =============================================================================
  * Memory Import Modal
  * ============================================================================= */
+/* A column within 85vh.  When its content is taller (a short viewport: a phone
+ * in landscape), the dialog scrolls as a whole and the action bar stays
+ * pinned at its foot; the preview keeps a usable height and scrolls itself. */
 .memory-import-modal {
    max-width: 520px;
    width: 90vw;
    max-height: 85vh;
    display: flex;
    flex-direction: column;
-   overflow: hidden;
+   overflow-y: auto;
 }
 
 .memory-import-modal .modal-header {
@@ -1209,7 +1212,8 @@
 
 .memory-import-source {
    padding: 1rem;
-   height: 310px;
+   height: min(310px, 50vh);
+   flex-shrink: 0;
    display: flex;
    flex-direction: column;
 }
@@ -1466,7 +1470,7 @@
 /* Import preview */
 #memory-import-preview {
    flex: 1 1 auto;
-   min-height: 0;
+   min-height: min(12rem, 40vh);
    overflow-y: auto;
    border-top: 1px solid var(--accent-border);
 }
@@ -1564,6 +1568,11 @@
    gap: 0.75rem;
    padding: 0.75rem 1rem;
    border-top: 1px solid var(--accent-border);
+   position: sticky;
+   bottom: 0;
+   margin-top: auto;
+   background: inherit;
+   flex-shrink: 0;
 }
 
 .memory-import-actions .btn-primary {

@@ -118,8 +118,8 @@
       if (ni && (ni.entities > 0 || ni.relations > 0)) {
          out.push(
             `Not imported: ${plural(ni.entities, 'person or thing', 'people and things')} and ` +
-               `${plural(ni.relations, 'link', 'links')} between them. This file predates the ` +
-               'complete export format; export again to bring them over.'
+               `${plural(ni.relations, 'link', 'links')} between them in this file. An ` +
+               'import brings in facts and preferences only.'
          );
       }
       if (p.format === 'json' || p.format === 'dawn_text') {

@@ -2521,7 +2521,8 @@ twice changes nothing):
   `## Preferences`) a `key: value` line whose key has no spaces is a preference; every other line,
   there or under any other heading or none, is a fact (a line under 3 characters is `invalid`). Each gets
   confidence 0.7. A line close to a fact already here (the same words in another order, or a
-  near-duplicate) is `known` and listed with what it matched, and nothing stored changes; a line
+  near-duplicate), or to an earlier line of the same paste, is `known` and listed with what it
+  matched (a preview and an import decide it alike), and nothing stored changes; a line
   that is the same text as a fact here marks that fact as stated by the user. At most 2,000
   lines ("Too many lines; a pasted list holds up to 2000. Split it and import the parts."). A
   line cut to 511 bytes is also matched as it was given.
