@@ -30,6 +30,7 @@
 #include "core/turn_origin.h"
 #include "tools/email_client.h"
 #include "tools/email_db.h"
+#include "tools/email_reply.h"
 #include "tools/email_undo.h"
 
 /* Draft / pending action limits */
@@ -99,8 +100,9 @@ typedef struct {
    char to_name[64];
    char subject[256];
    char body[4096];
-   turn_origin_t origin; /* where it was made (turn_origin_check) */
-   time_t created_at;    /* pending_slots_now(), not wall time */
+   email_reply_ref_t reply; /* what it answers; reply.message_id "" for a new message */
+   turn_origin_t origin;    /* where it was made (turn_origin_check) */
+   time_t created_at;       /* pending_slots_now(), not wall time */
    bool used;
 } email_draft_t;
 
@@ -452,6 +454,10 @@ int email_service_search(int user_id,
  *                      must name the sender so a reply can never go out from the
  *                      wrong mailbox. The resolved account is bound to the draft and
  *                      used verbatim at confirm time.
+ * @param reply         The message it answers (email_reply_ref_fill, from a read on
+ *                      this account), or NULL for a new message.  Its In-Reply-To,
+ *                      References and Gmail thread go out with the send, and an IMAP
+ *                      original is marked \Answered once it has gone.
  * @param draft_id_out  Output: hex draft ID string
  * @param from_account_out  Optional output (may be NULL): the resolved CANONICAL
  *                      account name bound to the draft — differs from @p account_name
@@ -471,6 +477,7 @@ int email_service_create_draft(int user_id,
                                const char *to_name,
                                const char *subject,
                                const char *body,
+                               const email_reply_ref_t *reply,
                                char *draft_id_out,
                                size_t draft_id_len,
                                char *from_account_out,
@@ -493,8 +500,8 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
 /**
  * @brief What confirming a draft sends, in one line for a text asking the
  *        user to approve it: the recipient's address, the account, the
- *        subject and the start of the body; @p valid_for_sec receives how
- *        long the draft has left (may be NULL)
+ *        subject, the message it replies to and the start of the body; @p valid_for_sec receives
+ * how long the draft has left (may be NULL)
  * @param session_id The session asking: only a draft made in it is described
  *                   (its confirm is refused anywhere else)
  * @return EMAIL_RC_OK, or EMAIL_RC_FAILURE when the session has no such draft

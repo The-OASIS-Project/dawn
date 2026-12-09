@@ -32,6 +32,7 @@
 
 #include "logging.h"
 #include "tools/email_display.h"
+#include "tools/email_reply.h"
 #include "tools/html_parser.h"
 #include "utils/string_utils.h"
 
@@ -1490,6 +1491,11 @@ static void headers_from(GMimeMessage *msg, email_message_t *out) {
    InternetAddressList *rt = g_mime_message_get_addresses(msg, GMIME_ADDRESS_TYPE_REPLY_TO);
    if (rt && internet_address_list_length(rt) > 0)
       mailbox_to(internet_address_list_get_address(rt, 0), &out->reply_to);
+   email_msgid_first(g_mime_object_get_header(GMIME_OBJECT(msg), "Message-ID"), out->header_msgid,
+                     sizeof(out->header_msgid));
+   email_reply_chain(g_mime_object_get_header(GMIME_OBJECT(msg), "References"),
+                     g_mime_object_get_header(GMIME_OBJECT(msg), "In-Reply-To"), out->references,
+                     sizeof(out->references));
 }
 
 int email_mime_parse_raw(char *raw,

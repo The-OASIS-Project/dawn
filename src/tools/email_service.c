@@ -779,6 +779,7 @@ int email_service_create_draft(int user_id,
                                const char *to_name,
                                const char *subject,
                                const char *body,
+                               const email_reply_ref_t *reply,
                                char *draft_id_out,
                                size_t draft_id_len,
                                char *from_account_out,
@@ -853,6 +854,8 @@ int email_service_create_draft(int user_id,
    snprintf(d->to_name, sizeof(d->to_name), "%s", to_name ? to_name : "");
    snprintf(d->subject, sizeof(d->subject), "%s", subject);
    snprintf(d->body, sizeof(d->body), "%s", body);
+   if (reply)
+      d->reply = *reply;
 
    snprintf(draft_id_out, draft_id_len, "%s", d->draft_id);
    if (from_account_out && from_account_len > 0)
@@ -930,16 +933,19 @@ int email_service_describe_draft(int user_id,
       const email_draft_t *d = &s_email.drafts[i];
       if (d->draft_id[0] && !d->used && d->user_id == user_id &&
           d->origin.session_id == session_id && strcmp(d->draft_id, draft_id) == 0) {
-         char subject[160], body[320], name[96];
+         char subject[160], body[320], name[96], replying[160];
          str_excerpt_line(d->subject, 100, subject, sizeof(subject));
          str_excerpt_line(d->body, 200, body, sizeof(body));
          str_excerpt_line(d->to_name, 48, name, sizeof(name));
+         str_excerpt_line(d->reply.shown, 100, replying, sizeof(replying));
          /* The address first: a display name is the model's to choose. */
          const int n = snprintf(out, out_len,
-                                "send email to %s%s%s%s from %s, subject \"%s\": "
+                                "send email to %s%s%s%s from %s, subject \"%s\"%s%s: "
                                 "\"%s\"",
                                 d->to_address, name[0] ? " (" : "", name, name[0] ? ")" : "",
-                                d->from_account, subject, body);
+                                d->from_account, subject,
+                                d->reply.message_id[0] ? ", replying to " : "",
+                                d->reply.message_id[0] ? replying : "", body);
          if (valid_for_sec) {
             *valid_for_sec = (int)(EMAIL_DRAFT_EXPIRY_SEC - (pending_slots_now() - d->created_at));
          }
@@ -983,6 +989,27 @@ int email_service_describe_pending_trash(int user_id,
    }
    pthread_mutex_unlock(&s_email.pending_trash_mutex);
    return rc;
+}
+
+/* After a reply has gone: mark the IMAP original \Answered, which is what shows
+ * it as replied to, here and in other mail clients.  Best effort: the mail is
+ * already sent, so a busy account or a failed STORE is only logged. */
+static void mark_answered(const email_account_t *acct,
+                          const email_conn_t *conn,
+                          const char *message_id) {
+   char folder[128];
+   uint32_t uid = 0, v = 0;
+   if (!email_svc_parse_imap_id(message_id, folder, sizeof(folder), &uid, &v, false))
+      return;
+   email_svc_lease_t lease;
+   email_err_t err = EMAIL_ERR_NONE;
+   if (email_svc_lease_begin(acct, NULL, EMAIL_LEASE_FANOUT_WAIT_SEC, &lease, &err) !=
+       EMAIL_RC_OK) {
+      OLOG_WARNING("email: reply sent; original not marked answered (%s)", email_error_name(err));
+      return;
+   }
+   email_imap_mark_answered(conn, folder, uid, v);
+   email_svc_lease_end(&lease);
 }
 
 int email_service_confirm_send(int user_id, const char *draft_id, const turn_origin_t *origin) {
@@ -1043,6 +1070,7 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
    snprintf(to_name, sizeof(to_name), "%s", found->to_name);
    snprintf(subject, sizeof(subject), "%s", found->subject);
    snprintf(body, sizeof(body), "%s", found->body);
+   const email_reply_ref_t reply = found->reply;
 
    /* Clear the draft slot */
    sodium_memzero(found, sizeof(*found));
@@ -1066,7 +1094,8 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
          sodium_memzero(token, sizeof(token));
          return 1;
       }
-      int rc = gmail_send(token, acct.username, acct.display_name, to_addr, to_name, subject, body);
+      int rc = gmail_send(token, acct.username, acct.display_name, to_addr, to_name, subject, body,
+                          reply.in_reply_to, reply.references, reply.thread_id);
       sodium_memzero(token, sizeof(token));
       return rc;
    }
@@ -1079,7 +1108,9 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
       return 1;
    }
 
-   rc = email_send(&conn, to_addr, to_name, subject, body);
+   rc = email_send(&conn, to_addr, to_name, subject, body, reply.in_reply_to, reply.references);
+   if (rc == 0 && reply.message_id[0])
+      mark_answered(&acct, &conn, reply.message_id);
    sodium_memzero(&conn, sizeof(conn));
    return rc;
 }

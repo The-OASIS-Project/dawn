@@ -49,6 +49,7 @@
 #include "tools/email_instrument.h"
 #include "tools/email_mime.h"
 #include "tools/email_parse.h"
+#include "tools/email_reply.h"
 #include "tools/email_transfer.h"
 #include "tools/html_parser.h"
 
@@ -1065,7 +1066,9 @@ int email_send(const email_conn_t *conn,
                const char *to_addr,
                const char *to_name,
                const char *subject,
-               const char *body) {
+               const char *body,
+               const char *in_reply_to,
+               const char *references) {
    if (!to_addr || !to_addr[0] || !subject || !body)
       return 1;
 
@@ -1102,24 +1105,19 @@ int email_send(const email_conn_t *conn,
    localtime_r(&now, &tm_info);
    strftime(date_str, sizeof(date_str), "%a, %d %b %Y %H:%M:%S %z", &tm_info);
 
-   size_t msg_size = strlen(body) + 1024;
-   char *message = malloc(msg_size);
+   const email_compose_t compose = { .date = date_str,
+                                     .from = from_addr,
+                                     .to = to_header,
+                                     .subject = safe_subject,
+                                     .in_reply_to = in_reply_to,
+                                     .references = references,
+                                     .body = body };
+   char *message = email_compose_message(&compose);
    if (!message) {
       curl_slist_free_all(recipients);
       curl_easy_cleanup(curl);
       return 1;
    }
-
-   snprintf(message, msg_size,
-            "Date: %s\r\n"
-            "From: %s\r\n"
-            "To: %s\r\n"
-            "Subject: %s\r\n"
-            "Content-Type: text/plain; charset=UTF-8\r\n"
-            "MIME-Version: 1.0\r\n"
-            "\r\n"
-            "%s",
-            date_str, from_addr, to_header, safe_subject, body);
 
    smtp_upload_t upload = { .data = message, .len = strlen(message), .offset = 0 };
    curl_easy_setopt(curl, CURLOPT_READFUNCTION, smtp_read_cb);

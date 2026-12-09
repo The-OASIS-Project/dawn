@@ -300,6 +300,34 @@ static void test_addresses(void) {
    email_message_free(&m);
 }
 
+/* What a reply threads on: the Message-ID, and the References chain (folded
+ * across lines), else the In-Reply-To id. */
+static void test_thread_headers(void) {
+   email_message_t m;
+   TEST_ASSERT_EQUAL_INT(0, parse(HDR "Message-ID: <m3@example.com>\r\n"
+                                      "In-Reply-To: <m2@example.com>\r\n"
+                                      "References: <m1@example.com>\r\n <m2@example.com>\r\n"
+                                      "Content-Type: text/plain\r\n\r\nx\r\n",
+                                  false, &TOOL, &m));
+   TEST_ASSERT_EQUAL_STRING("<m3@example.com>", m.header_msgid);
+   TEST_ASSERT_EQUAL_STRING("<m1@example.com> <m2@example.com>", m.references);
+   email_message_free(&m);
+
+   TEST_ASSERT_EQUAL_INT(0, parse(HDR "Message-Id: <m3@example.com>\r\n"
+                                      "In-Reply-To: <m2@example.com> (Ann's message)\r\n"
+                                      "Content-Type: text/plain\r\n\r\nx\r\n",
+                                  false, &TOOL, &m));
+   TEST_ASSERT_EQUAL_STRING("<m3@example.com>", m.header_msgid);
+   TEST_ASSERT_EQUAL_STRING("<m2@example.com>", m.references);
+   email_message_free(&m);
+
+   /* None: both empty. */
+   TEST_ASSERT_EQUAL_INT(0, parse(HDR "Content-Type: text/plain\r\n\r\nx\r\n", false, &TOOL, &m));
+   TEST_ASSERT_EQUAL_STRING("", m.header_msgid);
+   TEST_ASSERT_EQUAL_STRING("", m.references);
+   email_message_free(&m);
+}
+
 static void test_headers_only(void) {
    email_message_t m;
    email_read_opts_t o = TOOL;
@@ -1449,6 +1477,7 @@ int main(void) {
    RUN_TEST(test_cut_fetch);
    RUN_TEST(test_text_cap);
    RUN_TEST(test_addresses);
+   RUN_TEST(test_thread_headers);
    RUN_TEST(test_headers_only);
    RUN_TEST(test_part_list);
    RUN_TEST(test_fetch_on_read);
