@@ -12,6 +12,18 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-10 — Agent gateway: pull requests follow the repo's template
+
+**What changed.** The agent gateway now writes a task's pull request to the repo's own
+`.github/pull_request_template.md` when it has one (DAWN does now), and the turn that writes it
+tells the agent it has no tools, with a second turn if it tries one anyway.
+
+**What you need to do.** Re-run the gateway's installer so it runs the new code:
+`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`. The daily update timer
+updates Claude Code only, not the gateway.
+
+---
+
 ## 2026-12-01 — Music library re-scans once to find album art
 
 **What changed.** The music scanner now finds each local track's album art: the picture

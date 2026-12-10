@@ -454,8 +454,15 @@
          const label = para(
             url
                ? 'Used only if a new pull request has to be opened (the current one was merged ' +
-                    'or closed). Written by the agent; it would be public on GitHub.'
-               : 'Description, written by the agent. It will be public on GitHub.'
+                    'or closed). ' +
+                    (v.pr_title_by_agent
+                       ? 'Written by the agent; it would be public on GitHub.'
+                       : 'It is the agent’s report to you, not written as a pull request ' +
+                         'description; it would be public on GitHub.')
+               : v.pr_title_by_agent
+                 ? 'Description, written by the agent. It will be public on GitHub.'
+                 : 'The agent’s report to you, not written as a pull request description: ' +
+                   'edit it before publishing. It will be public on GitHub.'
          );
          label.id = 'cv-action-desc';
          const desc = elem('div', 'coding-quote');

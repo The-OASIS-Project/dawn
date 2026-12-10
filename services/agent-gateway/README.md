@@ -47,10 +47,15 @@ client (DAWN)  --MCP + bearer token-->  agent-gateway (user dawn, 127.0.0.1:9760
   `agent/*` branch from the mirror and can open a PR, on the user's confirmation in DAWN. Never
   a force push.
 - **The pull request is the agent's.** When a run ends with new commits, the gateway asks the
-  agent for the PR's title and description, written for the repo's reviewers (summary, changes,
-  testing), in one turn in a fork of its session: its loaded context (read from cache, with the
-  session's tool set), every tool call refused, the main session untouched. Publishing uses them, ending with "Made by a coding agent for DAWN.";
-  if that turn fails, the agent's report describes the work instead.
+  agent for the PR's title and description, written for the repo's reviewers, in a fork of its
+  session: its loaded context (read from cache, with the session's tool set), every tool call
+  refused, the main session untouched. It is told it has no tools, and gets a second turn if it
+  tries one anyway. A repo with `.github/pull_request_template.md` on its base branch (read from
+  the mirror, up to 8 KB) gets its PRs written to that template, following its HTML comments
+  without copying them;
+  without one, a summary, changes and testing. Publishing uses them, ending with "Made by a
+  coding agent for DAWN."; if that turn fails, the agent's report describes the work instead,
+  and DAWN's publish preview and Publish panel say so.
 - **Asking the operator.** A host not on the allowlist, a tool not on the list, or a question from
   the agent records a request and the gateway stops the run; nothing waits open. The answer
   resumes the session. "allow" covers the task; "always_repo" and "always" become standing
