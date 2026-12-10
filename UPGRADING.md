@@ -12,6 +12,19 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-10 — Agent gateway: Copilot reviews the pull requests it opens
+
+**What changed.** The agent gateway can ask GitHub's Copilot to review each pull request it opens,
+per repo.
+
+**What you need to do.** Re-run the gateway's installer
+(`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`), then add
+`copilot_review = true` to the `dawn` `[[repos]]` entry in
+`/usr/local/etc/agent-gateway/agent-gateway.toml` (the installer keeps your copy) and restart the
+gateway. Leave it out for a repo without Copilot code review.
+
+---
+
 ## 2026-12-10 — Agent gateway: coding agents run the repo's review
 
 **What changed.** A coding agent now runs the repo's own review procedure

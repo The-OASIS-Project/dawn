@@ -68,6 +68,17 @@ if(ENABLE_CUDA AND NOT (DAWN_CUDA_SKIP_RPI AND PLATFORM STREQUAL "RPI"))
         if(CUDA_LIBRARIES AND CUDART_LIBRARIES)
             set(DAWN_CUDA_FOUND TRUE)
             message(STATUS "CUDA support: ENABLED (toolkit: ${DAWN_CUDA_TOOLKIT_DIR})")
+            # CMake's CUDA language (whisper.cpp's enable_language(CUDA)) looks
+            # for nvcc only on PATH, in CUDACXX or CUDA_PATH, and the toolkit is usually
+            # found by its place: name the found toolkit's nvcc, unless the
+            # builder chose one.  FORCE replaces the NOTFOUND a configure that
+            # failed for this left in the cache (a chosen compiler never gets here).
+            if(NOT CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX}
+               AND "$ENV{CUDA_PATH}" STREQUAL ""
+               AND EXISTS "${DAWN_CUDA_TOOLKIT_DIR}/bin/nvcc")
+                set(CMAKE_CUDA_COMPILER "${DAWN_CUDA_TOOLKIT_DIR}/bin/nvcc"
+                    CACHE FILEPATH "CUDA compiler (the toolkit DAWN found)" FORCE)
+            endif()
         else()
             message(STATUS "CUDA support: DISABLED (toolkit found but libraries missing)")
         endif()

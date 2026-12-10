@@ -2721,3 +2721,63 @@ def test_review_procedure_and_its_agents_join_the_run(store):
    r.cfg.reviewer_agents = None                       # no agents: the intro says so
    opts = asyncio.run(r.options(t))
    assert not opts.agents and "aren't available here" in opts.system_prompt["append"]
+
+
+class OpensPullRequests:
+   """urlopen as GitHub answers a new pull request; the Copilot request can be refused."""
+
+   def __init__(self, refuse_review=False):
+      self.refuse_review, self.posts = refuse_review, []
+
+   def __call__(self, req, timeout=None):
+      import io
+      import urllib.error
+      url = req.full_url
+      self.posts.append((url, json.loads(req.data) if req.data else None))
+      if url.endswith("/requested_reviewers") and self.refuse_review:
+         raise urllib.error.HTTPError(url, 422, "x", {}, io.BytesIO(b'{"message": "no"}'))
+      answer = {"html_url": "https://github.com/o/r/pull/12"} if url.endswith("/pulls") else {}
+      resp = io.BytesIO(json.dumps(answer).encode())
+      resp.status, resp.headers = 200, {}
+      return resp
+
+
+def test_copilot_review_requested_for_a_new_pull_request(tmp_path, monkeypatch):
+   """A repo with copilot_review asks Copilot to review each pull request the
+   gateway opens; a refusal leaves the pull request as it is."""
+   from agent_gateway import github, repos as repos_mod
+
+   async def pushed(argv, **kw):
+      return b""
+   monkeypatch.setattr(repos_mod, "run", pushed)
+
+   def publish(copilot, gh):
+      monkeypatch.setattr(github.urllib.request, "urlopen", gh)
+      repos = Repos({"r": {"url": "https://github.com/o/r", "base": "main",
+                           "copilot_review": copilot}},
+                    str(tmp_path), str(tmp_path), [], str(tmp_path), str(tmp_path / "g"))
+      return asyncio.run(repos.publish("r", "abc", "agent/t1", "main", "tok", True, "t", "b"))
+
+   gh = OpensPullRequests()
+   assert publish(True, gh)["pr_url"] == "https://github.com/o/r/pull/12"
+   assert gh.posts[-1] == ("https://api.github.com/repos/o/r/pulls/12/requested_reviewers",
+                           {"reviewers": ["copilot-pull-request-reviewer[bot]"]})
+   gh = OpensPullRequests()
+   publish(False, gh)
+   assert not any(u.endswith("/requested_reviewers") for u, _ in gh.posts)
+   gh = OpensPullRequests(refuse_review=True)                 # no Copilot on the repo
+   assert publish(True, gh)["pr_url"] == "https://github.com/o/r/pull/12"
+
+
+def test_copilot_review_config(tmp_path, monkeypatch):
+   from agent_gateway import config
+   p = tmp_path / "g.toml"
+   monkeypatch.setenv("AGENT_GATEWAY_TOKEN", "t" * 32)
+   p.write_text('[[repos]]\nname = "a"\nurl = "u"\ncopilot_review = true\n')
+   assert config.load(str(p)).repos["a"]["copilot_review"] is True
+   monkeypatch.setenv("AGENT_GATEWAY_TOKEN", "t" * 32)
+   p.write_text('[[repos]]\nname = "a"\nurl = "u"\n')
+   assert config.load(str(p)).repos["a"]["copilot_review"] is False
+   p.write_text('[[repos]]\nname = "a"\nurl = "u"\ncopilot_review = "yes"\n')
+   with pytest.raises(ValueError):
+      config.load(str(p))

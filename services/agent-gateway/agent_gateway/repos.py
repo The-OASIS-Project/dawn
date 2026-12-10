@@ -39,7 +39,8 @@ import re
 import tempfile
 import urllib.error
 
-from .github import GitError, adopt_pull_request, error_text, github_url, open_pull_request
+from .github import (GitError, adopt_pull_request, error_text, github_url, open_pull_request,
+                     request_copilot)
 
 log = logging.getLogger("agent-gateway")
 
@@ -152,6 +153,16 @@ def safe_path(path: str) -> str:
 def slug(s: str) -> str:
    s = re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
    return s[:32].rstrip("-") or "task"
+
+
+async def _ask_copilot(owner: str, repo: str, token: str, pr_url: str) -> None:
+   """Request Copilot's review of a pull request just opened.  Best effort: the
+   pull request is up either way, so a refusal is only logged."""
+   try:
+      await asyncio.to_thread(request_copilot, owner, repo,
+                              int(pr_url.rstrip("/").rsplit("/", 1)[1]), token)
+   except Exception as e:  # any failure, a cut-off answer included; a cancel still passes
+      log.warning("%s/%s: Copilot review not requested for %s: %s", owner, repo, pr_url, e)
 
 
 class Repos:
@@ -718,4 +729,7 @@ class Repos:
             if not earlier_pr:
                raise
             result["pr_url"] = earlier_pr
+         else:  # a pull request this publish opened
+            if self.repos[name].get("copilot_review"):
+               await _ask_copilot(owner, repo, token, result["pr_url"])
       return result
