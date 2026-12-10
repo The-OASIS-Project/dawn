@@ -75,78 +75,99 @@ typedef enum {
 
 typedef struct memory_db_import_row memory_db_import_row_t;
 
-/** One imported fact or preference.  Strings belong to the caller. */
-struct memory_db_import_row {
-   memory_import_row_kind_t kind;
-   const char *text;      /**< the fact's text, or the preference's value */
-   const char *category;  /**< preference */
-   const char *fold;      /**< fact: memory_text_fold(text) */
-   uint32_t hash;         /**< fact: memory_normalize_and_hash(text) */
-   const char *fold_full; /**< fact cut to fit: the fold of the text as given (else NULL) */
+/** A fact's own fields.  Strings belong to the caller. */
+typedef struct {
+   const char *text;      /**< the fact's text */
+   const char *fold;      /**< memory_text_fold(text) */
+   uint32_t hash;         /**< memory_normalize_and_hash(text) */
+   const char *fold_full; /**< cut to fit: the fold of the text as given (else NULL) */
    /** A file's fact exactly at the length the old export cut facts to: also
     *  known by a longer fact of the user's that starts with it. */
    bool old_cut;
    uint32_t hash_full; /**< and its hash */
-   const char *stems;  /**< fact, commit: memory_stem_string(text) */
-   float confidence;
-   const char *source;
-   int64_t created_at;
-   int64_t expires_at; /**< fact; 0: durable */
-   int outside;        /**< outside_kind_t stored with it */
+   const char *stems;  /**< commit: memory_stem_string(text) */
+   int64_t expires_at; /**< 0: durable */
    /** Pasted text: a near-duplicate is known too (listed, nothing changed),
     *  and on commit a fact it matches exactly is marked unsourced (the user is
     *  saying it now). */
    bool near_check;
+   /** Pasted text: the row's @ref first is a line this one is a
+    *  near-duplicate of (the same words, or contained in it and as close as
+    *  the near check asks), so a preview and a commit decide it alike. */
+   bool first_near;
    /** The forget records naming it (made after the file); none: NULL. */
    const int64_t *forget_ids;
    int n_forget_ids;
-   /** An earlier row of the file with the same text (a fact) or category (a
-    *  preference), decided first; NULL for the first. */
+
+   /* Out */
+   bool near; /**< known as a near-duplicate of the row's current value */
+} memory_db_import_fact_t;
+
+/** A preference's own fields.  Strings belong to the caller. */
+typedef struct {
+   const char *category; /**< its key: one value per category */
+   const char *value;    /**< the value the file gives it */
+} memory_db_import_pref_t;
+
+/** One imported row: the shared fields (ones a kind does not use stay zero),
+ *  then its kind's own. */
+struct memory_db_import_row {
+   memory_import_row_kind_t kind;
+   float confidence;
+   const char *source;
+   int64_t created_at;
+   int outside; /**< outside_kind_t stored with it */
+   /** An earlier row of the file with the same key (a fact's text, a
+    *  preference's category), decided first; NULL for the first. */
    const memory_db_import_row_t *first;
-   /** Pasted text: @ref first is a line this one is a near-duplicate of (the
-    *  same words, or contained in it and as close as the near check asks), so
-    *  a preview and a commit decide it alike. */
-   bool first_near;
 
    /* Out */
    memory_import_outcome_t outcome;
    bool repeat;   /**< decided by @ref first (a repeat within the file) */
-   bool near;     /**< known as a near-duplicate of @ref current */
    char *current; /**< heap: the value kept here (kept current), or what a near-duplicate
                        matched; the caller frees */
+
+   union {
+      memory_db_import_fact_t fact;
+      memory_db_import_pref_t pref;
+   };
 };
 
+/** How memory_db_import_rows() treats a chunk. */
+typedef struct {
+   bool commit;            /**< write (false: decide only, as a preview) */
+   bool restore_forgotten; /**< insert rows naming a forget record, and delete those records */
+} memory_db_import_opts_t;
+
 /**
- * @brief Decide (and, on @p commit, write) @p rows for @p user_id
+ * @brief Decide (and, on commit, write) @p rows for @p user_id
  *
  * Rows already decided are left as they are.  A fact is known when a current
  * fact of the user or a note gloss has its folded text (a gloss is never
  * changed), or, for a row at the old export's cut, when one starts with it;
  * kept current when
  * only a superseded one has (@ref current is the value that replaced it),
- * else, unless it names a forget record and @p restore_forgotten is false, it
+ * else, unless it names a forget record and restore_forgotten is false, it
  * is added.  A preference is known with the same value under its category,
  * kept current with another (@ref current).  A pasted line (near_check) is
- * also known when it is close to a current fact (@ref near, @ref current what
+ * also known when it is close to a current fact (near, @ref current what
  * it matched); on commit an exact match, never a near one, is marked as the
  * user's own word (unsourced).  On commit the whole chunk is one transaction:
  * a row the database refuses is failed without stopping the rest; with
- * @p restore_forgotten a forgotten row's forget records go with its insert.
+ * restore_forgotten a forgotten row's forget records go with its insert.
  * Facts are inserted unsourced, origin import, as memory_db_fact_create does.
  * Takes the database lock: call with none held.
  *
- * @param user_id           Owner
- * @param commit            Write (false: decide only, as a preview)
- * @param restore_forgotten Insert rows naming a forget record, and delete those records
- * @param rows              The chunk; each row's outcome (and current) is set
- * @param n                 Its length
+ * @param user_id Owner
+ * @param opts    Commit or preview, and whether forgotten rows come back
+ * @param rows    The chunk; each row's outcome (and current) is set
+ * @param n       Its length
  * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE when the chunk couldn't be
  *         read or committed (nothing written; every row this call decided is
  *         PENDING again)
  */
 int memory_db_import_rows(int user_id,
-                          bool commit,
-                          bool restore_forgotten,
+                          const memory_db_import_opts_t *opts,
                           memory_db_import_row_t *rows,
                           int n);
 

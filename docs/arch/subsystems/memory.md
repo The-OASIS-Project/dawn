@@ -161,7 +161,7 @@ Memory extraction happens at session end, not during conversation — zero laten
    - Unicode normalization: zero-width/invisible char stripping, homoglyph mapping, Latin-1 accent stripping, fullwidth ASCII mapping, tag character handling
    - ~104 blocked patterns across 15 categories (`BLOCKED_PATTERNS`, substring matching on normalized text)
    - ReAct co-occurrence check (blocks when >= 2 of thought:/action:/observation: appear)
-   - Called where raw user text is stored: `remember` and `merge_entities` (`memory_callback.c`), the WebUI's preference and merge edits (`webui_memory.c`), imports (`memory_import.c`, where a hit is stored as outside text rather than refused) and note glosses (`memory_note_bridge.c`). Extraction output is LLM paraphrase and is not filtered
+   - Called where raw user text is stored: `remember` and `merge_entities` (`memory_callback.c`), the WebUI's preference and merge edits (`webui_memory.c`), imports (`memory_import_parse.c`, where a hit is stored as outside text rather than refused) and note glosses (`memory_note_bridge.c`). Extraction output is LLM paraphrase and is not filtered
    - Stateless and thread-safe (pure function, no mutexes)
 
 - **contacts_db.c/h**: Contacts database operations

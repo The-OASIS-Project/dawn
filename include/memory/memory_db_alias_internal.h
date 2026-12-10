@@ -96,6 +96,22 @@ int memory_alias_internal_load_entity_full(int user_id,
                                            int64_t *out_canonical_id,
                                            bool *out_is_user_self);
 
+/**
+ * @brief memory_alias_internal_load_entity_full with the lock held
+ *
+ * @param user_id          Owner
+ * @param entity_id        The entity
+ * @param out_entity       Receives its fields (non-NULL)
+ * @param out_canonical_id Receives the entity it is an alias of, 0 for none (may be NULL)
+ * @param out_is_user_self Receives whether it is the user's own (may be NULL)
+ * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND (not the user's) or MEMORY_DB_FAILURE
+ */
+int memory_alias_internal_load_entity_full_locked(int user_id,
+                                                  int64_t entity_id,
+                                                  memory_entity_t *out_entity,
+                                                  int64_t *out_canonical_id,
+                                                  bool *out_is_user_self);
+
 /* Find the user-self entity id for @p user_id (rows with is_user_self = 1).
  * Returns id > 0 on SUCCESS; 0 with NOT_FOUND if seeding hasn't run. */
 int memory_alias_internal_find_user_self_id(int user_id, int64_t *out_id);

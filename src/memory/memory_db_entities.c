@@ -171,6 +171,41 @@ int memory_db_entity_upsert_at(int user_id,
    return MEMORY_DB_SUCCESS;
 }
 
+int memory_db_internal_entity_insert_locked(int user_id,
+                                            const memory_db_entity_insert_t *row,
+                                            int64_t *id_out,
+                                            bool *conflict_out) {
+   if (id_out)
+      *id_out = 0;
+   *conflict_out = false;
+   if (!row->name || !row->entity_type || !row->canonical_name)
+      return MEMORY_DB_FAILURE;
+
+   sqlite3_stmt *stmt = s_db.stmt_memory_entity_insert_new;
+   sqlite3_reset(stmt);
+   sqlite3_bind_int(stmt, 1, user_id);
+   sqlite3_bind_text(stmt, 2, row->name, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 3, row->entity_type, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 4, row->canonical_name, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 5, row->first_seen);
+   sqlite3_bind_int64(stmt, 6, row->last_seen);
+   sqlite3_bind_int(stmt, 7, row->mention_count);
+   sqlite3_bind_int(stmt, 8, row->is_user_self ? 1 : 0);
+   const int rc = sqlite3_step(stmt);
+   sqlite3_reset(stmt);
+   if (rc != SQLITE_DONE) {
+      OLOG_WARNING("memory_db: entity insert failed: %s", sqlite3_errmsg(s_db.db));
+      return MEMORY_DB_FAILURE;
+   }
+   if (sqlite3_changes(s_db.db) == 0) {
+      *conflict_out = true;
+      return MEMORY_DB_SUCCESS;
+   }
+   if (id_out)
+      *id_out = sqlite3_last_insert_rowid(s_db.db);
+   return MEMORY_DB_SUCCESS;
+}
+
 int memory_db_entity_get_by_name(int user_id,
                                  const char *canonical_name,
                                  memory_entity_t *out_entity) {

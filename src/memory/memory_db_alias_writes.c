@@ -276,47 +276,39 @@ bool memory_alias_internal_should_swap(int user_id,
    return true;
 }
 
-int memory_db_entity_alias_link(int user_id,
-                                int64_t source_id,
-                                int64_t target_id,
-                                const char *link_kind,
-                                const char *reason,
-                                float composite_score,
-                                const char *evidence_json,
-                                int64_t *out_link_id) {
-   if (out_link_id)
-      *out_link_id = 0;
-   if (source_id <= 0 || target_id <= 0 || source_id == target_id)
+/* memory_db_internal_alias_link_locked, with the entity linked to (the
+ * target, or the entity it names) into *target_out. */
+static int alias_link_locked(int user_id,
+                             int64_t source_id,
+                             int64_t target_id,
+                             const char *reason,
+                             float composite_score,
+                             const char *evidence_json,
+                             int64_t *link_id_out,
+                             int64_t *target_out) {
+   if (link_id_out)
+      *link_id_out = 0;
+   *target_out = target_id;
+   if (source_id <= 0 || target_id <= 0 || source_id == target_id || !reason)
       return MEMORY_DB_FAILURE;
-   if (!link_kind || !reason)
-      return MEMORY_DB_FAILURE;
-   if (strcmp(link_kind, "soft") != 0 && strcmp(link_kind, "hard") != 0)
-      return MEMORY_DB_FAILURE;
-   /* Phase 1 ships soft-link only; "hard" is reserved for the operator
-    * consolidate path that lands in Phase 3.  Refuse it here so a future
-    * caller can't bypass the unimplemented promotion logic by passing
-    * "hard" through this entry point. */
-   if (strcmp(link_kind, "hard") == 0) {
-      OLOG_WARNING("memory_db_alias: link_kind='hard' is reserved for Phase 3 consolidate; "
-                   "refusing");
-      return MEMORY_DB_FAILURE;
-   }
 
    /* Load both entities (verifies ownership AND captures canonical_name
-    * snapshots for the audit row).  Each load takes the lock on its own. */
+    * snapshots for the audit row). */
    memory_entity_t src, tgt;
    int64_t src_canon = 0, tgt_canon = 0;
-   int rc = memory_alias_internal_load_entity_full(user_id, source_id, &src, &src_canon, NULL);
+   int rc = memory_alias_internal_load_entity_full_locked(user_id, source_id, &src, &src_canon,
+                                                          NULL);
    if (rc != MEMORY_DB_SUCCESS)
       return rc;
-   rc = memory_alias_internal_load_entity_full(user_id, target_id, &tgt, &tgt_canon, NULL);
+   rc = memory_alias_internal_load_entity_full_locked(user_id, target_id, &tgt, &tgt_canon, NULL);
    if (rc != MEMORY_DB_SUCCESS)
       return rc;
    /* A target that is itself an alias: link to the entity it names, so a
     * class stays one level deep (an alias of an alias names nothing). */
    if (tgt_canon > 0 && tgt_canon != source_id) {
       target_id = tgt_canon;
-      rc = memory_alias_internal_load_entity_full(user_id, target_id, &tgt, &tgt_canon, NULL);
+      rc = memory_alias_internal_load_entity_full_locked(user_id, target_id, &tgt, &tgt_canon,
+                                                         NULL);
       if (rc != MEMORY_DB_SUCCESS)
          return rc;
    }
@@ -324,20 +316,17 @@ int memory_db_entity_alias_link(int user_id,
    /* Refuse to link if the source already has aliases pointing at it (it's
     * canonical for an equivalence class) — would orphan its dependents. */
    {
-      AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
       sqlite3_stmt *chk = NULL;
       if (sqlite3_prepare_v2(s_db.db,
                              "SELECT 1 FROM memory_entities WHERE user_id = ? AND "
                              "canonical_id = ? LIMIT 1",
                              -1, &chk, NULL) != SQLITE_OK) {
-         AUTH_DB_UNLOCK();
          return MEMORY_DB_FAILURE;
       }
       sqlite3_bind_int(chk, 1, user_id);
       sqlite3_bind_int64(chk, 2, source_id);
       bool has_dependents = (sqlite3_step(chk) == SQLITE_ROW);
       sqlite3_finalize(chk);
-      AUTH_DB_UNLOCK();
       if (has_dependents) {
          OLOG_WARNING("memory_db_alias: refusing to link entity %lld — has dependent aliases",
                       (long long)source_id);
@@ -345,15 +334,9 @@ int memory_db_entity_alias_link(int user_id,
       }
    }
 
-   /* Atomic write: UPDATE source.canonical_id + INSERT audit row, all
-    * inside BEGIN IMMEDIATE.  Rollback on any failure. */
-   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
-
-   char *errmsg = NULL;
-   if (sqlite3_exec(s_db.db, "BEGIN IMMEDIATE", NULL, NULL, &errmsg) != SQLITE_OK) {
-      OLOG_ERROR("memory_db_alias: BEGIN IMMEDIATE failed: %s", errmsg ? errmsg : "unknown");
-      sqlite3_free(errmsg);
-      AUTH_DB_UNLOCK();
+   /* UPDATE source.canonical_id + INSERT audit row together: a savepoint, so
+    * a failure inside the caller's transaction writes neither. */
+   if (auth_db_savepoint_begin_locked("alias_link") != AUTH_DB_SUCCESS) {
       return MEMORY_DB_FAILURE;
    }
 
@@ -388,7 +371,7 @@ int memory_db_entity_alias_link(int user_id,
                           " source_canonical_name, target_canonical_name, "
                           " link_kind, reason, composite_score, evidence_json, "
                           " linked_at) "
-                          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now'))",
+                          "VALUES (?, ?, ?, ?, ?, 'soft', ?, ?, ?, strftime('%s','now'))",
                           -1, &ins, NULL) != SQLITE_OK) {
       result_rc = MEMORY_DB_FAILURE;
       goto link_fail;
@@ -398,17 +381,16 @@ int memory_db_entity_alias_link(int user_id,
    sqlite3_bind_int64(ins, 3, target_id);
    sqlite3_bind_text(ins, 4, src.canonical_name, -1, SQLITE_TRANSIENT);
    sqlite3_bind_text(ins, 5, tgt.canonical_name, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(ins, 6, link_kind, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(ins, 7, reason, -1, SQLITE_TRANSIENT);
+   sqlite3_bind_text(ins, 6, reason, -1, SQLITE_TRANSIENT);
    if (composite_score >= 0.0f) {
-      sqlite3_bind_double(ins, 8, (double)composite_score);
+      sqlite3_bind_double(ins, 7, (double)composite_score);
    } else {
-      sqlite3_bind_null(ins, 8);
+      sqlite3_bind_null(ins, 7);
    }
    if (evidence_json && *evidence_json) {
-      sqlite3_bind_text(ins, 9, evidence_json, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(ins, 8, evidence_json, -1, SQLITE_TRANSIENT);
    } else {
-      sqlite3_bind_null(ins, 9);
+      sqlite3_bind_null(ins, 8);
    }
    if (sqlite3_step(ins) != SQLITE_DONE) {
       OLOG_ERROR("memory_db_alias: INSERT alias failed: %s", sqlite3_errmsg(s_db.db));
@@ -419,14 +401,75 @@ int memory_db_entity_alias_link(int user_id,
    link_id = sqlite3_last_insert_rowid(s_db.db);
    sqlite3_finalize(ins);
 
-   if (sqlite3_exec(s_db.db, "COMMIT", NULL, NULL, &errmsg) != SQLITE_OK) {
-      OLOG_ERROR("memory_db_alias: COMMIT failed: %s", errmsg ? errmsg : "unknown");
-      sqlite3_free(errmsg);
-      result_rc = MEMORY_DB_FAILURE;
-      goto link_fail;
+   if (auth_db_savepoint_end_locked(AUTH_DB_SUCCESS, "alias_link") != AUTH_DB_SUCCESS) {
+      return MEMORY_DB_FAILURE;
+   }
+   if (link_id_out)
+      *link_id_out = link_id;
+   *target_out = target_id;
+   return MEMORY_DB_SUCCESS;
+
+link_fail:
+   (void)auth_db_savepoint_end_locked(AUTH_DB_FAILURE, "alias_link");
+   return result_rc;
+}
+
+int memory_db_internal_alias_link_locked(int user_id,
+                                         int64_t source_id,
+                                         int64_t target_id,
+                                         const char *reason,
+                                         float composite_score,
+                                         const char *evidence_json,
+                                         int64_t *link_id_out) {
+   int64_t linked_to = 0;
+   return alias_link_locked(user_id, source_id, target_id, reason, composite_score, evidence_json,
+                            link_id_out, &linked_to);
+}
+
+int memory_db_entity_alias_link(int user_id,
+                                int64_t source_id,
+                                int64_t target_id,
+                                const char *link_kind,
+                                const char *reason,
+                                float composite_score,
+                                const char *evidence_json,
+                                int64_t *out_link_id) {
+   if (out_link_id)
+      *out_link_id = 0;
+   if (source_id <= 0 || target_id <= 0 || source_id == target_id)
+      return MEMORY_DB_FAILURE;
+   if (!link_kind || !reason)
+      return MEMORY_DB_FAILURE;
+   if (strcmp(link_kind, "soft") != 0 && strcmp(link_kind, "hard") != 0)
+      return MEMORY_DB_FAILURE;
+   /* Only soft links exist.  "hard" names the operator's consolidate path,
+    * which is not built, so it is refused here: no caller can reach the
+    * missing promotion logic through this entry point. */
+   if (strcmp(link_kind, "hard") == 0) {
+      OLOG_WARNING("memory_db_alias: link_kind='hard' (operator consolidate) is not built; "
+                   "refusing");
+      return MEMORY_DB_FAILURE;
    }
 
+   /* The checks and the write in one transaction: nothing changes between
+    * the loads and the link. */
+   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+   if (auth_db_txn_begin_locked("memory_db_alias: link") != AUTH_DB_SUCCESS) {
+      AUTH_DB_UNLOCK();
+      return MEMORY_DB_FAILURE;
+   }
+   int64_t link_id = 0;
+   int result_rc = alias_link_locked(user_id, source_id, target_id, reason, composite_score,
+                                     evidence_json, &link_id, &target_id);
+   if (auth_db_txn_end_locked(result_rc == MEMORY_DB_SUCCESS ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE,
+                              "memory_db_alias: link") != AUTH_DB_SUCCESS &&
+       result_rc == MEMORY_DB_SUCCESS) {
+      result_rc = MEMORY_DB_FAILURE;
+   }
    AUTH_DB_UNLOCK();
+   if (result_rc != MEMORY_DB_SUCCESS) {
+      return result_rc;
+   }
 
    /* Post-commit: invalidate the entity-embedding cache so subsequent
     * reads see the new alias state.  Safe outside the lock — the
@@ -440,11 +483,6 @@ int memory_db_entity_alias_link(int user_id,
              (long long)source_id, (long long)target_id, link_kind, reason,
              (composite_score < 0.0f) ? -1.0 : (double)composite_score, (long long)link_id);
    return MEMORY_DB_SUCCESS;
-
-link_fail:
-   sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
-   AUTH_DB_UNLOCK();
-   return result_rc;
 }
 
 int memory_db_internal_alias_unlink_locked(int user_id,
@@ -1563,18 +1601,15 @@ static int seed_user_self_entity(int user_id,
  * canonical and would create inconsistent state.  Returns MEMORY_DB_NOT_
  * FOUND when no row matches all three predicates (already-self, alias,
  * or wrong user). */
-static int promote_to_user_self_entity(int user_id, int64_t entity_id) {
+int memory_db_internal_entity_promote_self_locked(int user_id, int64_t entity_id) {
    if (entity_id <= 0 || user_id <= 0)
       return MEMORY_DB_FAILURE;
-
-   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
 
    sqlite3_stmt *stmt = NULL;
    const char *sql = "UPDATE memory_entities SET is_user_self = 1 "
                      "WHERE id = ? AND user_id = ? AND is_user_self = 0 "
                      "  AND canonical_id IS NULL";
    if (sqlite3_prepare_v2(s_db.db, sql, -1, &stmt, NULL) != SQLITE_OK) {
-      AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
    sqlite3_bind_int64(stmt, 1, entity_id);
@@ -1584,12 +1619,10 @@ static int promote_to_user_self_entity(int user_id, int64_t entity_id) {
    if (rc != SQLITE_DONE) {
       OLOG_ERROR("memory_db_alias: promote-to-user-self failed: %s", sqlite3_errmsg(s_db.db));
       sqlite3_finalize(stmt);
-      AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
    int changes = sqlite3_changes(s_db.db);
    sqlite3_finalize(stmt);
-   AUTH_DB_UNLOCK();
 
    if (changes == 0) {
       OLOG_WARNING("memory_db_alias: promote-to-user-self matched no rows (entity_id=%lld, "
@@ -1598,6 +1631,17 @@ static int promote_to_user_self_entity(int user_id, int64_t entity_id) {
       return MEMORY_DB_NOT_FOUND;
    }
    return MEMORY_DB_SUCCESS;
+}
+
+/* memory_db_internal_entity_promote_self_locked, taking the lock. */
+static int promote_to_user_self_entity(int user_id, int64_t entity_id) {
+   if (entity_id <= 0 || user_id <= 0)
+      return MEMORY_DB_FAILURE;
+
+   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+   const int rc = memory_db_internal_entity_promote_self_locked(user_id, entity_id);
+   AUTH_DB_UNLOCK();
+   return rc;
 }
 
 /* Canonical-only entity ids for the user, mention_count DESC. */

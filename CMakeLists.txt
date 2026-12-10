@@ -1139,6 +1139,8 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_extraction_input.c
     src/memory/memory_similarity.c
     src/memory/memory_import.c
+    src/memory/memory_import_parse.c
+    src/memory/memory_import_report.c
     src/memory/memory_db_import.c
     src/memory/memory_export.c
     src/memory/memory_forget.c

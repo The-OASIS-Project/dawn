@@ -259,13 +259,15 @@ static const char *DDL =
 static int prepare_statements(void) {
    int rc;
 
-   /* As auth_db_statements.c's memory_fact_create (expires_at is ?12). */
+   /* The same SQL as auth_db_statements.c's memory_fact_create. */
    rc = sqlite3_prepare_v2(s_db.db,
                            "INSERT INTO memory_facts (user_id, fact_text, confidence, source, "
                            "created_at, normalized_hash, "
                            "source_conversation_id, source_msg_id_start, source_msg_id_end, "
-                           "origin_unsourced, origin, outside, expires_at) "
-                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?7 IS NULL, ?10, ?11, ?12)",
+                           "origin_unsourced, origin, outside, expires_at, "
+                           "subject_entity_id, superseded_by, superseded_kind, superseded_at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?7 IS NULL, ?10, ?11, ?12, ?13, "
+                           "?14, ?15, ?16)",
                            -1, &s_db.stmt_memory_fact_create, NULL);
    if (rc != SQLITE_OK)
       return FAILURE;
@@ -299,12 +301,13 @@ static int prepare_statements(void) {
    if (rc != SQLITE_OK)
       return FAILURE;
 
+   /* The same SQL as auth_db_statements.c's memory_summary_create. */
    rc = sqlite3_prepare_v2(
        s_db.db,
        "INSERT INTO memory_summaries (user_id, session_id, summary, topics, sentiment, "
        "created_at, message_count, duration_seconds, "
-       "source_conversation_id, source_msg_id_start, source_msg_id_end, outside) "
-       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+       "source_conversation_id, source_msg_id_start, source_msg_id_end, outside, consolidated) "
+       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
        -1, &s_db.stmt_memory_summary_create, NULL);
    if (rc != SQLITE_OK)
       return FAILURE;

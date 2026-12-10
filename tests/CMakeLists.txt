@@ -3553,12 +3553,23 @@ dawn_add_unit_test(test_memory_consolidate
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# The memory store's insert helpers on a real schema: every column each writes,
+# insert-if-missing conflicts, the public creates unchanged, the alias-link core.
+dawn_add_unit_test(test_memory_db_insert
+   SOURCES test_memory_db_insert.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES}
+   LABEL   ci)
+
 # The memory import on a real schema: the merge rule, forget records, the
 # filter's tag, field bounds, pasted text, and rows as the create path writes them.
 dawn_add_unit_test(test_memory_import
    SOURCES test_memory_import.c test_memory_consolidate_stub.c
            ${MEMORY_CONSOLIDATE_TEST_SOURCES}
            ${SRC_ROOT}/src/memory/memory_import.c
+           ${SRC_ROOT}/src/memory/memory_import_parse.c
+           ${SRC_ROOT}/src/memory/memory_import_report.c
            ${SRC_ROOT}/src/memory/memory_db_import.c
            ${SRC_ROOT}/src/memory/memory_export.c
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
@@ -3769,6 +3780,7 @@ add_dependencies(test_memory_supersede_kinds models_toml_builtin)
 add_dependencies(test_memory_consolidate models_toml_builtin)
 add_dependencies(test_memory_consolidation_db models_toml_builtin)
 add_dependencies(test_memory_import models_toml_builtin)
+add_dependencies(test_memory_db_insert models_toml_builtin)
 add_dependencies(test_memory_extraction_run models_toml_builtin)
 if(ENABLE_WEBUI)
    add_dependencies(test_webui_memory_batches models_toml_builtin)

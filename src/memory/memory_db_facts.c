@@ -147,6 +147,23 @@ int memory_db_internal_fact_insert_locked(int user_id,
    } else {
       sqlite3_bind_null(stmt, 12);
    }
+   if (row->subject_entity_id > 0) {
+      sqlite3_bind_int64(stmt, 13, row->subject_entity_id);
+   } else {
+      sqlite3_bind_null(stmt, 13);
+   }
+   if (row->superseded_by > 0) {
+      sqlite3_bind_int64(stmt, 14, row->superseded_by);
+      sqlite3_bind_int(stmt, 15, row->superseded_kind);
+   } else {
+      sqlite3_bind_null(stmt, 14);
+      sqlite3_bind_int(stmt, 15, 0);
+   }
+   if (row->superseded_by > 0 && row->superseded_at > 0) {
+      sqlite3_bind_int64(stmt, 16, row->superseded_at);
+   } else {
+      sqlite3_bind_null(stmt, 16);
+   }
 
    int rc = sqlite3_step(stmt);
    sqlite3_reset(stmt);
