@@ -182,8 +182,8 @@ static bool header_out_is_logout(const char *data, size_t size) {
    return header_out_verb_in(data, size, kVerbs);
 }
 
-/* "UID MOVE" or "UID COPY": its answers carry COPYUID. */
-static bool header_out_is_copymove(const char *data, size_t size) {
+/* "UID <one of verbs>" (verbs of 4 or more letters, NULL-ended). */
+static bool header_out_uid_verb(const char *data, size_t size, const char *const *verbs) {
    size_t i = 0;
    while (i < size && !isspace((unsigned char)data[i]))
       i++; /* the tag */
@@ -199,12 +199,23 @@ static bool header_out_is_copymove(const char *data, size_t size) {
    i += sizeof(kUid) - 1;
    const char *verb = data + i;
    const size_t vlen = size - i;
-   static const char *const kVerbs[] = { "MOVE", "COPY" };
-   for (size_t v = 0; v < 2; v++) {
-      if (vlen > 4 && strncasecmp(verb, kVerbs[v], 4) == 0 && verb[4] == ' ')
+   for (size_t v = 0; verbs[v]; v++) {
+      const size_t n = strlen(verbs[v]);
+      if (vlen > n && strncasecmp(verb, verbs[v], n) == 0 && verb[n] == ' ')
          return true;
    }
    return false;
+}
+
+/* "UID MOVE" or "UID COPY": its answers carry COPYUID. */
+static bool header_out_is_copymove(const char *data, size_t size) {
+   static const char *const kVerbs[] = { "MOVE", "COPY", NULL };
+   return header_out_uid_verb(data, size, kVerbs);
+}
+
+static bool header_out_is_fetch(const char *data, size_t size) {
+   static const char *const kVerbs[] = { "FETCH", NULL };
+   return header_out_uid_verb(data, size, kVerbs);
 }
 
 static int email_debug_cb(CURL *handle,
@@ -218,6 +229,10 @@ static int email_debug_cb(CURL *handle,
       return 0;
 
    if (type == CURLINFO_HEADER_IN) {
+      /* A UID FETCH's whole answer, literals included (libcurl's custom-command
+       * path leaves a literal's octets out of the body it writes). */
+      if (ctx->capture && ctx->in_fetch && !ctx->capture->truncated)
+         curl_buffer_write_callback(data, 1, size, ctx->capture);
       /* The SELECT libcurl issues before a custom command reports the mailbox's
        * UIDVALIDITY.  Each SELECT going out resets it, so this is that mailbox's
        * epoch (the first value its answer reports), for pinning ids and cursors.
@@ -269,6 +284,7 @@ static int email_debug_cb(CURL *handle,
          ctx->exists = 0;
          ctx->exists_seen = false;
       }
+      ctx->in_fetch = header_out_is_fetch(data, size);
       ctx->in_copymove = header_out_is_copymove(data, size);
       ctx->copymove_tag[0] = '\0';
       if (ctx->in_copymove) {

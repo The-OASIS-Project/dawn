@@ -267,9 +267,16 @@ lose quotes and currency signs, with which Gmail matches nothing.
   one per read). IMAP sends `STATUS INBOX (UNSEEN)` on the list's own login before any
   mailbox is selected: RFC 3501 advises against STATUS on the selected mailbox. Gmail
   reads `labels/INBOX`. Searches don't carry counts.
-- **IMAP rows have no preview.** libcurl's custom-request FETCH passes response lines
-  through but discards literals, and message text comes back as a literal, so the
-  list can't read it on the same command.
+- **IMAP rows read the FETCH's literals from the debug stream.** libcurl's custom-request
+  FETCH writes response lines to the body but leaves out a literal's octets, which a
+  folded or 8-bit subject or name comes as, so those rows showed blank; and a literal's
+  own lines reach the body, so a sender's text could read as a row. The listing takes the
+  UID FETCH's answer from the debug callback instead (`dctx->capture`, only while that
+  command's answer comes in) and rewrites each literal as a quoted string, line breaks
+  dropped (`email_imap_inline_literals`) before reading rows. A literal over 16 KB comes
+  out as "" (that field blank). An answer past the cap falls back to the body, where only
+  each requested UID's first row is read, without its envelope: blank, never a sender's
+  words. Rows still carry no preview: the text would be another literal per message.
 - **The cursor is the client's and untrusted.** Its filter hash is deliberately
   unkeyed: it only says which request the cursor belongs to. Trust comes from
   rechecking at run time: every account id against the user's enabled accounts (again

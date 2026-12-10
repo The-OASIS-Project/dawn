@@ -616,6 +616,9 @@ static void test_addr_helpers(void) {
    char text[64];
    email_mime_header_text("=?UTF-8?B?SGVsbG8=?= world", text, sizeof(text));
    TEST_ASSERT_EQUAL_STRING("Hello world", text);
+   /* A raw 8-bit name (a listing's literal, Latin-1): valid UTF-8 out. */
+   email_mime_header_text("J\xF6rg", text, sizeof(text));
+   TEST_ASSERT_EQUAL_STRING("J\xC3\xB6rg", text);
 }
 
 /* =============================================================================

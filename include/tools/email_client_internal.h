@@ -167,9 +167,12 @@ bool email_imap_roles_get(const email_conn_t *conn, bool probe, email_imap_roles
 /**
  * @brief Rows (sender, subject, date, flags) for @p uids in @p folder, on
  *        @p curl's logged-in connection (email_client.c)
+ * @param dctx The instrument context attached to @p curl (non-NULL): its capture
+ *             reads the answer's literals
  * @return 0 with @p out_count rows (a UID that isn't there has none), or 1
  */
 int email_imap_fetch_summaries(CURL *curl,
+                               email_instrument_ctx_t *dctx,
                                const email_conn_t *conn,
                                const char *folder,
                                const uint32_t *uids,

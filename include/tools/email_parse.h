@@ -136,7 +136,8 @@ const char *email_imap_match_paren(const char *open);
  * strings — still RFC 2047-encoded if the sender encoded them — for the caller
  * to decode; from_addr is assembled plain as "mailbox@host".  A NIL field yields
  * an empty output.  A value delivered as an IMAP literal ({N}) — which libcurl's
- * custom-command path discards — is treated as unavailable (empty), never a
+ * custom-command path leaves out of the body; the listing inlines literals first
+ * (email_imap_inline_literals) — is treated as unavailable (empty), never a
  * misparse.  Returns true if an ENVELOPE was found and parsed through the subject
  * field; false if no ENVELOPE is present OR the envelope is malformed before the
  * subject (missing '(', or an unterminated date/subject).
@@ -169,9 +170,9 @@ bool email_parse_envelope(const char *seg,
  *
  * Each message is bounded at its item-list's matching ')' (quote-aware).  When
  * that paren never closes — the ENVELOPE carried an IMAP literal ({N}) the
- * transport discarded, dropping the rest of the line and jumping straight to the
- * next "* <seq> FETCH" — it RESYNCS to that next "* " (searched after the literal
- * marker so a "* " inside an earlier quoted field can't false-match), so a
+ * transport discarded (the listing's fallback; it inlines literals first), dropping the rest of the
+ * line and jumping straight to the next "* <seq> FETCH" — it RESYNCS to that next "* " (searched
+ * after the literal marker so a "* " inside an earlier quoted field can't false-match), so a
  * literal-bearing message never swallows the rest of the batch.  Every returned
  * pointer is strictly past @p p (forward progress guaranteed).
  *
@@ -185,6 +186,21 @@ const char *email_imap_next_fetch(const char *p,
                                   const char **out_seg,
                                   size_t *out_seg_len,
                                   uint32_t *out_uid);
+
+/* A literal longer than this (a sender's subject or name) is inlined as "". */
+#define EMAIL_IMAP_LITERAL_MAX (16 * 1024)
+
+/**
+ * @brief An IMAP reply with each literal ({N} CRLF and N octets, outside a quoted
+ *        string) rewritten as a quoted string: '"' and '\' escaped, CR, LF and
+ *        NUL dropped (which unfolds a folded header), so the reply's lines are
+ *        its own again and a string's text can't start a line
+ * @param in   The reply as the server sent it (@p len bytes)
+ * @param out  Receives it, NUL-terminated (@p cap bytes; 2 * @p len + 1 always fits)
+ * @return false when it can't be done whole (a literal running past @p len, or no
+ *         room); a literal over EMAIL_IMAP_LITERAL_MAX becomes ""
+ */
+bool email_imap_inline_literals(const char *in, size_t len, char *out, size_t cap);
 
 /**
  * @brief Select the @p wanted newest (largest) UIDs from an IMAP UID SEARCH response.

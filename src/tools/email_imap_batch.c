@@ -562,8 +562,9 @@ int email_imap_move_back(const email_conn_t *conn,
       }
       int got = 0;
       const bool fetched_ok = nb > 0 &&
-                              email_imap_fetch_summaries(curl, conn, grp->src_folder, back, nb,
-                                                         fetched, EMAIL_IMAP_MOVE_MAX, &got) == 0;
+                              email_imap_fetch_summaries(curl, &dctx, conn, grp->src_folder, back,
+                                                         nb, fetched, EMAIL_IMAP_MOVE_MAX,
+                                                         &got) == 0;
       first |= nb > 0 && !fetched_ok;
       if (fetched_ok) {
          for (int i = 0; i < grp->n; i++) {

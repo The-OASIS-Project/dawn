@@ -63,6 +63,9 @@
  * ============================================================================= */
 
 #define EMAIL_MAX_RESPONSE_SIZE (1024 * 1024) /* 1 MB cap on IMAP/SMTP responses */
+/* A listing row's raw envelope subject or name, before decoding: a long folded
+ * subject of encoded words, never cut mid-word (the decoded text is shorter). */
+#define EMAIL_ENVELOPE_RAW_MAX 1024
 
 /* IMAP per-op timeout budget (TOTAL transfer time: connect + TLS + LOGIN + the
  * command).  The default covers the cheap ops (SEARCH ALL/UNSEEN, ENVELOPE
@@ -310,11 +313,13 @@ static bool build_mailbox_url(const email_conn_t *conn,
 /* =============================================================================
  * Batch FETCH summaries for multiple UIDs
  *
- * One UID FETCH (FLAGS INTERNALDATE ENVELOPE) for the whole set.  All three
- * items are delivered INLINE (no IMAP literal), which matters twice over:
+ * One UID FETCH (FLAGS INTERNALDATE ENVELOPE) for the whole set.  This command
+ * and not a header fetch, twice over:
  *   1. libcurl's custom-command path (used for CUSTOMREQUEST) writes untagged
- *      response lines to us but DISCARDS literal octet blocks — so BODY[HEADER],
- *      which is a literal, can never be read this way.
+ *      response lines to the body but leaves out literal octets.  An ENVELOPE
+ *      string sent as a literal (a folded or 8-bit subject) is read from the
+ *      debug stream instead (the capture below); a whole BODY[HEADER] literal
+ *      would be too big for it.
  *   2. The only libcurl path that DOES stream a body literal is the URL form,
  *      but it issues plain BODY[...] (not BODY.PEEK), which marks messages
  *      \Seen — unacceptable for a digest that just lists mail.
@@ -384,7 +389,25 @@ static bool apply_fetch_metadata(const char *seg, email_summary_t *out) {
    return flags_found;
 }
 
+/* A row read from libcurl's body (the fallback): only a UID asked for, and only
+ * its first row, since a literal's lines can reach that body as rows. */
+static bool body_row_wanted(uint32_t uid,
+                            const uint32_t *uids,
+                            int uid_count,
+                            const email_summary_t *out,
+                            int count) {
+   bool asked = false;
+   for (int i = 0; i < uid_count && !asked; i++)
+      asked = uids[i] == uid;
+   for (int i = 0; asked && i < count; i++) {
+      if (out[i].uid == uid)
+         return false;
+   }
+   return asked;
+}
+
 static int batch_fetch_headers(CURL *curl,
+                               email_instrument_ctx_t *dctx,
                                const email_conn_t *conn,
                                const char *encoded_folder,
                                const uint32_t *uids,
@@ -419,26 +442,53 @@ static int batch_fetch_headers(CURL *curl,
    curl_buffer_init_with_max(&buf, EMAIL_MAX_RESPONSE_SIZE);
    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_buffer_write_callback);
    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
+   /* The answer as sent, literals included (see email_imap_inline_literals). */
+   curl_buffer_t raw;
+   curl_buffer_init_with_max(&raw, EMAIL_MAX_RESPONSE_SIZE);
+   dctx->capture = &raw;
 
    CURLcode res = curl_easy_perform(curl);
+   dctx->capture = NULL;
    if (res != CURLE_OK) {
       OLOG_WARNING("email: batch UID FETCH failed: %s", curl_easy_strerror(res));
       curl_buffer_free(&buf);
+      curl_buffer_free(&raw);
       return 1;
    }
    if (buf.truncated) {
       OLOG_WARNING("email: batch UID FETCH response exceeded %d byte cap; rejecting",
                    EMAIL_MAX_RESPONSE_SIZE);
       curl_buffer_free(&buf);
+      curl_buffer_free(&raw);
       return 1;
    }
+   /* The answer as sent, its literals inlined (none: read as is).  When that
+    * can't be done (an answer past the cap, no memory), the body libcurl wrote
+    * is read instead, and from it only each requested UID's first row, without
+    * its envelope: a literal's own lines reach that body, so its subject and
+    * sender show blank there, never a sender's words. */
+   const char *text = NULL;
+   char *inlined = NULL;
+   if (raw.data && !raw.truncated) {
+      if (!memmem(raw.data, raw.size, "}\r\n", 3)) {
+         text = raw.data;
+      } else {
+         inlined = malloc(2 * raw.size + 1);
+         if (inlined && email_imap_inline_literals(raw.data, raw.size, inlined, 2 * raw.size + 1)) {
+            text = inlined;
+         }
+      }
+   }
+   const bool from_body = text == NULL;
+   if (from_body)
+      text = buf.data;
 
    /* Parse the response, one "* <seq> FETCH (UID <uid> FLAGS (..) INTERNALDATE
     * ".." ENVELOPE (..))" untagged line per message.  email_imap_next_fetch
     * isolates each message (bounding it at its quote-aware matching ')', and
     * resyncing past a literal-truncated envelope so one bad message can't drop
     * the rest of the batch — see its contract). */
-   const char *p = buf.data;
+   const char *p = text;
    const char *seg_start = NULL;
    size_t seg_len = 0;
    uint32_t uid = 0;
@@ -449,6 +499,10 @@ static int batch_fetch_headers(CURL *curl,
          break;
       memcpy(seg, seg_start, seg_len);
       seg[seg_len] = '\0';
+      if (from_body && !body_row_wanted(uid, uids, uid_count, out, *out_count)) {
+         free(seg);
+         continue;
+      }
 
       email_summary_t *s = &out[*out_count];
       memset(s, 0, sizeof(*s));
@@ -458,17 +512,12 @@ static int batch_fetch_headers(CURL *curl,
       apply_fetch_metadata(seg, s);
 
       /* ENVELOPE -> subject + first From (RAW envelope strings are RFC 2047-
-       * encoded; decode them with the same word decoder the header path uses).
-       * A message whose ENVELOPE contains an IMAP literal ({N}) in a string
-       * field — a raw non-RFC2047 subject/name — loses that field (and the rest
-       * of its envelope): libcurl's custom-command path discards literal octets.
-       * Such a message keeps its date/flags/id and stays readable via `read`,
-       * but its subject/sender degrade cleanly to blank — never a wrong value. */
-      char subj_raw[256] = { 0 };
-      char fname_raw[256] = { 0 };
+       * encoded; decode them with the same word decoder the header path uses). */
+      char subj_raw[EMAIL_ENVELOPE_RAW_MAX] = { 0 };
+      char fname_raw[EMAIL_ENVELOPE_RAW_MAX] = { 0 };
       char faddr[256] = { 0 };
-      if (email_parse_envelope(seg, subj_raw, sizeof(subj_raw), fname_raw, sizeof(fname_raw), faddr,
-                               sizeof(faddr))) {
+      if (!from_body && email_parse_envelope(seg, subj_raw, sizeof(subj_raw), fname_raw,
+                                             sizeof(fname_raw), faddr, sizeof(faddr))) {
          /* As reading the message does: words decoded, invisible and
           * direction-changing characters dropped. */
          email_mime_header_text(subj_raw, s->subject, sizeof(s->subject));
@@ -480,11 +529,14 @@ static int batch_fetch_headers(CURL *curl,
       free(seg);
    }
 
+   free(inlined);
+   curl_buffer_free(&raw);
    curl_buffer_free(&buf);
    return 0;
 }
 
 int email_imap_fetch_summaries(CURL *curl,
+                               email_instrument_ctx_t *dctx,
                                const email_conn_t *conn,
                                const char *folder,
                                const uint32_t *uids,
@@ -496,7 +548,7 @@ int email_imap_fetch_summaries(CURL *curl,
    char encoded[EMAIL_IMAP_FOLDER_URL_MAX];
    if (!email_imap_url_encode_folder(folder, encoded, sizeof(encoded)))
       return 1;
-   return batch_fetch_headers(curl, conn, encoded, uids, n, out, max_out, out_count);
+   return batch_fetch_headers(curl, dctx, conn, encoded, uids, n, out, max_out, out_count);
 }
 
 bool email_imap_mailbox_url(const email_conn_t *conn,
@@ -986,8 +1038,8 @@ int email_fetch_recent(const email_conn_t *conn,
    }
 
    /* Step 2: batch-fetch headers (single round trip) */
-   int fetch_rc = batch_fetch_headers(curl, conn, encoded_folder, rev_uids, rev_count, out, max_out,
-                                      out_count);
+   int fetch_rc = batch_fetch_headers(curl, &dctx, conn, encoded_folder, rev_uids, rev_count, out,
+                                      max_out, out_count);
 
    email_instrument_op_done(conn->username, "recent", curl, &dctx);
    curl_easy_cleanup(curl);
@@ -1103,8 +1155,8 @@ int email_search(const email_conn_t *conn,
       return 1;
    }
 
-   int fetch_rc = batch_fetch_headers(curl, conn, encoded_folder, rev_uids, rev_count, out, max_out,
-                                      out_count);
+   int fetch_rc = batch_fetch_headers(curl, &dctx, conn, encoded_folder, rev_uids, rev_count, out,
+                                      max_out, out_count);
 
    email_instrument_op_done(conn->username, "search", curl, &dctx);
    curl_easy_cleanup(curl);

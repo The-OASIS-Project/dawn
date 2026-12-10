@@ -39,6 +39,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "core/curl_buffer.h"
 #include "tools/email_parse.h" /* email_copyuid_t */
 
 /**
@@ -79,6 +80,11 @@ typedef struct {
    bool in_copymove;
    char copymove_tag[16]; /* that command's tag: only its tagged reply, or untagged lines */
    email_copyuid_t *copyuid;
+   /* While set: every line answering a UID FETCH, as the server sent it (literals'
+    * octets included, which libcurl doesn't write to the body), appended here;
+    * bounded by the buffer's own cap (truncated then).  NULL: not wanted. */
+   curl_buffer_t *capture;
+   bool in_fetch; /* the last command sent was UID FETCH */
 } email_instrument_ctx_t;
 
 /**
