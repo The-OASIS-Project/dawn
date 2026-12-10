@@ -1135,6 +1135,7 @@ class Runner:
          self.busy.add(task_id)
          try:
             merge = await self.repos.merge_base(t["repo"], t["base"], task_id)
+            await self.refresh_reviewers()  # the run won't: base_updated is recorded here
          finally:
             self.busy.discard(task_id)
       added = min(budget_usd or self.cfg.task_budget_usd, self.cfg.task_budget_usd * 4)

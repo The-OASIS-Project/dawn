@@ -104,6 +104,9 @@ Agent SDK with your Claude plan" on support.claude.com before relying on it.
 
 List the repos the agent may work in under `[[repos]]` in
 `/usr/local/etc/agent-gateway/agent-gateway.toml`, then `sudo systemctl restart agent-gateway`.
+The installed config lists `dawn`, and `atlas` with `[reviewers]` pointing at its `claude-agents`,
+so a task in dawn runs DAWN's review with its agents before it reports (see "The repo's own
+review" above); remove `[reviewers]` to turn the agents off.
 Each repo's `check` lists files to check before publishing: path patterns (`**` any folders, `*`
 within one), each a string or `{ path = "...", why = "..." }`. A task that changes one has it named
 to the user before publishing, with its reason; nothing is blocked. Unset, it is `.github/**`,

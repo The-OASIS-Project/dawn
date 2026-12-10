@@ -44,7 +44,9 @@ REVIEW_INTRO = (
    "You are unattended: when the repository's rules call for a review of your work, run "
    "this procedure in its auto-fix mode before your report (fix what its triage says to "
    "fix, without waiting for a confirmation), and put its findings table in your report, "
-   "with each finding you didn't fix and why.\n\n")
+   "with each finding you didn't fix and why.  Where it leaves git to the developer, that "
+   "is for a developer at a terminal: here your commits are pre-approved (the start of "
+   "your instructions), so commit your work, and never push.\n\n")
 AGENTS_THERE = "The review agents it lists are available to the Agent tool by name."
 AGENTS_ABSENT = ("Its review agents aren't available here: review the change yourself through "
                  "each lens it lists.")
@@ -82,8 +84,12 @@ def agent_definition(text: str) -> tuple[str, AgentDefinition] | None:
    if not isinstance(name, str) or not name or not isinstance(description, str) or \
          not description or not body.strip():
       return None
+   # "A, B" or "[A, B]"; empty (a YAML block list this parser doesn't read)
+   # inherits the agent's tools rather than leaving none.
    tools = meta.get("tools")
-   tools = [t.strip() for t in tools.split(",") if t.strip()] if isinstance(tools, str) else None
+   tools = [t.strip().strip("'\"") for t in tools.strip("[]").split(",") if t.strip()] \
+      if isinstance(tools, str) else None
+   tools = tools or None
    return name, AgentDefinition(description=description, prompt=body.strip(), tools=tools)
 
 

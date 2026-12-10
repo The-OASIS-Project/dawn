@@ -2685,6 +2685,10 @@ def test_agent_definition_keeps_only_what_narrows():
    assert d.tools == ["Read", "Grep"]
    assert d.model is None and d.memory is None and d.mcpServers is None
    assert reviewers.agent_definition("---\nname: x\n---\nno description") is None
+   for form, want in (("[Read, Grep]", ["Read", "Grep"]), ("['Read', 'Grep']", ["Read", "Grep"]),
+                      ("", None)):
+      f = AGENT_FILE.replace("tools: Read, Grep", "tools: " + form)
+      assert reviewers.agent_definition(f)[1].tools == want   # empty inherits, never none
    assert reviewers.agent_definition("# README, no frontmatter") is None
    assert reviewers.split_frontmatter("no frontmatter") == ({}, "no frontmatter")
 
@@ -2711,6 +2715,7 @@ def test_review_procedure_and_its_agents_join_the_run(store):
    system = opts.system_prompt["append"]
    assert "auto-fix mode" in system and system.endswith("Run **security-auditor**.")
    assert "available to the Agent tool" in system
+   assert "commits are pre-approved" in system and "never push" in system
    assert "allowed-tools" not in system               # its frontmatter is never read
    assert list(opts.agents) == ["security-auditor"]   # only what it lists, in bold
    r.cfg.reviewer_agents = None                       # no agents: the intro says so
