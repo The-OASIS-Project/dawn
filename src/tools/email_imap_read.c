@@ -77,9 +77,11 @@ static int read_headers_only(CURL *curl,
    char cmd[64];
    snprintf(cmd, sizeof(cmd), "UID FETCH %u (ENVELOPE)", uid);
    curl_buffer_t buf;
+   const int selects_before = dctx->select_seen;
    const CURLcode res = email_imap_run_command(curl, dctx, conn, "read", cmd, true, &buf);
    if (res != CURLE_OK || !buf.data) {
-      *err = res == CURLE_OK ? EMAIL_ERR_NOT_FOUND : email_err_from_curl(res);
+      *err = res == CURLE_OK ? EMAIL_ERR_NOT_FOUND
+                             : email_imap_failure(res, selects_before, dctx, EMAIL_ERR_NOT_FOUND);
       curl_buffer_free(&buf);
       return 1;
    }
@@ -153,10 +155,13 @@ int email_read_message(const email_conn_t *conn,
     * message is marked unread again right after (see the restore below). */
    int seen_before = EMAIL_IMAP_UID_ABSENT;
    if (opts->mark != EMAIL_MARK_AS_BACKEND) {
+      const int selects_before = dctx.select_seen;
       const CURLcode sres = email_imap_seen_state(curl, &dctx, conn, folder_url, uid, true,
                                                   &seen_before);
       if (sres != CURLE_OK || seen_before == EMAIL_IMAP_UID_ABSENT) {
-         *err = sres != CURLE_OK ? email_err_from_curl(sres) : EMAIL_ERR_NOT_FOUND;
+         *err = sres != CURLE_OK
+                    ? email_imap_failure(sres, selects_before, &dctx, EMAIL_ERR_NOT_FOUND)
+                    : EMAIL_ERR_NOT_FOUND;
          email_instrument_op_done(conn->username, "read", curl, &dctx);
          curl_easy_cleanup(curl);
          return 1;
@@ -187,6 +192,7 @@ int email_read_message(const email_conn_t *conn,
       curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, read_sink_write);
       curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
 
+      const int selects_before = dctx.select_seen;
       const CURLcode res = email_instrument_perform(curl, &dctx, conn->username, "read");
       if (res == CURLE_OK && sink.buf.size > 0) {
          raw_cut = partial && sink.buf.size >= cap;
@@ -201,15 +207,20 @@ int email_read_message(const email_conn_t *conn,
          break;
       } else {
          curl_buffer_free(&sink.buf);
-         *err = email_err_from_curl(res);
+         /* Its folder refused (renamed or removed: the message isn't there; or
+          * locked for now), which libcurl reports as a refused login: no second
+          * fetch either way. */
+         *err = email_imap_failure(res, selects_before, &dctx, EMAIL_ERR_NOT_FOUND);
+         const bool folder_gone = email_imap_select_failed(res == CURLE_LOGIN_DENIED,
+                                                           selects_before, dctx.select_seen);
          /* A server that refused PARTIAL gets the plain fetch.  libcurl reports
           * that refusal as it reports a missing message (no FETCH answer); the
           * server's tagged NO/BAD tells them apart, so a missing message costs
           * one command.  Not a login denial (a second fetch would log in again,
           * the burst the instrumented perform guards against), not a cancel. */
          const bool refused = dctx.last_reject[0] != '\0';
-         if (*err == EMAIL_ERR_AUTH_FAILED || *err == EMAIL_ERR_CANCELLED || !partial ||
-             (*err == EMAIL_ERR_NOT_FOUND && !refused)) {
+         if (folder_gone || *err == EMAIL_ERR_AUTH_FAILED || *err == EMAIL_ERR_CANCELLED ||
+             !partial || (*err == EMAIL_ERR_NOT_FOUND && !refused)) {
             OLOG_ERROR("email: IMAP FETCH uid=%u failed: %s", uid, curl_easy_strerror(res));
             break;
          }

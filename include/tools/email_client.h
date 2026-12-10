@@ -60,7 +60,12 @@ typedef struct {
 
 /**
  * @brief Fetch recent emails from an IMAP folder, sorted newest-first.
- * @param folder       IMAP folder name (e.g. "INBOX", "[Gmail]/Sent Mail")
+ * @param folder       IMAP folder name (e.g. "INBOX", "[Gmail]/Sent Mail"), @p folder_size
+ *                     bytes; with @p role, replaced by the server's own folder for it
+ * @param role         NULL, or what @p folder stands for ("sent", "spam", "drafts",
+ *                     "trash", "archive", "all"): the folder the server marks or names
+ *                     for it, learned on this listing's login when not cached; else
+ *                     @p folder stays
  * @param unread_only  If true, only fetch unread (UNSEEN) emails
  * @param page         Optional paging cursor (NULL = first page, no cursor out)
  * @param inbox_unseen Optional: the INBOX's unread count, asked on the same
@@ -70,7 +75,9 @@ typedef struct {
  * @return 0 on success, 1 on failure (page->stale set when the cursor's epoch changed)
  */
 int email_fetch_recent(const email_conn_t *conn,
-                       const char *folder,
+                       char *folder,
+                       size_t folder_size,
+                       const char *role,
                        int count,
                        bool unread_only,
                        email_imap_page_t *page,
@@ -105,7 +112,7 @@ int email_read_message(const email_conn_t *conn,
 
 /**
  * @brief Search emails by criteria in an IMAP folder.
- * @param folder  IMAP folder name (e.g. "INBOX", "[Gmail]/Sent Mail")
+ * @param folder  IMAP folder name, @p folder_size bytes; @p role as for email_fetch_recent
  * @param err     Why it failed (may be NULL): EMAIL_ERR_AUTH_FAILED for a refused
  *                login, EMAIL_ERR_TIMEOUT for a search that ran out of time
  *                (typically a large mailbox with no server-side full-text index,
@@ -113,7 +120,9 @@ int email_read_message(const email_conn_t *conn,
  * @return 0 on success, 1 on failure
  */
 int email_search(const email_conn_t *conn,
-                 const char *folder,
+                 char *folder,
+                 size_t folder_size,
+                 const char *role,
                  const email_search_params_t *params,
                  email_imap_page_t *page,
                  email_summary_t *out,
@@ -284,13 +293,5 @@ int email_imap_move_back(const email_conn_t *conn,
                          email_imap_undo_group_t *groups,
                          int ngroups,
                          email_err_t *err);
-
-/**
- * @brief The folder the server marks \All (all of the user's mail), from the
- *        cached folder roles (probed on a login of its own when not cached;
- *        a failed probe isn't retried for 5 minutes)
- * @return false when none is marked (or it couldn't be learned): @p out is ""
- */
-bool email_imap_all_mail_folder(const email_conn_t *conn, char *out, size_t size);
 
 #endif /* EMAIL_CLIENT_H */

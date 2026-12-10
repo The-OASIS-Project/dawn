@@ -50,7 +50,11 @@
 typedef struct {
    char last_reject[256]; /* most recent tagged "NO"/"BAD"/"BYE" server line, sanitized + trimmed */
    int login_seen;        /* on-wire LOGIN/AUTHENTICATE commands sent (ground-truth login count) */
-   int retries;           /* guarded retries taken this op (each adds one extra on-wire login) */
+   /* SELECT/EXAMINE commands sent.  libcurl sends one only after the login succeeded,
+    * so a login-denied perform that sent one was refused at the folder
+    * (email_imap_select_failed). */
+   int select_seen;
+   int retries; /* guarded retries taken this op (each adds one extra on-wire login) */
    /* Mailbox epoch from the SELECT/EXAMINE response's "* OK [UIDVALIDITY n]" (0 =
     * not seen).  LOAD-BEARING for IMAP paging, not just diagnostics: the paging
     * cursor pins this epoch (email_client.c), so the capture must stay attached
@@ -66,6 +70,9 @@ typedef struct {
     * each one's own; libcurl sends no SELECT for the mailbox already selected, and the
     * values captured for it then still apply. */
    bool in_select;
+   /* The last command sent was LOGOUT: its "* BYE" is expected and isn't kept in
+    * last_reject, where it would hide the refusal that came before it. */
+   bool in_logout;
    /* The last command sent was UID MOVE or UID COPY: its answers may carry COPYUID,
     * recorded into copyuid when the op set it (NULL: not wanted).  Same trust rule
     * as in_select: only lines answering that command count. */

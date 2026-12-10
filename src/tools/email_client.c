@@ -559,6 +559,17 @@ bool email_imap_mailbox_url(const email_conn_t *conn,
 /* One custom command on the already-configured handle, reply into @p buf
  * (caller frees).  Uses the breaker-aware perform only for the op's first,
  * auth-bearing command. */
+email_err_t email_imap_failure(CURLcode res,
+                               int selects_before,
+                               const email_instrument_ctx_t *dctx,
+                               email_err_t folder_err) {
+   if (!email_imap_select_failed(res == CURLE_LOGIN_DENIED, selects_before, dctx->select_seen))
+      return email_err_from_curl(res);
+   /* The folder refused it: a passing refusal (a mailbox lock) is worth a retry,
+    * any other means the folder isn't there. */
+   return email_imap_reject_temporary(dctx->last_reject) ? EMAIL_ERR_UNREACHABLE : folder_err;
+}
+
 CURLcode email_imap_run_command(CURL *curl,
                                 email_instrument_ctx_t *dctx,
                                 const email_conn_t *conn,
@@ -845,8 +856,59 @@ static int imap_windowed_search(CURL *curl,
  * Public API: Fetch Recent
  * ============================================================================= */
 
+static bool validate_imap_folder_char(const char *name);
+
+/* The folder a listing selects, URL-encoded: @p folder ("" = INBOX), or for
+ * @p role the server's own folder for it, which then replaces @p folder (looked
+ * up on @p curl's login, so it costs no login of its own; *from_role says so). */
+static bool listing_folder(CURL *curl,
+                           email_instrument_ctx_t *dctx,
+                           const email_conn_t *conn,
+                           char *folder,
+                           size_t folder_size,
+                           const char *role,
+                           char *encoded,
+                           size_t encoded_size,
+                           bool *from_role,
+                           email_err_t *err) {
+   *from_role = false;
+   if (!folder[0])
+      snprintf(folder, folder_size, "INBOX");
+   if (role) {
+      char found[EMAIL_IMAP_ROLE_FOLDER_MAX];
+      *err = email_imap_role_on(curl, dctx, conn, role, found, sizeof(found));
+      if (*err != EMAIL_ERR_NONE)
+         return false;
+      /* Only a name its ids can be read and moved by (the same allow-list). */
+      if (found[0] && strlen(found) < folder_size && validate_imap_folder_char(found)) {
+         snprintf(folder, folder_size, "%s", found);
+         *from_role = true;
+      }
+   }
+   if (!email_imap_url_encode_folder(folder, encoded, encoded_size)) {
+      *err = EMAIL_ERR_FAILED;
+      return false;
+   }
+   return true;
+}
+
+/* Why a listing failed; a role's folder (from the cached roles) that's gone
+ * drops them, so the next listing looks again. */
+static email_err_t listing_failure(const email_conn_t *conn,
+                                   bool from_role,
+                                   CURLcode res,
+                                   int selects_before,
+                                   const email_instrument_ctx_t *dctx) {
+   const email_err_t e = email_imap_failure(res, selects_before, dctx, EMAIL_ERR_FOLDER_MISSING);
+   if (e == EMAIL_ERR_FOLDER_MISSING && from_role)
+      email_imap_roles_forget(conn);
+   return e;
+}
+
 int email_fetch_recent(const email_conn_t *conn,
-                       const char *folder,
+                       char *folder,
+                       size_t folder_size,
+                       const char *role,
                        int count,
                        bool unread_only,
                        email_imap_page_t *page,
@@ -871,22 +933,21 @@ int email_fetch_recent(const email_conn_t *conn,
    if (count <= 0)
       count = EMAIL_MAX_RECENT_DEFAULT;
 
-   if (!folder || !folder[0])
-      folder = "INBOX";
-
-   char encoded_folder[EMAIL_IMAP_FOLDER_URL_MAX];
-   if (!email_imap_url_encode_folder(folder, encoded_folder, sizeof(encoded_folder))) {
-      if (err)
-         *err = EMAIL_ERR_FAILED;
-      return 1;
-   }
-
    CURL *curl = email_imap_handle_create(conn);
    if (!curl)
       return 1;
 
    email_instrument_ctx_t dctx;
    email_instrument_attach(curl, &dctx);
+
+   char encoded_folder[EMAIL_IMAP_FOLDER_URL_MAX];
+   bool from_role = false;
+   if (!listing_folder(curl, &dctx, conn, folder, folder_size, role, encoded_folder,
+                       sizeof(encoded_folder), &from_role, err)) {
+      email_instrument_op_done(conn->username, "recent", curl, &dctx);
+      curl_easy_cleanup(curl);
+      return 1;
+   }
 
    /* The INBOX's unread count rides the same login, asked before any mailbox
     * is selected on this connection.  A server that doesn't answer it leaves
@@ -920,10 +981,11 @@ int email_fetch_recent(const email_conn_t *conn,
    uint32_t rev_uids[EMAIL_MAX_FETCH_RESULTS];
    int rev_count = 0;
    CURLcode res = CURLE_OK;
+   const int selects_before = dctx.select_seen;
    if (imap_windowed_search(curl, &dctx, conn, "recent", unread_only ? " UNSEEN" : "", page, count,
                             EMAIL_IMAP_TIMEOUT_SEC, rev_uids, &rev_count, &res) != 0) {
       if (res != CURLE_OK)
-         *err = email_err_from_curl(res);
+         *err = listing_failure(conn, from_role, res, selects_before, &dctx);
       email_instrument_op_done(conn->username, "recent", curl, &dctx);
       curl_easy_cleanup(curl);
       return 1;
@@ -948,7 +1010,9 @@ int email_fetch_recent(const email_conn_t *conn,
  * ============================================================================= */
 
 int email_search(const email_conn_t *conn,
-                 const char *folder,
+                 char *folder,
+                 size_t folder_size,
+                 const char *role,
                  const email_search_params_t *params,
                  email_imap_page_t *page,
                  email_summary_t *out,
@@ -965,22 +1029,21 @@ int email_search(const email_conn_t *conn,
    if (max_out > EMAIL_MAX_FETCH_RESULTS)
       max_out = EMAIL_MAX_FETCH_RESULTS;
 
-   if (!folder || !folder[0])
-      folder = "INBOX";
-
-   char encoded_folder[EMAIL_IMAP_FOLDER_URL_MAX];
-   if (!email_imap_url_encode_folder(folder, encoded_folder, sizeof(encoded_folder))) {
-      if (err)
-         *err = EMAIL_ERR_FAILED;
-      return 1;
-   }
-
    CURL *curl = email_imap_handle_create(conn);
    if (!curl)
       return 1;
 
    email_instrument_ctx_t dctx;
    email_instrument_attach(curl, &dctx);
+
+   char encoded_folder[EMAIL_IMAP_FOLDER_URL_MAX];
+   bool from_role = false;
+   if (!listing_folder(curl, &dctx, conn, folder, folder_size, role, encoded_folder,
+                       sizeof(encoded_folder), &from_role, err)) {
+      email_instrument_op_done(conn->username, "search", curl, &dctx);
+      curl_easy_cleanup(curl);
+      return 1;
+   }
 
    /* Content SEARCH (TEXT/BODY) can brute-force-scan the whole mailbox on a
     * server without an FTS index — give it a larger budget than the cheap ops'
@@ -1036,10 +1099,11 @@ int email_search(const email_conn_t *conn,
       curl_easy_cleanup(curl);
       return 1;
    }
+   const int selects_before = dctx.select_seen;
    if (imap_windowed_search(curl, &dctx, conn, "search", search_cmd, page, max_out,
                             EMAIL_IMAP_SEARCH_TIMEOUT_SEC, rev_uids, &rev_count, &res) != 0) {
       if (res != CURLE_OK)
-         *err = email_err_from_curl(res);
+         *err = listing_failure(conn, from_role, res, selects_before, &dctx);
       email_instrument_op_done(conn->username, "search", curl, &dctx);
       curl_easy_cleanup(curl);
       return 1;

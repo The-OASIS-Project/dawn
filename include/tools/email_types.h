@@ -141,7 +141,7 @@ typedef enum {
    EMAIL_ERR_RATE_LIMITED,      /* the provider asked us to slow down */
    EMAIL_ERR_NOT_FOUND,         /* no such message */
    EMAIL_ERR_READ_ONLY,         /* the account is read-only in DAWN */
-   EMAIL_ERR_FOLDER_MISSING,    /* no folder for the role (archive) */
+   EMAIL_ERR_FOLDER_MISSING,    /* no folder for the role (archive), or a listed folder gone */
    EMAIL_ERR_NO_TRASH,          /* no Trash folder */
    EMAIL_ERR_NO_ACCOUNT,        /* the user has no enabled email account */
    EMAIL_ERR_ACCOUNT_NOT_FOUND, /* no enabled account by that name */

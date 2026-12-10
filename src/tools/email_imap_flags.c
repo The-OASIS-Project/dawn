@@ -150,15 +150,13 @@ static void set_seen_folder(CURL *curl,
    char cmd[sizeof(set) + 48];
    snprintf(cmd, sizeof(cmd), "UID STORE %s %sFLAGS (\\Seen)", set, seen ? "+" : "-");
    curl_buffer_t buf;
-   const int logins_before = dctx->login_seen;
+   const int selects_before = dctx->select_seen;
    CURLcode res = email_imap_run_command(curl, dctx, conn, "flags", cmd, false, &buf);
    curl_buffer_free(&buf);
    if (res != CURLE_OK) {
       /* A folder deleted or renamed elsewhere, or a mailbox rebuilt since the
        * ids were issued (the pinned SELECT fails): its messages aren't there. */
-      b->err = email_imap_select_failed(res == CURLE_LOGIN_DENIED, logins_before, dctx->login_seen)
-                   ? EMAIL_ERR_NOT_FOUND
-                   : email_err_from_curl(res);
+      b->err = email_imap_failure(res, selects_before, dctx, EMAIL_ERR_NOT_FOUND);
       return;
    }
    /* What the server now holds, for each UID: a missing one isn't there. */

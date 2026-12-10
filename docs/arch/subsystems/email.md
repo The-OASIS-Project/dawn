@@ -276,7 +276,12 @@ lose quotes and currency signs, with which Gmail matches nothing.
 `email_service_move.c` moves up to 50 messages of one account per call, to the
 folder the server marks for the role (`\Trash`, `\Archive`; `\All` on Gmail), or
 else a known name at the top of the user's folders (`email_imap_move.c` finds and
-caches the roles). It never uses another user's or a shared namespace.
+caches the roles). It never uses another user's or a shared namespace. The same
+roles (with `\Sent`, `\Drafts`, `\Junk`) give a listing's folder names on a generic
+IMAP server: "sent", "spam", "drafts", "trash", "archive" and "all" list the server's
+own folder for them (cPanel's `INBOX.Sent`, `INBOX.spam`), the usual name as fallback,
+looked up on the listing's own login when not cached (`email_imap_role_on`) and again
+after one turns out gone.
 
 - **IMAP ids are pinned.** An id is `folder:uid.v`, `v` the mailbox's UIDVALIDITY,
   and every SELECT for it carries `;UIDVALIDITY=v`: a mailbox rebuilt since the id
@@ -294,10 +299,14 @@ caches the roles). It never uses another user's or a shared namespace.
   carrying CRLF and `* OK [COPYUID ...]` in a FETCH could say where messages went.
   UIDVALIDITY is read by the same rule, only while a SELECT's answer comes in.
 - **A refused SELECT looks like a refused login.** libcurl reports a SELECT the
-  server refuses (a folder that's gone) as `CURLE_LOGIN_DENIED`. On a connection
-  already logged in no LOGIN goes out, so an unchanged on-wire login count across
-  the command means it was the folder (`email_imap_select_failed`): that group's ids
-  are NOT_FOUND, not an auth failure.
+  server refuses (a folder that's gone) as `CURLE_LOGIN_DENIED`, and then logs out
+  (whose `* BYE` isn't kept as the refusal). It sends a SELECT only once the login
+  succeeded, so a SELECT sent during the command means it was the folder
+  (`email_imap_select_failed`, counted by the instrument): that group's ids are
+  NOT_FOUND, a `read` of one is NOT_FOUND, and a listing of a folder that isn't there
+  is FOLDER_MISSING (the tool says so and points at `folders`), never an auth failure
+  or a counted login denial.  A refusal marked passing (`[INUSE]`, `[UNAVAILABLE]`: a
+  mailbox lock) is UNREACHABLE instead, worth a retry (`email_imap_failure`).
 - **Gmail** (`gmail_move.c`): per message, labels read first (already there, or
   an archive from Trash/Spam, is answered without moving), paced to 40 calls a
   second per account from one bucket the tool and the panel share (Gmail takes no

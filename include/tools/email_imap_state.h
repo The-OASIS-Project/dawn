@@ -60,14 +60,23 @@ size_t email_imap_uid_set(const uint32_t *uids, int n, char *out, size_t out_siz
  * @brief Whether a perform that failed with libcurl's login-denied code was a
  *        refused SELECT (the folder) rather than a refused login
  *
- * libcurl reports both the same way.  On an already logged-in connection no
- * LOGIN goes out, so an unchanged login count means the SELECT was refused.
+ * libcurl reports both the same way, and sends a SELECT only once the login
+ * succeeded: a SELECT sent during the perform means the folder was refused, on
+ * a new connection as on a reused one.
  *
- * @param login_denied  the perform returned CURLE_LOGIN_DENIED
- * @param logins_before on-wire LOGIN/AUTHENTICATE count before the perform
- * @param logins_after  the same count after it
+ * @param login_denied   the perform returned CURLE_LOGIN_DENIED
+ * @param selects_before SELECT/EXAMINE commands sent before the perform (select_seen)
+ * @param selects_after  the same count after it
  */
-bool email_imap_select_failed(bool login_denied, int logins_before, int logins_after);
+bool email_imap_select_failed(bool login_denied, int selects_before, int selects_after);
+
+/**
+ * @brief Whether a refused command's tagged reply says the refusal is passing
+ *        (RFC 5530 [UNAVAILABLE], [INUSE], [SERVERBUG], [LIMIT]: a mailbox lock, a
+ *        busy server), not that the folder is missing
+ * @param reject The server's tagged reply (email_instrument_ctx_t.last_reject); NULL is no
+ */
+bool email_imap_reject_temporary(const char *reject);
 
 #ifdef __cplusplus
 }

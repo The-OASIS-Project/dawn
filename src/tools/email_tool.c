@@ -464,6 +464,14 @@ static char *err_error(int rc,
             return strdup(TOOL_RESULT_ERROR_MARK
                           "Error: the mail provider asked us to slow down. Wait a minute "
                           "before trying again.");
+         case EMAIL_ERR_FOLDER_MISSING: {
+            char buf[256];
+            snprintf(buf, sizeof(buf),
+                     TOOL_RESULT_ERROR_MARK "Error: there's no folder named '%.80s' on that "
+                                            "account. Call action 'folders' for its folders.",
+                     folder && folder[0] ? folder : "INBOX");
+            return strdup(buf);
+         }
          default:
             break;
       }
