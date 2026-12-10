@@ -66,6 +66,25 @@ static void test_rfc822_no_dow(void) {
                            email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 EST (Eastern)"));
 }
 
+/* PDT is -0700: 1773397800 + 25200 = 1773423000. */
+static void test_rfc822_obs_zone_pdt(void) {
+   TEST_ASSERT_EQUAL_INT64(1773423000, email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 PDT"));
+}
+
+/* Zone names match case-insensitively: a lowercase "gmt" is still UTC.  On a
+ * UTC host "gmt" alone would also pass through the local-time fallback, so
+ * "est" checks the match itself. */
+static void test_rfc822_obs_zone_lowercase(void) {
+   TEST_ASSERT_EQUAL_INT64(1773397800, email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 gmt"));
+   TEST_ASSERT_EQUAL_INT64(1773415800, email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 est"));
+}
+
+/* A comment may follow the zone name with no space between them. */
+static void test_rfc822_obs_zone_comment_no_space(void) {
+   TEST_ASSERT_EQUAL_INT64(1773415800,
+                           email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 EST(Eastern)"));
+}
+
 static void test_rfc822_null_and_empty(void) {
    TEST_ASSERT_EQUAL_INT64(0, email_parse_rfc822_date(NULL));
    TEST_ASSERT_EQUAL_INT64(0, email_parse_rfc822_date(""));
@@ -982,6 +1001,9 @@ int main(void) {
    RUN_TEST(test_rfc822_positive_offset);
    RUN_TEST(test_rfc822_negative_offset);
    RUN_TEST(test_rfc822_no_dow);
+   RUN_TEST(test_rfc822_obs_zone_pdt);
+   RUN_TEST(test_rfc822_obs_zone_lowercase);
+   RUN_TEST(test_rfc822_obs_zone_comment_no_space);
    RUN_TEST(test_rfc822_null_and_empty);
    RUN_TEST(test_rfc822_garbage_returns_zero);
    RUN_TEST(test_internaldate_utc);
