@@ -169,6 +169,11 @@ class FakeRepos:
    async def claude_md(self, name, base):
       return "Commits need the developer's OK."
 
+   pr_template = None  # the repo's pull request template, as base_file reads it
+
+   async def base_file(self, name, base, path, cap):
+      return self.pr_template if path == ".github/pull_request_template.md" else None
+
    async def remove(self, task_id):
       pass
 
@@ -2166,6 +2171,24 @@ def test_repo_claude_md_comes_from_the_mirror(tmp_path):
    assert asyncio.run(repos.claude_md("r", "main")) == "Run make test.\n"
 
 
+def test_repo_file_from_the_base_within_its_cap(tmp_path):
+   """The pull request template: read from the mirror's base branch, not past
+   its cap, and nothing when the repo has none."""
+   src = tmp_path / "src"
+   (src / ".github").mkdir(parents=True)
+   git("init", "-q", "-b", "main", cwd=src)
+   (src / ".github/pull_request_template.md").write_text("## Why\n")
+   git("add", ".", cwd=src)
+   git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "init", cwd=src)
+   repos = Repos({"r": {"url": str(src), "base": "main"}}, str(tmp_path / "m"), "/w", [],
+                 "/h", "/g")
+   asyncio.run(repos.refresh("r"))
+   path = ".github/pull_request_template.md"
+   assert asyncio.run(repos.base_file("r", "main", path, 100)) == "## Why\n"
+   assert asyncio.run(repos.base_file("r", "main", path, 3)) is None      # over its cap
+   assert asyncio.run(repos.base_file("r", "main", "nope.md", 100)) is None
+
+
 def test_agent_runs_on_the_floor_alone(store):
    """No settings from the repo or the agent's home: the repo's rules come in
    through the instructions instead."""
@@ -2477,12 +2500,12 @@ def test_agent_writes_the_pull_request_once_per_head(store, monkeypatch):
    t = store.task("t1")
    assert t["status"] == st.COMPLETED
    opts = asked[0]
-   assert opts.fork_session and opts.max_turns == 1 and not hasattr(opts, "tools")
+   assert opts.fork_session and opts.max_turns == 2 and not hasattr(opts, "tools")
    assert opts.permission_mode == "default"            # no edit goes through unasked
    assert json.loads(opts.settings)["sandbox"]["autoAllowBashIfSandboxed"] is False  # nor Bash
    denied = asyncio.run(opts.can_use_tool("Read", {}, None))  # it answers, doesn't work
    assert "pull request text only" in denied.message
-   assert asked[1] == rmod.PR_ASK
+   assert asked[1] == rmod.PR_ASK and "no tools in this turn" in asked[1]
    assert (t["pr_title"], t["pr_head"]) == ("Fix the parser", "abcdef1234567890")
    assert rmod.pr_body(t).startswith("Fixes the parser.") and rmod.pr_body(t).endswith(
       "Made by a coding agent for DAWN.")
@@ -2497,6 +2520,14 @@ def test_agent_writes_the_pull_request_once_per_head(store, monkeypatch):
    t = store.task("t1")
    assert t["status"] == st.COMPLETED and t["pr_title"] is None  # the old one doesn't fit
    assert rmod.pr_body(t).startswith("Did it; tests pass.")      # the report describes it
+   # A repo with a pull request template: the agent is asked to follow it.
+   reply["fail"] = False
+   r.repos.head = "2222222222222222"
+   r.repos.pr_template = "## Why\n<!-- what was wrong -->\n## Tests\n"
+   asyncio.run(r.finish("t1", report))
+   ask = asked[-1]
+   assert ask.startswith(rmod.PR_ASK_HEAD) and ask.endswith(r.repos.pr_template)
+   assert "following what its HTML comments" in ask and "## Changes" not in ask
 
 
 def test_cancel_stops_the_pull_request_turn(store):

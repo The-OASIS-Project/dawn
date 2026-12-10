@@ -347,15 +347,25 @@ class Repos:
             log.warning("task %s: submodules not fetched: %s", task_id, e or "timed out")
       return w
 
-   async def claude_md(self, name: str, base: str) -> str | None:
-      """The repo's CLAUDE.md as the base branch has it (from the mirror, so
-      nothing the agent writes during the task changes its rules), or None."""
-      rev = f"refs/heads/{base}:CLAUDE.md"
+   async def base_file(self, name: str, base: str, path: str, cap: int) -> str | None:
+      """A file of the repo as the base branch has it (from the mirror, so
+      nothing the agent writes during the task changes it), or None when it is
+      absent, empty or over @cap bytes (that one logged)."""
+      rev = f"refs/heads/{base}:{path}"
       m = self.mirror(name)
       size = await self.size_of(m, rev)
-      if size == 0 or size > CLAUDE_MD_CAP:
+      if size > cap:
+         log.warning("%s: %s is %d bytes, over %d: not read", name, path, size, cap)
+      if size == 0 or size > cap:
          return None
-      return (await run(["git", "-C", m, "cat-file", "blob", rev])).decode(errors="replace")
+      try:
+         return (await run(["git", "-C", m, "cat-file", "blob", rev])).decode(errors="replace")
+      except GitError:  # not a file after all, or the ref moved: read as absent
+         return None
+
+   async def claude_md(self, name: str, base: str) -> str | None:
+      """The repo's CLAUDE.md as the base branch has it: its rules."""
+      return await self.base_file(name, base, "CLAUDE.md", CLAUDE_MD_CAP)
 
    # --- after the agent runs --------------------------------------------
 

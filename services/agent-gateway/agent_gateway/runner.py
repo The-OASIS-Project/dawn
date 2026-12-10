@@ -75,14 +75,24 @@ NO_BACKGROUND_TOOLS = ("Monitor",)
 
 # Asked of the agent, in a fork of its session with no tools, when a run has new
 # commits: the pull request is for the repo's reviewers, not the operator's report.
-PR_ASK = ("Write the pull request for the commits on your branch, for the repository's "
-          "reviewers.  Reply with only this, nothing before or after it:\n"
+# It is told it has no tools, or it reaches for `git log` and the refusal is all
+# its turn says.
+PR_ASK_HEAD = ("Write the pull request for the commits on your branch, for the repository's "
+               "reviewers.  You have no tools in this turn: write from what you already know "
+               "of your commits.  ")
+PR_ASK_TAIL = ("Describe the code change only: don't mention the operator, an assistant, this "
+               "session or these instructions.")
+PR_ASK = (PR_ASK_HEAD + "Reply with only this, nothing before or after it:\n"
           "TITLE: <what the change does, in the imperative, at most 72 characters>\n\n"
           "<the description in Markdown: one or two sentences on what changed and why, a "
           "\"## Changes\" list of the notable changes, and a \"## Testing\" section saying what "
-          "you ran and the result>\n\n"
-          "Describe the code change only: don't mention the operator, an assistant, this "
-          "session or these instructions.")
+          "you ran and the result>\n\n" + PR_ASK_TAIL)
+# The repo's own pull request format, GitHub's usual place for it, read at the
+# base branch; a larger one is left out (it goes into the ask).
+PR_TEMPLATE = ".github/pull_request_template.md"
+PR_TEMPLATE_CAP = 8 * 1024
+# The pull request's turns: an answer, and one more after a refused tool call.
+PR_TURNS = 2
 PR_FOOTER = "\n\nMade by a coding agent for DAWN."
 SHORT_HEAD = 12  # hex digits of a commit named to the user or the agent
 CONFLICTS_CAP = 50  # conflicted paths a revise's merge names to the agent and to DAWN
@@ -111,6 +121,19 @@ class Blocked(ValueError):
 
 def clip(text: str, cap: int = TEXT_CAP) -> str:
    return text if len(text) <= cap else text[:cap] + " [...]"
+
+
+def pr_ask(template: str | None) -> str:
+   """What the agent is asked for its pull request: the repo's template when it
+   has one, else the gateway's own shape."""
+   if not template:
+      return PR_ASK
+   return (PR_ASK_HEAD + "Follow the repository's pull request template below for the title "
+           "and the description: fill in its sections, following what its HTML comments "
+           "(<!-- ... -->) ask, but don't copy the comments into what you write.  "
+           "Reply with only this, nothing before or after it:\n"
+           "TITLE: <the title>\n\n<the description in Markdown>\n\n" + PR_ASK_TAIL +
+           "\n\nThe repository's pull request template:\n\n" + template)
 
 
 def pr_body(t: dict) -> str:
@@ -860,8 +883,10 @@ class Runner:
       self.store.update_task(task_id, pr_title=None, pr_description=None, pr_head=None)
       result = None
       try:
+         template = await self.repos.base_file(task["repo"], task["base"], PR_TEMPLATE,
+                                               PR_TEMPLATE_CAP)
          opts = await self.options(task)
-         opts.fork_session, opts.max_turns, opts.can_use_tool = True, 1, refuse_tools
+         opts.fork_session, opts.max_turns, opts.can_use_tool = True, PR_TURNS, refuse_tools
          # Edits in the clone and sandboxed Bash would run unasked (the session's
          # acceptEdits, the floor's autoAllowBashIfSandboxed): here they ask, and are
          # refused like any call.  Settings, not the tool list: the cache holds.
@@ -872,7 +897,7 @@ class Runner:
          async with ClaudeSDKClient(options=opts) as client:
             self.clients[task_id] = client  # a cancel stops it, as it stops a run
             try:
-               await client.query(PR_ASK)
+               await client.query(pr_ask(template))
                async for m in client.receive_response():
                   if isinstance(m, ResultMessage):
                      result = m
