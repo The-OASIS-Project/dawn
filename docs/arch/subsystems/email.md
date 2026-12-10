@@ -90,12 +90,18 @@ read, as replying in a mail client does.
 - **Quote.** With `quote`, the original goes under the reply as "On <date>, <sender> wrote:"
   and "> " lines, cut to the body limit. The model's preview shows only the user's words and
   says the original is quoted.
-- **Replied mark.** After an SMTP send the IMAP original is marked `\Answered`, best effort:
-  one try at the account's lease, so a busy account only logs. Gmail shows a reply from the
-  thread itself.
+- **Sent copy and replied mark.** SMTP keeps no copy of what it sends, so after an SMTP send
+  one IMAP login (`email_imap_after_send`) files the message as sent, read, in the account's
+  Sent folder (the role, `\Sent` or the usual name) and marks a reply's original
+  `\Answered`, on a thread of its own (`email_service_sent.c`), so "sent" comes back as soon
+  as SMTP took the mail. Best effort, logged on failure: it waits for the account's lease as
+  other email operations do; the email tool's stop cancels and waits for it.
+  Gmail (its API, or its IMAP with SMTP) files its own copy and shows a reply from the
+  thread. Servers whose SMTP also files a copy (Office 365, Outlook.com) get two.
 - **Composer.** Every outgoing message, reply or not, is built by `email_compose_message`
-  (`email_reply.c`), for SMTP and the Gmail API alike. Neither send saves a copy to an IMAP
-  Sent folder; Gmail files its own.
+  (`email_reply.c`), for SMTP and the Gmail API alike, every line ending CRLF. An SMTP send
+  carries a Message-ID of its own (`<random@account-domain>`), so the Sent copy and the
+  delivered mail are one message and a reply to it threads with the copy.
 
 ## Reading a message
 

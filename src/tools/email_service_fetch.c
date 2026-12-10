@@ -41,11 +41,6 @@
 #include "tools/gmail_client.h"
 #include "tools/oauth_client.h"
 
-/** IMAP server is Gmail (regardless of auth type) */
-static bool is_gmail_imap_server(const email_account_t *acct) {
-   return strcasestr(acct->imap_server, "gmail.com") != NULL;
-}
-
 /* The folder-name check (email_service.c), under a shorter local name. */
 #define validate_folder_name email_service_validate_folder_name
 
@@ -107,7 +102,7 @@ static void normalize_folder(const char *folder, const email_account_t *acct, fo
    for (size_t i = 0; i < FOLDER_MAP_COUNT; i++) {
       if (strcasecmp(folder, folder_map[i].user_name) == 0) {
          snprintf(out->gmail_query, sizeof(out->gmail_query), "%s", folder_map[i].gmail_query);
-         if (is_gmail_imap_server(acct)) {
+         if (email_svc_is_gmail_imap(acct)) {
             snprintf(out->imap_folder, sizeof(out->imap_folder), "%s", folder_map[i].imap_gmail);
             return;
          }

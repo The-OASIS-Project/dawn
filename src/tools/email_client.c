@@ -79,14 +79,8 @@
  * SMTP Upload Buffer for email_send
  * ============================================================================= */
 
-typedef struct {
-   const char *data;
-   size_t len;
-   size_t offset;
-} smtp_upload_t;
-
-static size_t smtp_read_cb(char *buffer, size_t size, size_t nitems, void *userdata) {
-   smtp_upload_t *upload = (smtp_upload_t *)userdata;
+size_t email_upload_read_cb(char *buffer, size_t size, size_t nitems, void *userdata) {
+   email_upload_t *upload = (email_upload_t *)userdata;
    size_t room = size * nitems;
    size_t remaining = upload->len - upload->offset;
    if (remaining == 0)
@@ -1126,6 +1120,24 @@ int email_search(const email_conn_t *conn,
  * Public API: Send Email
  * ============================================================================= */
 
+/* "<random@domain>", the domain the account's own (its login's, when that is an
+ * address of plain host characters), else "dawn.local". */
+static void new_message_id(const char *username, char *out, size_t size) {
+   unsigned char rnd[16];
+   randombytes_buf(rnd, sizeof(rnd));
+   char hex[2 * sizeof(rnd) + 1];
+   sodium_bin2hex(hex, sizeof(hex), rnd, sizeof(rnd));
+   const char *at = username ? strrchr(username, '@') : NULL;
+   const char *domain = at && at[1] ? at + 1 : "dawn.local";
+   for (const char *p = domain; *p; p++) {
+      if (!isalnum((unsigned char)*p) && *p != '.' && *p != '-') {
+         domain = "dawn.local";
+         break;
+      }
+   }
+   snprintf(out, size, "<%s@%s>", hex, domain);
+}
+
 int email_send(const email_conn_t *conn,
                const char *to_addr,
                const char *to_name,
@@ -1133,7 +1145,10 @@ int email_send(const email_conn_t *conn,
                const char *body,
                const char *date,
                const char *in_reply_to,
-               const char *references) {
+               const char *references,
+               char **message_out) {
+   if (message_out)
+      *message_out = NULL;
    if (!to_addr || !to_addr[0] || !subject || !body || !date)
       return 1;
 
@@ -1164,10 +1179,15 @@ int email_send(const email_conn_t *conn,
    char to_header[512];
    email_header_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
 
+   /* Ours, so the copy filed in Sent and the one the recipient gets are one
+    * message (a reply to it threads with the copy). */
+   char message_id[EMAIL_MSGID_MAX];
+   new_message_id(conn->username, message_id, sizeof(message_id));
    const email_compose_t compose = { .date = date,
                                      .from = from_addr,
                                      .to = to_header,
                                      .subject = safe_subject,
+                                     .message_id = message_id,
                                      .in_reply_to = in_reply_to,
                                      .references = references,
                                      .body = body };
@@ -1178,24 +1198,27 @@ int email_send(const email_conn_t *conn,
       return 1;
    }
 
-   smtp_upload_t upload = { .data = message, .len = strlen(message), .offset = 0 };
-   curl_easy_setopt(curl, CURLOPT_READFUNCTION, smtp_read_cb);
+   email_upload_t upload = { .data = message, .len = strlen(message), .offset = 0 };
+   curl_easy_setopt(curl, CURLOPT_READFUNCTION, email_upload_read_cb);
    curl_easy_setopt(curl, CURLOPT_READDATA, &upload);
    curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
 
    CURLcode res = curl_easy_perform(curl);
 
-   free(message);
-   message = NULL;
    curl_slist_free_all(recipients);
    curl_easy_cleanup(curl);
 
    if (res != CURLE_OK) {
+      free(message);
       OLOG_ERROR("email: SMTP send failed: %s", curl_easy_strerror(res));
       return 1;
    }
 
    OLOG_INFO("email: sent to %s", safe_to_addr); /* no subject: a sender's text */
+   if (message_out)
+      *message_out = message;
+   else
+      free(message);
    return 0;
 }
 

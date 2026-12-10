@@ -122,15 +122,18 @@ typedef struct {
    const char *from;
    const char *to;
    const char *subject;
+   const char *message_id;  /* "<id@domain>", or NULL / "" for none (the server adds one) */
    const char *in_reply_to; /* NULL or "" for a new message */
    const char *references;  /* NULL or "" for a new message */
    const char *body;
 } email_compose_t;
 
 /**
- * @brief The RFC 5322 message: Date, From, To, Subject, In-Reply-To and
- *        References (when given and well-formed), MIME headers, then the body
- * @param m The message (non-NULL; every member but in_reply_to and references non-NULL)
+ * @brief The RFC 5322 message: Date, From, To, Subject, Message-ID, In-Reply-To
+ *        and References (when given and well-formed), MIME headers, then the body,
+ *        every line ending CRLF
+ * @param m The message (non-NULL; every member but message_id, in_reply_to and
+ *          references non-NULL)
  * @return a malloc'd string the caller frees, or NULL when out of memory
  */
 char *email_compose_message(const email_compose_t *m);

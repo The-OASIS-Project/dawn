@@ -345,6 +345,7 @@ if(DAWN_ENABLE_EMAIL_TOOL)
         src/tools/email_fanout.c
         src/tools/email_service_fetch.c
         src/tools/email_service_flags.c
+        src/tools/email_service_sent.c
         src/tools/email_service_move.c
         src/tools/email_undo.c
         src/tools/email_account_lease.c

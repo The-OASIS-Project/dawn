@@ -234,21 +234,33 @@ static bool body_needs_b64(const char *body) {
    return false;
 }
 
-/* @p body in base64 (its line breaks made CRLF first, the canonical form of
- * text), in lines of B64_LINE_CHARS: a malloc'd string, or NULL. */
-static char *body_b64(const char *body) {
-   size_t len = 0;
+/* @p body with its line breaks made CRLF (the canonical form of text, and
+ * what SMTP and an IMAP APPEND carry): a malloc'd string, its length in *len. */
+static char *body_crlf(const char *body, size_t *len) {
+   size_t n = 0;
    for (const char *p = body; *p; p++)
-      len += (*p == '\n' && (p == body || p[-1] != '\r')) ? 2 : 1;
-   unsigned char *crlf = malloc(len ? len : 1);
-   if (!crlf)
+      n += (*p == '\n' && (p == body || p[-1] != '\r')) ? 2 : 1;
+   char *out = malloc(n + 1);
+   if (!out)
       return NULL;
    size_t c = 0;
    for (const char *p = body; *p; p++) {
       if (*p == '\n' && (p == body || p[-1] != '\r'))
-         crlf[c++] = '\r';
-      crlf[c++] = (unsigned char)*p;
+         out[c++] = '\r';
+      out[c++] = *p;
    }
+   out[c] = '\0';
+   *len = n;
+   return out;
+}
+
+/* @p body in base64 (its line breaks made CRLF first), in lines of
+ * B64_LINE_CHARS: a malloc'd string, or NULL. */
+static char *body_b64(const char *body) {
+   size_t len = 0;
+   unsigned char *crlf = (unsigned char *)body_crlf(body, &len);
+   if (!crlf)
+      return NULL;
    const size_t chars = 4 * ((len + 2) / 3);
    char *out = malloc(chars + 2 * (chars / B64_LINE_CHARS + 1) + 1);
    if (!out) {
@@ -281,13 +293,18 @@ char *email_compose_message(const email_compose_t *m) {
       snprintf(subject, sizeof(subject), "%s", is_ascii(m->subject) ? m->subject : "");
 
    const bool encode_body = body_needs_b64(m->body);
-   char *b64 = encode_body ? body_b64(m->body) : NULL;
-   if (encode_body && !b64)
+   size_t crlf_len = 0;
+   char *b64 = encode_body ? body_b64(m->body) : body_crlf(m->body, &crlf_len);
+   if (!b64)
       return NULL;
-   const char *body = b64 ? b64 : m->body;
+   const char *body = b64;
+
+   char message_id[EMAIL_MSGID_MAX];
+   email_msgid_first(m->message_id, message_id, sizeof(message_id));
 
    const size_t size = strlen(body) + strlen(in_reply_to) + strlen(references) +
-                       COMPOSE_HEADER_SLACK + strlen(m->from) + strlen(m->to) + strlen(subject);
+                       strlen(message_id) + COMPOSE_HEADER_SLACK + strlen(m->from) + strlen(m->to) +
+                       strlen(subject);
    char *msg = malloc(size);
    if (!msg) {
       free(b64);
@@ -300,14 +317,17 @@ char *email_compose_message(const email_compose_t *m) {
             "Subject: %s\r\n"
             "%s%s%s"
             "%s%s%s"
+            "%s%s%s"
             "Content-Type: text/plain; charset=UTF-8\r\n"
             "%s"
             "MIME-Version: 1.0\r\n"
             "\r\n"
             "%s",
-            m->date, m->from, m->to, subject, in_reply_to[0] ? "In-Reply-To: " : "", in_reply_to,
+            m->date, m->from, m->to, subject, message_id[0] ? "Message-ID: " : "", message_id,
+            message_id[0] ? "\r\n" : "", in_reply_to[0] ? "In-Reply-To: " : "", in_reply_to,
             in_reply_to[0] ? "\r\n" : "", references[0] ? "References: " : "", references,
-            references[0] ? "\r\n" : "", b64 ? "Content-Transfer-Encoding: base64\r\n" : "", body);
+            references[0] ? "\r\n" : "", encode_body ? "Content-Transfer-Encoding: base64\r\n" : "",
+            body);
    free(b64);
    return msg;
 }

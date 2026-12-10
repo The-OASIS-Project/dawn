@@ -1408,6 +1408,10 @@ static int email_tool_init(void) {
    return email_service_init();
 }
 
+static void email_tool_stop(void) {
+   email_service_stop();
+}
+
 static void email_tool_cleanup(void) {
    email_service_shutdown();
 }
@@ -1559,6 +1563,7 @@ static const tool_metadata_t email_metadata = {
    .is_available = email_tool_available,
    .validate_schedulable_action = email_validate_schedulable_action,
    .init = email_tool_init,
+   .stop = email_tool_stop,
    .cleanup = email_tool_cleanup,
    .callback = email_tool_callback,
 };

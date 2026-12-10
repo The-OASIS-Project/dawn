@@ -143,6 +143,16 @@ email_err_t email_imap_role_on(CURL *curl,
                                char *out,
                                size_t size);
 
+/** An upload's bytes (an SMTP send, an IMAP APPEND) and how far it has read. */
+typedef struct {
+   const char *data;
+   size_t len;
+   size_t offset;
+} email_upload_t;
+
+/** CURLOPT_READFUNCTION over an email_upload_t (email_client.c). */
+size_t email_upload_read_cb(char *buffer, size_t size, size_t nitems, void *userdata);
+
 /** Drop @p conn's cached roles: the next move probes again (email_imap_move.c). */
 void email_imap_roles_forget(const email_conn_t *conn);
 
