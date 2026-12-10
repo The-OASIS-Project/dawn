@@ -386,6 +386,24 @@ class World:
             return f"Added '{title}' at {a.get('start', '')}."
         return self._gap(self._tool, action)
 
+    def _scheduled_reply(self, r: dict) -> str:
+        """DAWN's reply to a created event (scheduler_tool.c): its time as the
+        model would say it, and the time now."""
+        try:
+            fire = datetime.strptime(r.get("fire_at", ""), "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            return f"{r.get('type', 'reminder')} set for {r.get('fire_at') or 'soon'}."
+        fire_s, now_s = fire.strftime("%I:%M %p on %b %d"), self.now.strftime("%I:%M %p")
+        name = r.get("name") or r.get("type", "reminder")
+        if r.get("type") == "timer" and "duration_minutes" in r:
+            m = int(float(r["duration_minutes"]))
+            h, m = divmod(m, 60)
+            part = lambda n, u: f"{n} {u}{'' if n == 1 else 's'}"
+            dur = (f"{part(h, 'hour')} and {part(m, 'minute')}" if h and m
+                   else part(h, "hour") if h else part(m, "minute"))
+            return f"{name} timer set for {dur} (fires at {fire_s}). Current time: {now_s}."
+        return f"{r.get('type', 'reminder')} '{name}' set for {fire_s}. Current time: {now_s}."
+
     def t_scheduler(self, action, a):
         if action == "create":
             r = {k: a.get(k) for k in ("type", "message", "name", "fire_at", "duration_minutes",
@@ -399,8 +417,7 @@ class World:
             elif "fire_at" in r:
                 r["fire_at"] = self._local_time(r["fire_at"])
             self.reminders.append(r)
-            when = r.get("fire_at") or "soon"
-            return f"Scheduled {r.get('type', 'reminder')} '{r.get('message') or r.get('name', '')}' for {when}."
+            return self._scheduled_reply(r)
         if action in ("list", "query"):
             return ("Active: " + "; ".join(str(r) for r in self.reminders)) if self.reminders \
                 else "No active events."

@@ -123,6 +123,24 @@ class MockTests(unittest.TestCase):
             {"type": "reminder", "fire_at": "2026-10-14T22:00:00Z"})})
         self.assertEqual(w.reminders[0]["fire_at"], "2026-10-14T15:00:00")
 
+    def test_scheduled_reply_matches_dawn(self):
+        # DAWN says the time as the model would speak it (scheduler_tool.c).
+        w = World(NOW)
+        self.assertEqual(w.call("scheduler", {"action": "create", "arguments": json.dumps(
+            {"type": "reminder", "name": "Move car", "fire_at": "17:05"})}),
+            "reminder 'Move car' set for 05:05 PM on Oct 13. Current time: 09:30 AM.")
+        self.assertEqual(w.call("scheduler", {"action": "create", "arguments": json.dumps(
+            {"type": "timer", "duration_minutes": 90})}),
+            "timer timer set for 1 hour and 30 minutes (fires at 11:00 AM on Oct 13). "
+            "Current time: 09:30 AM.")
+        src = open(os.path.join(os.path.dirname(__file__), "..", "..", "src", "tools",
+                                "scheduler_tool.c")).read()
+        for fmt in ('"%I:%M %p"', '"%I:%M %p on %b %d"',
+                    '"%s timer set for %s (fires at %s). Current time: %s."',
+                    '"%s \'%s\' set for %s. Current time: %s."',
+                    'snprintf(event.name, SCHED_NAME_MAX, "%s", type_str);'):
+            self.assertIn(fmt, src)
+
 
 def _prompts_h_string(name):
     """A string macro's value in include/prompts.h (adjacent literals joined)."""
