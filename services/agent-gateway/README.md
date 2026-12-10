@@ -156,6 +156,10 @@ Without one, publishing and those reads are off and everything else works.
 To check it, ask DAWN to publish a finished coding job: it shows a preview, and after your yes it
 answers with the pull request's link. Without a token it says publishing is off.
 
+A repo with `copilot_review = true` under its `[[repos]]` entry (the installed config sets it for
+`dawn`) has GitHub's Copilot asked to review each pull request the gateway opens. The repo needs
+Copilot code review; if GitHub refuses, the pull request stays up and the refusal is logged.
+
 An existing token can be edited (Settings, Developer settings, Fine-grained tokens, the token,
 Edit); its value doesn't change. Without a permission a read needs, DAWN names the one it needs.
 

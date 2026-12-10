@@ -142,9 +142,12 @@ def load(path: str, **overrides) -> Config:
          setattr(c, k, v)
    c.cbm_url = t.get("cbm", {}).get("url")
    for r in t.get("repos", []):
-      if set(r) - {"name", "url", "base", "check", "protected"} or "name" not in r \
-            or "url" not in r:
-         raise ValueError("each [[repos]] needs name and url (optional: base, check)")
+      if set(r) - {"name", "url", "base", "check", "protected", "copilot_review"} or \
+            "name" not in r or "url" not in r:
+         raise ValueError("each [[repos]] needs name and url (optional: base, check, "
+                          "copilot_review)")
+      if not isinstance(r.get("copilot_review", False), bool):
+         raise ValueError(f"[[repos]] {r['name']}: copilot_review is true or false")
       if "protected" in r:  # the key's old name, read as check
          if "check" in r:
             log.warning("[[repos]] %s: check and protected are both set; using check "
@@ -152,7 +155,8 @@ def load(path: str, **overrides) -> Config:
          else:
             log.warning("[[repos]] %s: protected is now called check; rename it", r["name"])
       check = check_list(r["name"], r.get("check", r.get("protected", DEFAULT_CHECK)))
-      c.repos[r["name"]] = {"url": r["url"], "base": r.get("base", "main"), "check": check}
+      c.repos[r["name"]] = {"url": r["url"], "base": r.get("base", "main"), "check": check,
+                            "copilot_review": r.get("copilot_review", False)}
    c.reviewer_agents = reviewer_agents(t.get("reviewers", {}), c.repos)
    if not isinstance(c.deny_read, list) or not all(isinstance(p, str) and p.startswith("/")
                                                     for p in c.deny_read):

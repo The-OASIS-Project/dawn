@@ -55,6 +55,9 @@ url = "http://127.0.0.1:9750/sse"
 name = "dawn"
 url = "https://github.com/The-OASIS-Project/dawn.git"
 base = "main"
+# Ask GitHub's Copilot to review each pull request the gateway opens (the repo
+# needs Copilot code review; a refusal is only logged).
+copilot_review = true
 # Files to check before publishing: when a task changes one, it's named to the
 # user before publishing, with its reason.  Never blocked.  Each entry is a path
 # pattern (`**` any folders, `*` within one), or { path = "...", why = "..." }.
