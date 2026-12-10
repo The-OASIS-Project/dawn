@@ -49,8 +49,7 @@ def run_case(template, mc: cases_mod.MemoryCase, run: int, now, keys) -> dict:
     citations = capture.citations_on(template)
     world = World(now, mc.case.state, mc.case.mocks, citations=citations)
     traj = loop.run_case(template, mc.case.turns, world, now, keys,
-                         items=mc.items_for(citations),
-                         later_items=mc.later_items_for(citations))
+                         items=mc.items, later_items=mc.later_items())
     s, res, why = score.score_case(mc, traj, citations)
     return {
         "case": mc.id, "category": mc.decision, "run": run, "score": s, "checks": res,

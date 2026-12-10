@@ -201,8 +201,8 @@ class MockTests(unittest.TestCase):
         w = World(NOW, {"facts": ["[ID:1] (told) Priya lives in Seattle", "[ID:4] (told) x"]})
         self.assertEqual(w.call("memory", {"action": "remember", "query": "Priya lives in Eugene"}),
                          'Remembered: "Priya lives in Eugene" (ID:5)')
-        # DAWN takes the fact from `query` alone; `value` is save_contact's field.
-        self.assertEqual(w.call("memory", {"action": "remember", "value": "Priya lives in Eugene"}),
+        # With no `query`, DAWN takes the fact from `value`; with neither, it asks.
+        self.assertEqual(w.call("memory", {"action": "remember"}),
                          "Please provide the fact to remember.")
         self.assertEqual(w.call("memory", {"action": "forget", "query": "1", "newer_fact_id": 5}),
                          "ID 1 is now an older value ID 5 replaced (hidden from recall; back "
@@ -561,14 +561,11 @@ class CitationTests(unittest.TestCase):
             "memory", {"action": "search", "query": query})
         return listed, [Step("memory", {"action": "search"}, listed)]
 
-    def test_reminder_matches_dawn(self):
+    def test_no_reminder_like_dawn(self):
+        # DAWN teaches the tag in the system prompt only; a reminder under the
+        # items made models skip the tool call a request needed.
         src = open(os.path.join(ROOT, "src", "core", "focus", "focus_incremental.c")).read()
-        a = src.index('"[memory citations]')
-        b = src.index('omit the tag if you used none.\\n"', a) + len('omit the tag if you used none.\\n"')
-        block = src[a:b].replace("CITED_TAG_EXAMPLE", '"<cited>M1,M4</cited>"')
-        lits = re.findall(r'"((?:[^"\\]|\\.)*)"', block)
-        head, tail = lits[0], "".join(lits[1:]).replace("\\n", "\n")
-        self.assertEqual(cases.CITATION_REMINDER, head + "{handles}" + tail)
+        self.assertNotIn('"[memory citations]', src)
         prompts = open(os.path.join(ROOT, "include", "prompts.h")).read()
         self.assertIn('"\\n\\nMEMORY CITATIONS:\\n"', prompts)
         self.assertEqual(capture.CITATIONS_MARKER, "\n\nMEMORY CITATIONS:\n")
@@ -587,9 +584,8 @@ class CitationTests(unittest.TestCase):
 
     def test_signal_shapes_what_the_model_is_shown(self):
         mc = _case("cite-001")
-        self.assertNotIn("[memory citations]", mc.items_for(False))
-        self.assertIn("are [M1] and [M2].", mc.items_for(True))
-        self.assertIsNone(_case("cite-004").items_for(True))  # focus off: no items at all
+        self.assertNotIn("[memory citations]", mc.items)
+        self.assertIsNone(_case("cite-004").items)  # focus off: no items at all
         listed, _ = self._search("cite-004", "wife flower")
         self.assertIn("[ID:5801]", listed)
         self.assertTrue(listed.endswith(TOOL_CITATION_HINT))
@@ -630,10 +626,8 @@ class CitationTests(unittest.TestCase):
 
     def test_an_item_retrieved_again(self):
         mc = _case("cite-006")
-        self.assertEqual(mc.later_items_for(False), {1: "[still relevant: M2]\n"})
-        self.assertTrue(mc.later_items_for(True)[1].startswith(
-            "[still relevant: M2]\n[memory citations] This turn's memory items are [M2]."))
-        self.assertEqual(_case("cite-007").later_items_for(True), {})
+        self.assertEqual(mc.later_items(), {1: "[still relevant: M2]\n"})
+        self.assertEqual(_case("cite-007").later_items(), {})
         src = open(os.path.join(ROOT, "src", "core", "focus", "focus_incremental.c")).read()
         self.assertIn('strbuf_append(&sb, "[still relevant: ");', src)
 

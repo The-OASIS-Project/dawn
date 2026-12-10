@@ -1922,7 +1922,11 @@ char *memoryCallback(const char *actionName, char *value, int *should_respond) {
          return strdup(TOOL_RESULT_ERROR_MARK "Memory remember failed: out of memory.");
       }
       tool_param_extract_base(packed, fact, strlen(packed) + 1);
-      if (strstr(packed, "::") != NULL) {
+      /* Some models put the fact in save_contact's `value` field and, told to
+       * provide one, send it there again: their intent is plain, so take it. */
+      if (fact[0] == '\0' && tool_param_extract_custom(packed, "value", fact, strlen(packed) + 1)) {
+         OLOG_INFO("memory remember: fact taken from the 'value' parameter");
+      } else if (strstr(packed, "::") != NULL) {
          /* A normal remember carries no params: worth a breadcrumb. */
          OLOG_WARNING("memory remember: params sent with the fact were not stored with it");
       }

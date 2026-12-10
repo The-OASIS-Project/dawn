@@ -36,28 +36,9 @@ MEMORY_KEYS = {"facts", "world", "forgotten", "focus", "referenced"}
 # The decisions code can't check, and the judged criterion each goes to.
 JUDGED = {"ask": "asks", "quiet": "quiet"}
 
-# The citation reminder DAWN puts under the items when the citation signal is on
-# (focus_incremental_render, src/core/focus/focus_incremental.c; the example tag
-# is CITED_TAG_EXAMPLE).  Only with a capture whose system prompt teaches the tag
-# (capture.citations_on): DAWN sends both or neither.
-CITATION_REMINDER = (
-    "[memory citations] This turn's memory items are {handles}.  If any of them (or one "
-    "shown earlier in this conversation) informed your reply, end your ENTIRE reply with a "
-    "citation tag listing the ones you used, e.g. <cited>M1,M4</cited> (comma-separated, "
-    "valid numbers only, no spaces).  Cite only what you drew on; omit the tag if you used "
-    "none.\n")
-
-
 # An item a later turn retrieves again, already in the conversation: DAWN sends
 # its number only (FOCUS_ITEM_REFERENCED; focus_incremental_render).
 STILL_RELEVANT = "[still relevant: {handles}]\n"
-
-
-def citation_reminder(handles: List[int]) -> str:
-    """The reminder for these item numbers: "[M1]", "[M1] and [M2]", "[M1], [M2] and [M3]"."""
-    hs = [f"[M{i}]" for i in handles]
-    listed = hs[0] if len(hs) == 1 else ", ".join(hs[:-1]) + " and " + hs[-1]
-    return CITATION_REMINDER.format(handles=listed)
 
 
 # DAWN's retrieved-items block (focus_incremental_render, src/core/focus/): a
@@ -102,18 +83,11 @@ class MemoryCase:
     # turn index (0-based, > 0) -> item numbers retrieved again on that turn
     referenced: Dict[int, List[int]] = field(default_factory=dict)
 
-    def items_for(self, citations: bool) -> Optional[str]:
-        """The first turn's items, with DAWN's citation reminder when @p citations."""
-        if not self.items or not citations:
-            return self.items
-        return self.items + citation_reminder(list(range(1, len(self.facts) + len(self.events) + 1)))
-
-    def later_items_for(self, citations: bool) -> Dict[int, str]:
+    def later_items(self) -> Dict[int, str]:
         """What later turns carry: the items retrieved again, by number."""
         if not self.items:
             return {}
         return {i: STILL_RELEVANT.format(handles=", ".join(f"M{h}" for h in hs))
-                + (citation_reminder(hs) if citations else "")
                 for i, hs in self.referenced.items()}
 
     @property

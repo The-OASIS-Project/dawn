@@ -189,7 +189,7 @@ char *session_focus_items_locked(session_t *session,
          OLOG_ERROR("Session %u: out of memory choosing the turn's items; none sent",
                     session->session_id);
       } else {
-         text = focus_incremental_render(out->items, &out->sel, citation_on);
+         text = focus_incremental_render(out->items, &out->sel);
          out->rendered_bytes = text ? strlen(text) : 0;
       }
    }

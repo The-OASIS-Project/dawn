@@ -399,7 +399,7 @@ static char *probe_turn(struct json_object *hist, int64_t turn_id, focus_item_st
    focus_selection_t sel;
    TEST_ASSERT_EQUAL_INT(0, focus_incremental_select(cp.focus_items, cp.n_focus_items, NULL, &scan,
                                                      &sel));
-   char *items = focus_incremental_render(cp.focus_items, &sel, false);
+   char *items = focus_incremental_render(cp.focus_items, &sel);
    *state0 = sel.states[0];
    char frame[8192];
    snprintf(frame, sizeof(frame),

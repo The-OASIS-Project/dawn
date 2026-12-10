@@ -142,12 +142,12 @@ static int build(int user_id,
 }
 
 /* The items part a conversation that shows none of them would send. */
-static char *render_all(const composed_prompt_t *cp, bool citation_on) {
+static char *render_all(const composed_prompt_t *cp) {
    focus_scan_t none = { 0 };
    focus_selection_t sel;
    TEST_ASSERT_EQUAL_INT(0, focus_incremental_select(cp->focus_items, cp->n_focus_items, NULL,
                                                      &none, &sel));
-   char *text = focus_incremental_render(cp->focus_items, &sel, citation_on);
+   char *text = focus_incremental_render(cp->focus_items, &sel);
    focus_selection_free(&sel);
    return text;
 }
@@ -230,7 +230,7 @@ static void test_focus_items_carry_source_date_and_text(void) {
    TEST_ASSERT_EQUAL_FLOAT(0.25f, cp.focus_items[1].score);
 
    /* Rendered as lines, without the frame (the seam adds it). */
-   char *text = render_all(&cp, false);
+   char *text = render_all(&cp);
    char want[128];
    snprintf(want, sizeof(want), "[memory_fact%s] Pepper birthday March 14\n", date);
    TEST_ASSERT_NOT_NULL(strstr(text, want));
@@ -464,7 +464,7 @@ static void test_focus_one_item_per_candidate(void) {
    composed_prompt_t cp;
    TEST_ASSERT_EQUAL_INT(SUCCESS, build(1, 0, 0, "test", &cp));
    TEST_ASSERT_EQUAL_INT(4, cp.n_focus_items);
-   char *text = render_all(&cp, false);
+   char *text = render_all(&cp);
    int newlines = 0;
    for (const char *p = text; *p; p++) {
       newlines += *p == '\n';

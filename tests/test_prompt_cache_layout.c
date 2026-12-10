@@ -740,7 +740,7 @@ static void m_turn(struct json_object *h, const prompt_focus_item_t *items, int 
    TEST_ASSERT_EQUAL_INT(0, focus_incremental_scan(h, M_TAG, NULL, 0, &scan));
    focus_selection_t sel;
    TEST_ASSERT_EQUAL_INT(0, focus_incremental_select(items, n, M_TAG, &scan, &sel));
-   char *body = focus_incremental_render(items, &sel, true);
+   char *body = focus_incremental_render(items, &sel);
    char frame[2048];
    snprintf(frame, sizeof(frame),
             "--- TURN CONTEXT (" M_TAG ") ---\n[system_time] 09:0%d\n%s--- END TURN CONTEXT (" M_TAG

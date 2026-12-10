@@ -30,7 +30,6 @@
  *    [M4 memory_fact 2026-09-01] The user's dog is called Ash.
  *    [M9 calendar_event 2026-10-02] Dentist at 10:00.
  *    [still relevant: M3, M7]
- *    [memory citations] This turn's memory items are [M4], [M9], [M3] and [M7]. ...
  *
  * The first line declares how many item lines follow it, and must come right
  * after the frame's open line (carrying the conversation's tag) and its
@@ -184,21 +183,16 @@ int focus_incremental_select(const prompt_focus_item_t *items,
 
 /**
  * @brief The items part of a turn's context: the declared item lines of the
- *        items sent, the reference line, and (@p citation_on) the citation
- *        reminder naming every item of this turn, sent or named
+ *        items sent, and the reference line
  *
  * Sets @p sel->rendered for each item whose line went in; one due to be
  * sent whose line didn't (the size bound) is FOCUS_ITEM_LEFT_OUT, and not in
- * context.  The reminder's tag grammar
- * is CITED_TAG_EXAMPLE, the one k_citation_footer teaches and the
- * finalizer parses.
+ * context.
  *
  * @return Heap text (caller frees), or NULL when there is nothing to send or
  *         on allocation failure
  */
-char *focus_incremental_render(const prompt_focus_item_t *items,
-                               focus_selection_t *sel,
-                               bool citation_on);
+char *focus_incremental_render(const prompt_focus_item_t *items, focus_selection_t *sel);
 
 /** The rendered items part couldn't be attached to the turn: every item due
  *  to be sent is FOCUS_ITEM_LEFT_OUT, none rendered. */

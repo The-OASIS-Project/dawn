@@ -202,8 +202,10 @@ typedef struct {
   the **tool-result footer itself** — `recall_format.c` already has a footer ("When you answer from this,
   KEEP the specific facts…"); the `memory_callback` search/recent renders append one line. Adjacency is the
   cheapest compliance lever and we already paid to learn that.
-- Focus-block reminder + `k_citation_footer` gain a short "you may also cite a surfaced fact by id"
-  clause, but the **load-bearing** hint is the tool-result footer.
+- `k_citation_footer` gains a short "you may also cite a surfaced fact by id" clause, but the
+  **load-bearing** hint is the tool-result footer. (The focus block's own per-turn reminder was removed
+  in December 2026: placed last before the user's words, it made models reply "noted" with a tag instead
+  of calling the memory tool.)
 - **Single-source the grammar** `[plan]`: `SURFACED_ID_FMT` + a `CITED_TAG_ID_EXAMPLE` beside `CITED_TAG_*`
   in `text_filter.h`, referenced by render, prompt example, and parser — mirror-with-sync-comment
   discipline so they can't drift.

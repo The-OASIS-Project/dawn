@@ -157,6 +157,22 @@ void test_remember_outside_a_turn_is_stated_outside_any_conversation(void) {
    TEST_ASSERT_EQUAL_INT(1, unsourced);
 }
 
+/* A fact sent in save_contact's `value` field, with no base, is stored: the
+ * model's intent is plain, and refusing it only made it send the same again.
+ * With a base, the base is the fact and `value` is not stored with it. */
+void test_remember_takes_the_fact_from_value_when_there_is_no_base(void) {
+   free(remember("::value::My bike is red"));
+   int64_t source = -1;
+   int unsourced = -1;
+   TEST_ASSERT_TRUE(fact_row("My bike is red", &source, &unsourced));
+   free(remember("My car is blue::value::ignored"));
+   TEST_ASSERT_TRUE(fact_row("My car is blue", &source, &unsourced));
+   TEST_ASSERT_FALSE(fact_row("ignored", &source, &unsourced));
+   char *res = remember("");
+   TEST_ASSERT_EQUAL_STRING("Please provide the fact to remember.", res);
+   free(res);
+}
+
 /* A dated fact given as one object, not in a list: its text is stored, not
  * the JSON. */
 void test_remember_one_object_stores_its_text(void) {
@@ -681,6 +697,7 @@ int main(void) {
    RUN_TEST(test_remember_in_a_known_conversation_is_learned_there);
    RUN_TEST(test_remember_outside_a_turn_is_stated_outside_any_conversation);
    RUN_TEST(test_remember_one_object_stores_its_text);
+   RUN_TEST(test_remember_takes_the_fact_from_value_when_there_is_no_base);
    RUN_TEST(test_remember_waiting_for_its_conversation_is_kept);
    RUN_TEST(test_remember_past_the_waiting_limit_is_refused_and_not_stored);
    RUN_TEST(test_forget_tells_a_replacement_from_a_duplicate);

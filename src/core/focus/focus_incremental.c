@@ -45,7 +45,7 @@
 /* A line's framing past its source and text: "[M123456789 ", the kind word, the
  * date, "] ". */
 #define FOCUS_LINE_OVERHEAD (16 + PROMPT_FOCUS_KIND_LEN + PROMPT_FOCUS_DATE_LEN)
-/* The marker, reference line and reminder, at most. */
+/* The marker and reference line, at most. */
 #define FOCUS_FRAME_BYTES 1024
 /* Longest frame open line: "--- TURN CONTEXT (<tag>) ---". */
 #define FOCUS_FRAME_OPEN_MAX 96
@@ -499,31 +499,7 @@ static int render_lines(const prompt_focus_item_t *items, focus_selection_t *sel
    return lines;
 }
 
-/* "[M4], [M9] and [M3]": every handle of this turn, sent or named. */
-static void citation_list(const prompt_focus_item_t *items,
-                          const focus_selection_t *sel,
-                          strbuf_t *sb) {
-   int total = 0;
-   for (int i = 0; i < sel->n; i++) {
-      total += items[i].handle > 0 && (sel->rendered[i] || sel->states[i] == FOCUS_ITEM_REFERENCED);
-   }
-   int k = 0;
-   for (int pass = 0; pass < 2; pass++) {
-      for (int i = 0; i < sel->n; i++) {
-         const bool listed = pass == 0 ? sel->rendered[i] : sel->states[i] == FOCUS_ITEM_REFERENCED;
-         if (items[i].handle <= 0 || !listed) {
-            continue;
-         }
-         strbuf_appendf(sb, "%s[M%d]", k == 0 ? "" : (k == total - 1 ? " and " : ", "),
-                        items[i].handle);
-         k++;
-      }
-   }
-}
-
-char *focus_incremental_render(const prompt_focus_item_t *items,
-                               focus_selection_t *sel,
-                               bool citation_on) {
+char *focus_incremental_render(const prompt_focus_item_t *items, focus_selection_t *sel) {
    if (!items || !sel || sel->n <= 0) {
       return NULL;
    }
@@ -539,11 +515,6 @@ char *focus_incremental_render(const prompt_focus_item_t *items,
    }
    strbuf_free(&lines);
 
-   int numbered = 0;
-   for (int i = 0; i < sel->n; i++) {
-      numbered += items[i].handle > 0 &&
-                  (sel->rendered[i] || sel->states[i] == FOCUS_ITEM_REFERENCED);
-   }
    if (sel->n_referenced > 0) {
       strbuf_append(&sb, "[still relevant: ");
       int k = 0;
@@ -554,21 +525,10 @@ char *focus_incremental_render(const prompt_focus_item_t *items,
       }
       strbuf_append(&sb, "]\n");
    }
-   /* The citation instruction restated where the items are, last before the
-    * user's words (the system prompt's alone held compliance low), naming
-    * the valid handles so a made-up one is visibly out of range.  The tag
-    * grammar is CITED_TAG_EXAMPLE: the one the system prompt teaches and
-    * the finalizer parses and strips. */
-   if (citation_on && numbered > 0) {
-      strbuf_append(&sb, "[memory citations] This turn's memory items are ");
-      citation_list(items, sel, &sb);
-      strbuf_append(&sb,
-                    ".  If any of them (or one shown earlier in this conversation) informed "
-                    "your reply, end your ENTIRE reply with a citation tag listing the ones you "
-                    "used, e.g. " CITED_TAG_EXAMPLE
-                    " (comma-separated, valid numbers only, no spaces).  Cite only what you "
-                    "drew on; omit the tag if you used none.\n");
-   }
+   /* No citation reminder here: one last before the user's words made
+    * models answer "noted" with a citation instead of calling the tool the
+    * request needed (memory remember skipped in about half of runs); the
+    * system prompt's MEMORY CITATIONS section teaches the tag alone. */
    if (strbuf_oom(&sb)) {
       strbuf_free(&sb);
       focus_selection_not_attached(sel);

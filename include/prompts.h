@@ -264,10 +264,9 @@
 
 /* Memory citation footer.  Emitted in the stable (cached) prefix only when the
  * citation signal is enabled (g_config.memory.citation_enabled) and memory is on
- * for this user, so it costs nothing per turn.  This teaches the tag grammar once
- * in the free cached prefix; a short salient reminder is DUPLICATED at point-of-
- * use in the turn's context (focus_incremental.c), directly under the
- * numbered [M#] items — the cached-prefix-only placement held compliance at ~13%.
+ * for this user, so it costs nothing per turn.  It is the only place the tag is
+ * taught: a reminder restated in the turn's context, under the [M#] items, made
+ * models answer "noted" with a tag instead of calling the tool the request needed.
  * The per-turn focus block renders surfaced memories as [M1], [M2], … and the
  * model echoes the ones it used in a terminator-free <cited>M1,M7</cited> tag that
  * the response finalizer strips and audits.  Terminator-free grammar (no spaces)

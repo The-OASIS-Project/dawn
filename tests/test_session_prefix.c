@@ -1663,8 +1663,8 @@ static void test_citation_map_and_citable_items(void) {
    TEST_ASSERT_EQUAL_INT(1, s->citation.stash.count);
    TEST_ASSERT_FALSE(s->citation.stash.entries[0].referenced);
    TEST_ASSERT_EQUAL_INT(0, s->citation.prior_count); /* M3 is this turn's own */
-   TEST_ASSERT_NOT_NULL(strstr(context_at(1), "[memory citations] This turn's memory items are "
-                                              "[M3]."));
+   TEST_ASSERT_NOT_NULL(strstr(context_at(1), "[M3 "));
+   TEST_ASSERT_NULL(strstr(context_at(1), "[memory citations]"));
 
    item_turn(0, "Q2", "The dog is Ash.");
    TEST_ASSERT_EQUAL_INT(1, s->citation.stash.count);
