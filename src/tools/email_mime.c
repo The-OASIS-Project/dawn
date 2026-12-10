@@ -1034,7 +1034,7 @@ bool email_mime_addr_first(const char *value, email_addr_t *out) {
    return true;
 }
 
-void email_mime_header_text(const char *value, char *out, size_t out_size) {
+void email_mime_header_text_flags(const char *value, char *out, size_t out_size, unsigned flags) {
    pthread_once(&s_init_once, mime_init);
    if (!value) {
       if (out_size)
@@ -1043,8 +1043,12 @@ void email_mime_header_text(const char *value, char *out, size_t out_size) {
    }
    char *decoded = g_mime_utils_header_decode_text(s_options, value);
    const char *src = decoded ? decoded : value;
-   email_display_sanitize(src, strlen(src), out, out_size, 0);
+   email_display_sanitize(src, strlen(src), out, out_size, flags);
    g_free(decoded);
+}
+
+void email_mime_header_text(const char *value, char *out, size_t out_size) {
+   email_mime_header_text_flags(value, out, out_size, 0);
 }
 
 void email_mime_part_headers(const char *content_type,
@@ -1486,6 +1490,8 @@ static void headers_from(GMimeMessage *msg, email_message_t *out) {
    const char *subject = g_mime_message_get_subject(msg);
    email_display_sanitize(subject, subject ? strlen(subject) : 0, out->subject,
                           sizeof(out->subject), 0);
+   email_display_sanitize(subject, subject ? strlen(subject) : 0, out->subject_whole,
+                          sizeof(out->subject_whole), EMAIL_DISPLAY_KEEP_FORMAT);
    const char *date = g_mime_object_get_header(GMIME_OBJECT(msg), "Date");
    email_display_sanitize(date, date ? strlen(date) : 0, out->date_str, sizeof(out->date_str), 0);
    InternetAddressList *rt = g_mime_message_get_addresses(msg, GMIME_ADDRESS_TYPE_REPLY_TO);

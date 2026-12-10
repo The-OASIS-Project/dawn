@@ -233,13 +233,16 @@ typedef struct {
    char from_name[64];
    char from_addr[256];
    char subject[256];
-   char date_str[32];     /* the Date header as sent */
-   time_t internal_date;  /* server receive time (Gmail internalDate); 0 when unknown */
-   bool unread_before;    /* unread when it was read (Gmail); false when unknown */
-   bool unread_known;     /* unread_after holds the state the read left (with a mark) */
-   bool unread_after;     /* unread once the read is done */
-   uint32_t uidvalidity;  /* IMAP: the mailbox epoch the read saw (0 = not seen) */
-   email_addr_t *to_list; /* heap; to_count kept of to_total */
+   char subject_whole[256]; /* the subject with its format characters (an emoji's joiner or
+                             * selector) kept, for a reply's "Re:" only (full reads;
+                             * EMAIL_DISPLAY_KEEP_FORMAT) */
+   char date_str[32];       /* the Date header as sent */
+   time_t internal_date;    /* server receive time (Gmail internalDate); 0 when unknown */
+   bool unread_before;      /* unread when it was read (Gmail); false when unknown */
+   bool unread_known;       /* unread_after holds the state the read left (with a mark) */
+   bool unread_after;       /* unread once the read is done */
+   uint32_t uidvalidity;    /* IMAP: the mailbox epoch the read saw (0 = not seen) */
+   email_addr_t *to_list;   /* heap; to_count kept of to_total */
    int to_count;
    int to_total;
    email_addr_t *cc_list; /* heap */

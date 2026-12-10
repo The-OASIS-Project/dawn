@@ -1131,7 +1131,7 @@ int email_send(const email_conn_t *conn,
       return 1;
    }
 
-   OLOG_INFO("email: sent to %s, subject '%s'", safe_to_addr, safe_subject);
+   OLOG_INFO("email: sent to %s", safe_to_addr); /* no subject: a sender's text */
    return 0;
 }
 

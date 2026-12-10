@@ -115,7 +115,10 @@ int email_service_prepare_reply(int user_id,
    sent_when(user_id, &orig, when, sizeof(when));
    email_reply_ref_fill(&orig, when, &out->ref);
    default_recipient(&orig, own_addr, out);
-   email_reply_subject(orig.subject, out->subject, sizeof(out->subject));
+   /* The subject as sent, joiners and selectors kept: "Re: ❤️ thanks", not a
+    * changed heart, and the match Gmail threads on. */
+   email_reply_subject(orig.subject_whole[0] ? orig.subject_whole : orig.subject, out->subject,
+                       sizeof(out->subject));
    if (quote) {
       char sender[EMAIL_SENDER_SHOWN_MAX];
       email_display_mailbox(orig.from_name, orig.from_addr, sender, sizeof(sender));

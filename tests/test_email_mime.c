@@ -333,6 +333,33 @@ static void test_compose_round_trip(void) {
    free(msg);
 }
 
+/* A subject's emoji keeps its selector and joiner in subject_whole (a reply's
+ * "Re:"), while the display copy drops them; a bidi override stays out of
+ * the display copy. */
+static void test_subject_whole(void) {
+   /* "<heart with U+FE0F> thanks <man U+200D girl>", then a right-to-left override. */
+   const char *heart =
+       "\xE2\x9D\xA4\xEF\xB8\x8F thanks \xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA7";
+   char hdr[512];
+   snprintf(hdr, sizeof(hdr),
+            HDR "Subject: %s\xE2\x80\xAE\r\nContent-Type: text/plain\r\n\r\nx\r\n", heart);
+   email_message_t m;
+   TEST_ASSERT_EQUAL_INT(0, parse(hdr, false, &TOOL, &m));
+   char whole[300];
+   snprintf(whole, sizeof(whole), "%s\xE2\x80\xAE", heart);
+   TEST_ASSERT_EQUAL_STRING(whole, m.subject_whole);
+   TEST_ASSERT_EQUAL_STRING("\xE2\x9D\xA4 thanks \xF0\x9F\x91\xA8\xF0\x9F\x91\xA7", m.subject);
+   email_message_free(&m);
+
+   /* The Gmail path decodes the header the same way. */
+   char out[256];
+   email_mime_header_text_flags("=?UTF-8?B?4p2k77iPIHRoYW5rcw==?=", out, sizeof(out),
+                                EMAIL_DISPLAY_KEEP_FORMAT);
+   TEST_ASSERT_EQUAL_STRING("\xE2\x9D\xA4\xEF\xB8\x8F thanks", out);
+   email_mime_header_text("=?UTF-8?B?4p2k77iPIHRoYW5rcw==?=", out, sizeof(out));
+   TEST_ASSERT_EQUAL_STRING("\xE2\x9D\xA4 thanks", out);
+}
+
 static void test_thread_headers(void) {
    email_message_t m;
    TEST_ASSERT_EQUAL_INT(0, parse(HDR "Message-ID: <m3@example.com>\r\n"
@@ -1509,6 +1536,7 @@ int main(void) {
    RUN_TEST(test_text_cap);
    RUN_TEST(test_addresses);
    RUN_TEST(test_thread_headers);
+   RUN_TEST(test_subject_whole);
    RUN_TEST(test_compose_round_trip);
    RUN_TEST(test_headers_only);
    RUN_TEST(test_part_list);
