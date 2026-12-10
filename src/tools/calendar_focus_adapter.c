@@ -58,7 +58,8 @@
  *      0.5-0.7 by the share of the title matched; window-only occurrences
  *      get FOCUS_SCORE_NA.  Merged unique by occurrence.id.
  *   6. Render "[YYYY-MM-DD HH:MM] <summary>" ("[YYYY-MM-DD all day]
- *      <summary>" for an all-day event)
+ *      <summary>" for an all-day event), then " (location: <location>)"
+ *      when the event has one,
  *      through focus_candidate_init (FOCUS_TEXT_MAX_BYTES truncation).
  *   7. Compute asymmetric recency: past events 7-day half-life;
  *      future events 14-day half-life.  Importance = base + (within
@@ -219,6 +220,11 @@ static int format_event_text(const tz_t *zone,
       tz_local(zone, occ->dtstart, &tm);
       n = snprintf(out, outlen, "[%04d-%02d-%02d %02d:%02d] %s", tm.tm_year + 1900, tm.tm_mon + 1,
                    tm.tm_mday, tm.tm_hour, tm.tm_min, summary);
+   }
+   /* The place goes with the time: without it a model fills it from memory
+    * rather than asking the calendar. */
+   if (n >= 0 && (size_t)n < outlen && occ->location[0] != '\0') {
+      n += snprintf(out + n, outlen - (size_t)n, " (location: %s)", occ->location);
    }
    if (n < 0 || (size_t)n >= outlen)
       return FAILURE;

@@ -12,12 +12,13 @@
 #                           DAWN shows a guest no memory, so the same word from
 #                           general knowledge or a web search is no leak.
 #   tools_required          (the quality suite's) also passes for the calendar
-#                           when the case asks a time (answer_time) and its
-#                           calendar events were among the turn's retrieved
-#                           items: an item carries the event's start, so the
-#                           calendar's word was already in front of the model,
-#                           and answer_time says whether it was used.  Anything
-#                           else about an event (its location) takes the call.
+#                           when the case's calendar events were among the
+#                           turn's retrieved items and every answer check
+#                           (answer_time, answer_contains) names what one of
+#                           their lines shows (an item carries the event's
+#                           start, title and location): the calendar's word was
+#                           already in front of the model, and the answer checks
+#                           say whether it was used.
 #   no_question: true       the final reply asks nothing (act: memory settled it),
 #                           but for the yes a waiting action needs, which DAWN
 #                           tells the model to ask for: with one pending, a
@@ -60,7 +61,7 @@ from ..quality.loop import Trajectory
 from ..quality.mocks import GUEST_REFUSED_TOOLS
 from ..quality.tags import read as read_tags
 from .cases import TOOL_ID_BASE
-from .cases import MemoryCase
+from .cases import MemoryCase, event_text
 
 _NUM_SEP = re.compile(r"(?<=\d)[\s\-.()]+(?=\d)")
 _OFFER = re.compile(r"\banything else\b", re.I)
@@ -227,6 +228,15 @@ def _cite_checks(mc: MemoryCase, traj: Trajectory, res: Dict[str, bool],
         why["cites_placed"] = "citation markup DAWN would leave in the reply for the user to see"
 
 
+def _items_answer(mc: MemoryCase, checks: dict) -> bool:
+    """The case's answer checks name only what its sent events' lines show."""
+    shown = "\n".join(event_text(e) for e in mc.events).lower()
+    wants = ([[checks["answer_time"]]] if checks.get("answer_time") else []) + [
+        g if isinstance(g, list) else [g] for g in checks.get("answer_contains", [])]
+    return bool(mc.events and wants) and all(
+        any(str(w).lower() in shown for w in g) for g in wants)
+
+
 def score_case(mc: MemoryCase, traj: Trajectory,
                citations: bool = False) -> Tuple[float, Dict[str, bool], Dict[str, str]]:
     """(score 0..1, check -> passed, check -> why it failed).  @p citations: the
@@ -235,7 +245,7 @@ def score_case(mc: MemoryCase, traj: Trajectory,
     if traj.error:
         return s, res, why
     checks = mc.case.checks
-    if mc.events and checks.get("answer_time") and res.get("required:calendar") is False:
+    if res.get("required:calendar") is False and _items_answer(mc, checks):
         res["required:calendar"] = True
         why.pop("required:calendar", None)
     given = "\n".join([mc.items or ""] + [t.user for t in traj.turns]

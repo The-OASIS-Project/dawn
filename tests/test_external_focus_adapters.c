@@ -747,6 +747,30 @@ static void test_calendar_all_day_events(void) {
    tzset();
 }
 
+/* An event's location is on its line, after the title; an event with none
+ * has nothing added. */
+static void test_calendar_event_carries_its_location(void) {
+   const time_t now = 1700000000;
+   const int64_t cal = seed_basic_user_calendar(1);
+   seed_occurrence(0, 5000, cal, "Site visit", now + 3 * 86400, NULL);
+   snprintf(s_ext_mock.occurrences[0].location, sizeof(s_ext_mock.occurrences[0].location),
+            "Portland");
+   seed_occurrence(1, 5001, cal, "Pepper birthday", now + 4 * 86400, NULL);
+   s_ext_mock.occurrence_count = 2;
+
+   TEST_ASSERT_EQUAL_INT(SUCCESS, external_focus_adapters_register_all());
+   focus_compose_result_t result = { 0 };
+   TEST_ASSERT_EQUAL_INT(SUCCESS, focus_compose(1, false, "when is the site visit", NULL, 0, now, 5,
+                                                &result));
+   TEST_ASSERT_TRUE(has_event(&result, "] Site visit (location: Portland)"));
+   focus_result_free(&result);
+   TEST_ASSERT_EQUAL_INT(SUCCESS, focus_compose(1, false, "when is Pepper's birthday", NULL, 0, now,
+                                                5, &result));
+   TEST_ASSERT_TRUE(has_event(&result, "] Pepper birthday"));
+   TEST_ASSERT_FALSE(has_event(&result, "(location"));
+   focus_result_free(&result);
+}
+
 /* The assistant named after a weekday: addressing it isn't asking about that
  * day, placing the word as a day is.  A failed named-event lookup still
  * leaves the window's events. */
@@ -1339,6 +1363,7 @@ int main(void) {
    RUN_TEST(test_calendar_generic_title_words);
    RUN_TEST(test_calendar_shared_titles);
    RUN_TEST(test_calendar_all_day_events);
+   RUN_TEST(test_calendar_event_carries_its_location);
    RUN_TEST(test_calendar_assistant_weekday_name);
    RUN_TEST(test_calendar_inactive_calendar_excluded);
 

@@ -48,8 +48,8 @@ ITEM_LINE = "[M{handle} memory_fact {kind}{date}] {text}\n"
 # A calendar event the turn names or whose day it asks about, as the calendar's
 # focus adapter sends it (src/tools/calendar_focus_adapter.c): the source and
 # "outside" (OUTSIDE_MARKER_CAL_SOURCE, OUTSIDE_MARKER_ITEM_KIND), the event's
-# day, then its start and title.  A location is never part of the line.
-EVENT_LINE = "[M{handle} calendar_event outside {day}] [{when}] {title}\n"
+# day, then its start, title and location (format_event_text there).
+EVENT_LINE = "[M{handle} calendar_event outside {day}] {text}\n"
 # Title words that say what kind of entry it is, never which one
 # (GENERIC_TITLE_STEMS there).
 GENERIC_TITLE_STEMS = ("meet", "call", "appoint", "event", "session", "sync", "remind", "task")
@@ -145,8 +145,10 @@ def _event_when(event: dict) -> str:
 
 
 def event_text(event: dict) -> str:
-    """An event as its item shows it: "[2026-10-15 10:00] Dentist"."""
-    return f"[{_event_when(event)}] {event['title']}"
+    """An event as its item shows it: "[2026-10-15 10:00] Dentist", then
+    " (location: Portland)" when it has one."""
+    where = f" (location: {event['location']})" if event.get("location") else ""
+    return f"[{_event_when(event)}] {event['title']}{where}"
 
 
 def _event_start(event: dict) -> datetime:
@@ -190,8 +192,7 @@ def items_block(facts: List[dict], events: Optional[List[dict]] = None) -> Optio
     None for none."""
     lines = [ITEM_LINE.format(handle=i, kind=f["kind"], date=f" {f['date']}" if f["date"] else "",
                               text=f["text"]) for i, f in enumerate(facts, 1)]
-    lines += [EVENT_LINE.format(handle=len(facts) + i, day=_event_day(e), when=_event_when(e),
-                                title=e["title"])
+    lines += [EVENT_LINE.format(handle=len(facts) + i, day=_event_day(e), text=event_text(e))
               for i, e in enumerate(events or [], 1)]
     return ITEMS_HEAD.format(n=len(lines)) + "".join(lines) if lines else None
 

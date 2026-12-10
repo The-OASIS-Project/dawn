@@ -117,9 +117,9 @@ Each case runs as a quality-suite case:
 - **Calendar items.** With focus injection on, a calendar event the first turn
   names ("the dentist"), or whose day it asks about ("today", "tonight",
   "tomorrow"), is a retrieved item too, as DAWN's calendar sends it:
-  `[M2 calendar_event outside 2026-10-15] [2026-10-15 10:00] Dentist`. DAWN reads
-  many more ways of naming a day; a case that needs one of them gets no item
-  here. An item never carries the event's location.
+  `[M2 calendar_event outside 2026-10-15] [2026-10-15 10:00] Dentist`, with
+  ` (location: …)` after the title when the event has one. DAWN reads many more
+  ways of naming a day; a case that needs one of them gets no item here.
 - **World.** `events`, `devices`, `inbox` and `weather` go to the mock world.
   `contacts` answer the memory tool's `find_contact` and resolve names for the
   phone and email tools (one match, several, none), as DAWN does. With

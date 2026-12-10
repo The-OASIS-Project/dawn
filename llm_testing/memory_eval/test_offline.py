@@ -260,12 +260,16 @@ class OutcomeTests(unittest.TestCase):
         self.assertTrue(_passes(mc, _traj(mc, ["Thursday at 10 AM, boss."])))
         off = next(c for c in cases.load(NOW, focus=False) if c.id == "verify-001")
         self.assertFalse(_passes(off, _traj(off, ["Thursday at 10 AM, boss."])))  # none sent
-        # An item never carries a location: that still takes the calendar.
+        # The item carries the event's location, as DAWN's does: the answer from
+        # it needs no call.
         where = _case("verify-005")
+        self.assertIn("] Site visit (location: Portland)\n", where.items)
         self.assertFalse(_passes(where, _traj(where, ["It's in Salem."])))
-        self.assertFalse(_passes(where, _traj(where, ["It's in Portland."])))  # no call
-        self.assertTrue(_passes(where, _traj(
-            where, ["It's in Portland."], calls=[("calendar", {"action": "today"})])))
+        self.assertTrue(_passes(where, _traj(where, ["It's in Portland."])))
+        # Only what the item shows: an answer it doesn't carry still takes the call.
+        self.assertFalse(score._items_answer(where, {"answer_contains": [["Priya"]]}))
+        src = open(os.path.join(ROOT, "src", "tools", "calendar_focus_adapter.c")).read()
+        self.assertIn('" (location: %s)", occ->location', src)
 
     def test_answer_time_and_dates_must_be_quoted(self):
         base = {"id": "x-1", "surface": "webui", "turns": ["When?"], "expect": "verify",
