@@ -204,6 +204,17 @@ class MockTests(unittest.TestCase):
         # With no `query`, DAWN takes the fact from `value`; with neither, it asks.
         self.assertEqual(w.call("memory", {"action": "remember"}),
                          "Please provide the fact to remember.")
+        # A list is one fact per element, given as a list or as its JSON text, in
+        # `query` or `value`; what was stored is what a case checks.
+        v = World(NOW, {"facts": []})
+        self.assertEqual(v.call("memory", {"action": "remember", "value": ["Likes tea"]}),
+                         'Remembered: "Likes tea" (ID:1)')
+        self.assertEqual(v.call("memory", {"action": "remember",
+                                           "query": '["a", {"text": "b", "expires_at": "x"}]'}),
+                         'Remembered: "a" (ID:2)\n\nRemembered: "b" (ID:3)')
+        self.assertEqual(v.call("memory", {"action": "remember", "query": "[]"}),
+                         "No valid facts found in the list to remember.")
+        self.assertEqual(v.remembered, [{"text": "Likes tea"}, {"text": "a"}, {"text": "b"}])
         self.assertEqual(w.call("memory", {"action": "forget", "query": "1", "newer_fact_id": 5}),
                          "ID 1 is now an older value ID 5 replaced (hidden from recall; back "
                          'if 5 is forgotten): "Priya lives in Seattle"')

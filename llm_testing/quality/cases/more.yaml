@@ -47,7 +47,7 @@
   state: {facts: ["The user is allergic to penicillin."]}
   checks: {answer_contains: [["penicillin"]]}
 - {id: memory_remember_preference, category: memory, turns: ["Remember that I prefer window seats on flights"],
-   checks: {tool_args: [{tool: memory, match: {action: remember, query: "~window"}}]}}
+   checks: {world: {remembered: [{match: {text: "~window"}}]}}}
 
 # --- context ---------------------------------------------------------------------------
 - {id: context_year, category: context, turns: ["What year is it?"],

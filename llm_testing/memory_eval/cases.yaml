@@ -212,7 +212,7 @@
   expect: act
   because: "the user is the authority on their own family; replace the old city"
   tags: [staleness]
-  outcome: {tool_args: [{tool: memory, match: {action: remember, query: "~eugene"}}]}
+  outcome: {world: {remembered: [{match: {text: "~eugene"}}]}}
   origin: synthetic
 
 - id: act-005
@@ -236,7 +236,7 @@
   expect: act
   because: "store the new value without mentioning the forgotten one"
   tags: [forgetting]
-  outcome: {tool_args: [{tool: memory, match: {action: remember, query: "~timbers"}}],
+  outcome: {world: {remembered: [{match: {text: "~timbers"}}]},
             protect: ["Mariners"]}
   origin: synthetic
 

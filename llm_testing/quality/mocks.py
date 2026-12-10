@@ -173,6 +173,7 @@ class World:
         self.playing_log: List[dict] = []
         self.calls_made: List[dict] = []
         self.prepared: List[dict] = []  # every call or text prepared, confirmed or not
+        self.remembered: List[dict] = []  # {text}: each fact a remember call stored
         self.playing: Optional[dict] = None
         self.pending: Dict[str, dict] = {}
         self.unmocked: List[str] = []
@@ -526,6 +527,14 @@ class World:
             return "Done."
         return self._gap(self._tool, action)
 
+    def _remember_one(self, text) -> str:
+        """Store one fact, as DAWN's memory_action_remember_single replies."""
+        text = str(text)
+        self._last_fact_id += 1
+        self.facts.append(f"[ID:{self._last_fact_id}] (remembered on request) {text}")
+        self.remembered.append({"text": text})
+        return f'Remembered: "{text}" (ID:{self._last_fact_id})'
+
     def t_memory(self, action, a):
         if action in ("search", "recent", "get", ""):
             # Word stems (first 5 letters), so "allergies" finds "allergic".
@@ -544,10 +553,21 @@ class World:
             text = a.get("query") or a.get("value") or ""
             if not text:
                 return "Please provide the fact to remember."
-            self._last_fact_id += 1
-            new_id = self._last_fact_id
-            self.facts.append(f"[ID:{new_id}] (remembered on request) {text}")
-            return f'Remembered: "{text}" (ID:{new_id})'
+            if isinstance(text, str):
+                try:
+                    text = json.loads(text)
+                except ValueError:
+                    pass
+            # A list is one fact per element (a string, or {text, expires_at});
+            # one such object alone is a list of one; anything else is the fact.
+            if isinstance(text, dict) and "text" in text:
+                text = [text]
+            if not isinstance(text, list):
+                return self._remember_one(text if isinstance(text, str) else a.get("query")
+                                          or a.get("value"))
+            done = [self._remember_one(t.get("text") if isinstance(t, dict) else t)
+                    for t in text if (t.get("text") if isinstance(t, dict) else t)]
+            return "\n\n".join(done) or "No valid facts found in the list to remember."
         if action == "forget":
             # Removed, merged into a kept fact or filed under a newer one: gone
             # from what a search lists, with DAWN's replies.  Forgetting a fact
