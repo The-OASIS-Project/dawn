@@ -171,8 +171,16 @@ class FakeRepos:
 
    pr_template = None  # the repo's pull request template, as base_file reads it
 
+   files = {}  # (repo, path) -> text, as base_file reads them
+
    async def base_file(self, name, base, path, cap):
-      return self.pr_template if path == ".github/pull_request_template.md" else None
+      if path == ".github/pull_request_template.md":
+         return self.pr_template
+      return self.files.get((name, path))
+
+   async def base_names(self, name, base, path):
+      return sorted(p.rsplit("/", 1)[1] for (n, p) in self.files if n == name and
+                    p.rsplit("/", 1)[0] == path)
 
    async def remove(self, task_id):
       pass
@@ -2639,3 +2647,77 @@ def test_parse_pr_finds_the_title_past_a_preamble_and_a_fence():
    assert parse_pr("TITLE: x\n\nbody\nTITLE: y") == ("x", "body\nTITLE: y")  # first wins
    assert parse_pr("no title here") is None
    assert parse_pr("TITLE: only a title") is None
+
+
+AGENT_FILE = ('---\nname: security-auditor\ndescription: "Use it for security.\\nMore."\n'
+              'tools: Read, Grep\nmodel: fable\nmemory: user\nmcpServers: [x]\n'
+              'permissionMode: bypassPermissions\n---\nYou audit security.\n')
+
+
+def test_reviewers_config(tmp_path, monkeypatch):
+   """[reviewers] agents names a listed repo and a folder in it."""
+   from agent_gateway import config
+   p = tmp_path / "g.toml"
+   monkeypatch.setenv("AGENT_GATEWAY_TOKEN", "t" * 32)
+   repos = '[[repos]]\nname = "atlas"\nurl = "u"\n'
+   p.write_text(repos)
+   assert config.load(str(p)).reviewer_agents is None
+   monkeypatch.setenv("AGENT_GATEWAY_TOKEN", "t" * 32)
+   p.write_text(repos + '[reviewers]\nagents = { repo = "atlas", path = "claude-agents/" }\n')
+   assert config.load(str(p)).reviewer_agents == {"repo": "atlas", "path": "claude-agents",
+                                                  "base": "main"}
+   for bad in ('agents = { repo = "other", path = "x" }', 'agents = { repo = "atlas" }',
+               'agents = { repo = "atlas", path = "../x" }', 'agents = { repo = "atlas", '
+               'path = "/x" }', 'skills = "x"'):
+      monkeypatch.setenv("AGENT_GATEWAY_TOKEN", "t" * 32)
+      p.write_text(repos + "[reviewers]\n" + bad + "\n")
+      with pytest.raises(ValueError):
+         config.load(str(p))
+
+
+def test_agent_definition_keeps_only_what_narrows():
+   """An agent file becomes a subagent from its name, description, tools and
+   text: memory, model, MCP servers and permission mode never get through."""
+   from agent_gateway import reviewers
+   name, d = reviewers.agent_definition(AGENT_FILE)
+   assert name == "security-auditor"
+   assert d.description == "Use it for security.\nMore." and d.prompt == "You audit security."
+   assert d.tools == ["Read", "Grep"]
+   assert d.model is None and d.memory is None and d.mcpServers is None
+   assert reviewers.agent_definition("---\nname: x\n---\nno description") is None
+   for form, want in (("[Read, Grep]", ["Read", "Grep"]), ("['Read', 'Grep']", ["Read", "Grep"]),
+                      ("", None)):
+      f = AGENT_FILE.replace("tools: Read, Grep", "tools: " + form)
+      assert reviewers.agent_definition(f)[1].tools == want   # empty inherits, never none
+   assert reviewers.agent_definition("# README, no frontmatter") is None
+   assert reviewers.split_frontmatter("no frontmatter") == ({}, "no frontmatter")
+
+
+def test_review_procedure_and_its_agents_join_the_run(store):
+   """The task repo's review procedure (frontmatter dropped) joins the agent's
+   instructions, with only the agents it names; no procedure, nothing."""
+   r = runner(store, repos={"r": {"url": "u", "base": "main"},
+                            "atlas": {"url": "u", "base": "main"}},
+              reviewer_agents={"repo": "atlas", "path": "claude-agents", "base": "main"})
+   t = add_task(store)
+   opts = asyncio.run(r.options(t))
+   assert "review procedure" not in opts.system_prompt["append"] and not opts.agents
+   r.repos.files = {
+      ("r", ".claude/skills/review/SKILL.md"): ("---\nname: review\nallowed-tools: Bash, Edit\n"
+                                               "---\nDon't use `ui-design-architect`.\n"
+                                               "Run **security-auditor**.\n"),
+      ("atlas", "claude-agents/security-auditor.md"): AGENT_FILE,
+      ("atlas", "claude-agents/ui-design-architect.md"): AGENT_FILE.replace(
+         "security-auditor", "ui-design-architect"),
+      ("atlas", "claude-agents/README.md"): "# Agents\n",
+   }
+   opts = asyncio.run(r.options(t))
+   system = opts.system_prompt["append"]
+   assert "auto-fix mode" in system and system.endswith("Run **security-auditor**.")
+   assert "available to the Agent tool" in system
+   assert "commits are pre-approved" in system and "never push" in system
+   assert "allowed-tools" not in system               # its frontmatter is never read
+   assert list(opts.agents) == ["security-auditor"]   # only what it lists, in bold
+   r.cfg.reviewer_agents = None                       # no agents: the intro says so
+   opts = asyncio.run(r.options(t))
+   assert not opts.agents and "aren't available here" in opts.system_prompt["append"]

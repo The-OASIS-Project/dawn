@@ -56,6 +56,16 @@ client (DAWN)  --MCP + bearer token-->  agent-gateway (user dawn, 127.0.0.1:9760
   without one, a summary, changes and testing. Publishing uses them, ending with "Made by a
   coding agent for DAWN."; if that turn fails, the agent's report describes the work instead,
   and DAWN's publish preview and Publish panel say so.
+- **The repo's own review.** A repo with `.claude/skills/review/SKILL.md` on its base branch has
+  that procedure added to the agent's instructions (its frontmatter dropped, so its
+  `allowed-tools` approves nothing), with a note that the agent is unattended: run it in its
+  auto-fix mode before reporting, and put the findings table in the report. `[reviewers] agents`
+  names a folder of agent files in a listed repo (DAWN's are in atlas `claude-agents/`); the
+  agents the procedure names are given to the agent as subagents, from their name, description,
+  tools and text only (`model`, `memory`, `mcpServers` and the rest are ignored), under the same
+  permission handler, rules and sandbox. That repo's mirror is fetched when a task starts or is
+  revised; being under `[[repos]]`, it is also a repo tasks can run on. A review round is several
+  more agent runs: allow for it in the task's budget.
 - **Asking the operator.** A host not on the allowlist, a tool not on the list, or a question from
   the agent records a request and the gateway stops the run; nothing waits open. The answer
   resumes the session. "allow" covers the task; "always_repo" and "always" become standing
@@ -94,6 +104,9 @@ Agent SDK with your Claude plan" on support.claude.com before relying on it.
 
 List the repos the agent may work in under `[[repos]]` in
 `/usr/local/etc/agent-gateway/agent-gateway.toml`, then `sudo systemctl restart agent-gateway`.
+The installed config lists `dawn`, and `atlas` with `[reviewers]` pointing at its `claude-agents`,
+so a task in dawn runs DAWN's review with its agents before it reports (see "The repo's own
+review" above); remove `[reviewers]` to turn the agents off.
 Each repo's `check` lists files to check before publishing: path patterns (`**` any folders, `*`
 within one), each a string or `{ path = "...", why = "..." }`. A task that changes one has it named
 to the user before publishing, with its reason; nothing is blocked. Unset, it is `.github/**`,
