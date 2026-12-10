@@ -284,9 +284,10 @@ static void test_header_mailbox(void) {
    /* Non-ASCII: one encoded word, UTF-8 base64 of the name. */
    email_header_mailbox(ZH_NAME, "zw@example.com", out, sizeof(out));
    TEST_ASSERT_EQUAL_STRING("=?UTF-8?B?5byg5Lyf?= <zw@example.com>", out);
-   /* A long name: several words of at most 75 characters, never a split character. */
+   /* A long name (60 bytes, near the 63 a display name holds): two words of at
+    * most 75 characters, never a split character. */
    char name[64] = "";
-   for (int i = 0; i < 7; i++)
+   for (int i = 0; i < 5; i++)
       strcat(name, ZH_WORDS);
    email_header_mailbox(name, "zw@example.com", out, sizeof(out));
    TEST_ASSERT_EQUAL_INT(0, strncmp(out, "=?UTF-8?B?", 10));
