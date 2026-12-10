@@ -43,6 +43,13 @@
          maxlength: 256,
       },
       {
+         id: 'secret-youtube',
+         key: 'youtube_api_key',
+         label: 'YouTube Data API Key',
+         placeholder: 'AIza...',
+         maxlength: 256,
+      },
+      {
          id: 'secret-mqtt-user',
          key: 'mqtt_username',
          label: 'MQTT Username',

@@ -1,0 +1,337 @@
+/*
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * By contributing to this project, you agree to license your contributions
+ * under the GPLv3 (or any later version) or any future licenses chosen by
+ * the project author(s).
+ *
+ * YouTube thumbnail impressions, impressions click-through rate and end-screen
+ * clicks. The Analytics API has none of these; YouTube serves them only as
+ * daily CSV reports from the Reporting API (channel_reach_basic_a1 and
+ * channel_end_screens_a2). A reporting job must exist first: the first call
+ * schedules one per report type, YouTube posts the first reports about two
+ * days later together with the previous 30 days, and keeps reports for 60
+ * days (backfilled ones for 30).
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "tools/tool_registry.h"
+#include "tools/youtube_internal.h"
+#include "tools/youtube_service.h"
+
+#define REACH_REPORT "channel_reach_basic_a1"
+#define END_SCREEN_REPORT "channel_end_screens_a2"
+#define REPORT_HOST YT_REPORTING_BASE "/"
+#define MAX_REPORTS 64
+#define MAX_PAGES 4
+
+typedef struct {
+   char start[32];
+   char created[32];
+   char url[512];
+} report_ref_t;
+
+/* The job ID for @p type, scheduling one when there is none. *created says so. */
+static yt_rc_t ensure_job(const yt_auth_t *a,
+                          json_object *jobs,
+                          const char *type,
+                          char *id,
+                          size_t id_len,
+                          bool *created,
+                          char *err,
+                          size_t err_len) {
+   *created = false;
+   json_object *list = NULL;
+   if (json_object_object_get_ex(jobs, "jobs", &list)) {
+      for (size_t i = 0; i < json_object_array_length(list); i++) {
+         json_object *j = json_object_array_get_idx(list, i), *t = NULL, *jid = NULL;
+         if (json_object_object_get_ex(j, "reportTypeId", &t) &&
+             strcmp(json_object_get_string(t), type) == 0 &&
+             json_object_object_get_ex(j, "id", &jid)) {
+            snprintf(id, id_len, "%s", json_object_get_string(jid));
+            return YT_OK;
+         }
+      }
+   }
+   char body[160];
+   snprintf(body, sizeof(body), "{\"reportTypeId\":\"%s\",\"name\":\"DAWN %s\"}", type, type);
+   json_object *job = NULL;
+   yt_rc_t rc = yt_post_json(a, YT_REPORTING_BASE "/jobs", body, &job, err, err_len);
+   if (rc == YT_OK) {
+      json_object *jid = NULL;
+      if (json_object_object_get_ex(job, "id", &jid)) {
+         snprintf(id, id_len, "%s", json_object_get_string(jid));
+      }
+      json_object_put(job);
+      *created = true;
+   }
+   return rc;
+}
+
+/* Reports of a job starting at or after @p since, one per day (the newest
+ * version of a day YouTube re-posted). */
+static int list_reports(const yt_auth_t *a,
+                        const char *job_id,
+                        const char *since,
+                        report_ref_t *out,
+                        int max,
+                        yt_rc_t *rc,
+                        char *err,
+                        size_t err_len) {
+   int n = 0;
+   char token[256] = "";
+   for (int page = 0; page < MAX_PAGES; page++) {
+      char url[1024], enc_token[512];
+      yt_url_encode(token, enc_token, sizeof(enc_token));
+      snprintf(url, sizeof(url), YT_REPORTING_BASE "/jobs/%s/reports?startTimeAtOrAfter=%s%s%s",
+               job_id, since, token[0] ? "&pageToken=" : "", enc_token);
+      json_object *root = NULL, *list = NULL, *next = NULL;
+      yt_rc_t prc = yt_get_json(a, url, YT_TTL_SHORT, &root, err, err_len);
+      if (prc != YT_OK) {
+         if (page == 0) {
+            *rc = prc;
+         }
+         break;
+      }
+      if (json_object_object_get_ex(root, "reports", &list)) {
+         for (size_t i = 0; i < json_object_array_length(list); i++) {
+            json_object *r = json_object_array_get_idx(list, i), *s = NULL, *c = NULL, *u = NULL;
+            if (!json_object_object_get_ex(r, "startTime", &s) ||
+                !json_object_object_get_ex(r, "createTime", &c) ||
+                !json_object_object_get_ex(r, "downloadUrl", &u)) {
+               continue;
+            }
+            /* The bearer token goes with the download: only to YouTube. */
+            if (strncmp(json_object_get_string(u), REPORT_HOST, strlen(REPORT_HOST)) != 0) {
+               continue;
+            }
+            int slot = -1;
+            for (int k = 0; k < n; k++) {
+               if (strcmp(out[k].start, json_object_get_string(s)) == 0) {
+                  slot = k;
+               }
+            }
+            if (slot >= 0 && strcmp(out[slot].created, json_object_get_string(c)) >= 0) {
+               continue;
+            }
+            if (slot < 0) {
+               if (n >= max) {
+                  continue;
+               }
+               slot = n++;
+            }
+            snprintf(out[slot].start, sizeof(out[slot].start), "%s", json_object_get_string(s));
+            snprintf(out[slot].created, sizeof(out[slot].created), "%s", json_object_get_string(c));
+            snprintf(out[slot].url, sizeof(out[slot].url), "%s", json_object_get_string(u));
+         }
+      }
+      token[0] = '\0';
+      if (json_object_object_get_ex(root, "nextPageToken", &next)) {
+         snprintf(token, sizeof(token), "%s", json_object_get_string(next));
+      }
+      json_object_put(root);
+      if (!token[0]) {
+         break;
+      }
+   }
+   return n;
+}
+
+/* Fold a job's reports into @p t; returns the days read, with the first and
+ * last report dates in @p first / @p last. */
+static int read_reports(const yt_auth_t *a,
+                        const char *job_id,
+                        const char *since,
+                        const char *only_video,
+                        yt_reach_table_t *t,
+                        char *first,
+                        char *last,
+                        yt_rc_t *rc,
+                        char *err,
+                        size_t err_len) {
+   report_ref_t *refs = calloc(MAX_REPORTS, sizeof(report_ref_t));
+   if (!refs) {
+      return 0;
+   }
+   int n = list_reports(a, job_id, since, refs, MAX_REPORTS, rc, err, err_len);
+   int read = 0;
+   for (int i = 0; i < n; i++) {
+      char *csv = NULL;
+      /* A posted report never changes; a re-posted day has a new URL. */
+      if (yt_get_text(a, refs[i].url, YT_TTL_CLOSED, &csv, NULL, 0) != YT_OK) {
+         continue;
+      }
+      if (yt_reach_accumulate(csv, only_video, t) == 0) {
+         read++;
+         if (!first[0] || strncmp(refs[i].start, first, 10) < 0) {
+            snprintf(first, YT_DATE_LEN, "%.10s", refs[i].start);
+         }
+         if (!last[0] || strncmp(refs[i].start, last, 10) > 0) {
+            snprintf(last, YT_DATE_LEN, "%.10s", refs[i].start);
+         }
+      }
+      free(csv);
+   }
+   free(refs);
+   return read;
+}
+
+static int by_impressions(const void *x, const void *y) {
+   const yt_reach_row_t *a = x, *b = y;
+   return (a->impressions < b->impressions) - (a->impressions > b->impressions);
+}
+
+/* Titles for the listed videos, best effort. */
+static const char *title_of(const yt_video_t *v, int n, const char *id) {
+   for (int i = 0; i < n; i++) {
+      if (strcmp(v[i].id, id) == 0) {
+         return v[i].title;
+      }
+   }
+   return "";
+}
+
+static void append_table(strbuf_t *sb, const yt_auth_t *a, yt_reach_table_t *t, int top) {
+   double imp = 0, weighted = 0, es_imp = 0, es_clicks = 0;
+   for (int i = 0; i < t->count; i++) {
+      imp += t->rows[i].impressions;
+      weighted += t->rows[i].ctr_weighted;
+      es_imp += t->rows[i].es_impressions;
+      es_clicks += t->rows[i].es_clicks;
+   }
+   yt_reach_row_t all = { .impressions = imp, .ctr_weighted = weighted };
+   char n_imp[16];
+   yt_fmt_count(imp, n_imp, sizeof(n_imp));
+   strbuf_appendf(sb,
+                  "thumbnail impressions %s, click-through rate %.1f%%; end-screen elements "
+                  "%.0f shown, %.0f clicks (%.1f%%)\n",
+                  n_imp, 100 * yt_reach_ctr(t, &all), es_imp, es_clicks,
+                  es_imp > 0 ? 100 * es_clicks / es_imp : 0.0);
+
+   qsort(t->rows, (size_t)t->count, sizeof(yt_reach_row_t), by_impressions);
+   int shown = t->count < top ? t->count : top;
+   if (shown <= 1) {
+      return;
+   }
+   char ids[YT_MAX_VIDEOS * (YT_VIDEO_ID_LEN + 1) + 1] = "";
+   size_t off = 0;
+   for (int i = 0; i < shown && i < YT_MAX_VIDEOS; i++) {
+      off += (size_t)snprintf(ids + off, sizeof(ids) - off, "%s%s", i ? "," : "",
+                              t->rows[i].video_id);
+   }
+   yt_video_t *v = calloc(YT_MAX_VIDEOS, sizeof(yt_video_t));
+   int nv = 0;
+   if (v) {
+      yt_fetch_videos(a, ids, v, YT_MAX_VIDEOS, &nv, NULL, 0);
+   }
+   strbuf_append(sb, "By video (most impressions first):\n");
+   for (int i = 0; i < shown; i++) {
+      const yt_reach_row_t *r = &t->rows[i];
+      yt_fmt_count(r->impressions, n_imp, sizeof(n_imp));
+      strbuf_appendf(sb, "- \"%s\" (%s): %s impressions, CTR %.1f%%", title_of(v, nv, r->video_id),
+                     r->video_id, n_imp, 100 * yt_reach_ctr(t, r));
+      if (r->es_impressions > 0) {
+         strbuf_appendf(sb, "; end screen %.0f shown, %.0f clicks", r->es_impressions,
+                        r->es_clicks);
+      }
+      strbuf_append(sb, "\n");
+   }
+   free(v);
+}
+
+char *youtube_reach(int user_id, const char *ref, int days) {
+   days = days <= 0 ? 28 : (days > 60 ? 60 : days);
+   char vid[YT_VIDEO_ID_LEN + 1] = "";
+   if (ref && ref[0] && !yt_extract_video_id(ref, vid)) {
+      return strdup(TOOL_RESULT_ERROR_MARK "Give a video ID or YouTube URL, or none for all.");
+   }
+   yt_auth_t a;
+   char err[256] = "";
+   yt_rc_t rc = yt_auth_owner(user_id, &a);
+   json_object *jobs = NULL;
+   if (rc == YT_OK) {
+      /* Uncached: a job made a minute ago must be seen, not made twice. */
+      rc = yt_get_json(&a, YT_REPORTING_BASE "/jobs", 0, &jobs, err, sizeof(err));
+   }
+   char reach_id[64] = "", ends_id[64] = "";
+   bool new_reach = false, new_ends = false;
+   if (rc == YT_OK) {
+      rc = ensure_job(&a, jobs, REACH_REPORT, reach_id, sizeof(reach_id), &new_reach, err,
+                      sizeof(err));
+   }
+   if (rc == YT_OK) {
+      ensure_job(&a, jobs, END_SCREEN_REPORT, ends_id, sizeof(ends_id), &new_ends, NULL, 0);
+   }
+   if (jobs) {
+      json_object_put(jobs);
+   }
+   if (rc != YT_OK) {
+      yt_auth_clear(&a);
+      return yt_error_result(rc, user_id, "impressions report", err);
+   }
+   if (new_reach) {
+      yt_auth_clear(&a);
+      return strdup("YouTube serves impressions and click-through rate only as daily bulk "
+                    "reports, so DAWN just scheduled them on the channel. YouTube posts the "
+                    "first ones within about 2 days, including the previous 30 days; ask "
+                    "again then.");
+   }
+
+   char today[YT_DATE_LEN], since_day[YT_DATE_LEN], since[40];
+   yt_today(today);
+   yt_date_add(today, -days, since_day);
+   snprintf(since, sizeof(since), "%sT00%%3A00%%3A00Z", since_day);
+
+   yt_reach_table_t *t = calloc(1, sizeof(yt_reach_table_t));
+   if (!t) {
+      yt_auth_clear(&a);
+      return NULL;
+   }
+   char first[YT_DATE_LEN] = "", last[YT_DATE_LEN] = "";
+   int read = read_reports(&a, reach_id, since, vid, t, first, last, &rc, err, sizeof(err));
+   if (rc != YT_OK) {
+      free(t);
+      yt_auth_clear(&a);
+      return yt_error_result(rc, user_id, "impressions report", err);
+   }
+   if (ends_id[0]) {
+      char f2[YT_DATE_LEN] = "", l2[YT_DATE_LEN] = "";
+      yt_rc_t ends_rc = YT_OK;
+      read_reports(&a, ends_id, since, vid, t, f2, l2, &ends_rc, NULL, 0);
+   }
+
+   strbuf_t sb;
+   strbuf_init(&sb, 2048);
+   if (read == 0) {
+      strbuf_append(&sb, "No impressions reports are posted for that period yet. YouTube posts "
+                         "each day's report about 2 days later.");
+   } else {
+      strbuf_appendf(&sb, "Reach %s%s, %d daily reports from %s to %s (Pacific days):\n",
+                     vid[0] ? "of video " : "of the channel", vid, read, first, last);
+      append_table(&sb, &a, t, vid[0] ? 1 : 10);
+   }
+   if (new_ends) {
+      strbuf_append(&sb, "\nEnd-screen reports were just scheduled; they appear in about 2 days.");
+   }
+   free(t);
+   yt_auth_clear(&a);
+   if (strbuf_oom(&sb)) {
+      strbuf_free(&sb);
+      return NULL;
+   }
+   return strbuf_steal(&sb);
+}
