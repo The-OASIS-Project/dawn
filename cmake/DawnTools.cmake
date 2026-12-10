@@ -341,6 +341,7 @@ if(DAWN_ENABLE_EMAIL_TOOL)
         src/tools/email_render.c
         src/tools/email_service.c
         src/tools/email_service_read.c
+        src/tools/email_service_reply.c
         src/tools/email_fanout.c
         src/tools/email_service_fetch.c
         src/tools/email_service_flags.c
@@ -361,6 +362,7 @@ if(DAWN_ENABLE_EMAIL_TOOL)
         src/tools/email_display.c
         src/tools/email_transfer.c
         src/tools/email_parse.c
+        src/tools/email_reply.c
         src/tools/gmail_batch.c
         src/tools/gmail_client.c
         src/tools/gmail_read.c

@@ -69,6 +69,34 @@ a partial name, a near-miss or a name the user never said still makes a draft, b
 says to check the recipient first. A literal `to` is exactly one address (a list is refused).
 Display names are quoted in the To and From headers (`email_format_mailbox`).
 
+A reply (`send` with `in_reply_to`) given no `to` goes to the original's Reply-To, else its
+From, with no contact lookup: the sender chose that address. A message the account sent
+itself (one from its Sent folder) goes to its first To instead. Whenever the reply goes
+anywhere but the From (a Reply-To, or that To, which a message forging the user's own address
+also gets), the read-back and the confirm text name the From it isn't going to.
+
+## Replies
+
+`send` with `in_reply_to` (a `message_id` from `recent`, `search` or `read`) reads the original
+on the sending account (`email_service_prepare_reply`, `email_service_reply.c`) and leaves it
+read, as replying in a mail client does.
+
+- **Threading.** In-Reply-To is the original's Message-ID; References is its References (or
+  its In-Reply-To when it has none) plus that Message-ID, keeping the first id and the newest
+  when the chain is long. Both are msg-id checked twice, when read (`email_parse.c`) and where
+  the headers are written. A Gmail send also carries the original's threadId; Gmail keeps a
+  reply in the thread only when its subject matches too, so the subject defaults to
+  "Re: <original subject>".
+- **Quote.** With `quote`, the original goes under the reply as "On <date>, <sender> wrote:"
+  and "> " lines, cut to the body limit. The model's preview shows only the user's words and
+  says the original is quoted.
+- **Replied mark.** After an SMTP send the IMAP original is marked `\Answered`, best effort:
+  one try at the account's lease, so a busy account only logs. Gmail shows a reply from the
+  thread itself.
+- **Composer.** Every outgoing message, reply or not, is built by `email_compose_message`
+  (`email_reply.c`), for SMTP and the Gmail API alike. Neither send saves a copy to an IMAP
+  Sent folder; Gmail files its own.
+
 ## Reading a message
 
 Both backends end in one reader, `email_mime.c`, the only file that uses GMime.
@@ -371,7 +399,10 @@ wrong-id throttle.
 
 **The read-back.** A draft's result gives the model one fixed line to say as
 written, "Sending to <address>, from <account>, subject: <subject>", so the
-user hears where the mail really goes.
+user hears where the mail really goes. A reply's line goes on: ", replying to
+<sender>, "<subject>", <date>", then "(not to its sender, <From>)" when the
+reply goes anywhere but the From, and ", with the original quoted" when it
+quotes it.
 
 **What remains:**
 - Any turn begun in the session between the read-back and the yes (a finished

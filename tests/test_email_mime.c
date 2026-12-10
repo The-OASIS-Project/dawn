@@ -30,6 +30,7 @@
 
 #include "tools/email_display.h"
 #include "tools/email_mime.h"
+#include "tools/email_reply.h"
 #include "tools/gmail_client_internal.h"
 #include "unity.h"
 
@@ -297,6 +298,91 @@ static void test_addresses(void) {
    TEST_ASSERT_EQUAL_STRING("", m.reply_to.addr);
    TEST_ASSERT_EQUAL_INT(0, m.cc_total);
    TEST_ASSERT_NULL(m.cc_list);
+   email_message_free(&m);
+}
+
+/* What a reply threads on: the Message-ID, and the References chain (folded
+ * across lines), else the In-Reply-To id. */
+/* What DAWN sends in Chinese reads back intact: a name and subject as encoded
+ * words, a body in base64. */
+static void test_compose_round_trip(void) {
+   const char *name = "\xE5\xBC\xA0\xE4\xBC\x9F";
+   char subject[160] = "Re: ";
+   for (int i = 0; i < 8; i++)
+      strcat(subject, "\xE4\xBC\x9A\xE8\xAE\xAE\xE6\x97\xB6\xE9\x97\xB4");
+   const char *body = "\xE4\xBD\xA0\xE5\xA5\xBD\nsecond line\n";
+   char from[512], to[512];
+   email_header_mailbox(name, "me@example.com", from, sizeof(from));
+   email_header_mailbox(name, "zw@example.com", to, sizeof(to));
+   const email_compose_t c = { .date = "Thu, 1 Oct 2026 10:00:00 +0000",
+                               .from = from,
+                               .to = to,
+                               .subject = subject,
+                               .body = body };
+   char *msg = email_compose_message(&c);
+   TEST_ASSERT_NOT_NULL(msg);
+   email_message_t m;
+   TEST_ASSERT_EQUAL_INT(0, parse(msg, false, &TOOL, &m));
+   TEST_ASSERT_EQUAL_STRING(name, m.from_name);
+   TEST_ASSERT_EQUAL_STRING("me@example.com", m.from_addr);
+   TEST_ASSERT_EQUAL_STRING(subject, m.subject);
+   TEST_ASSERT_NOT_NULL(m.body);
+   TEST_ASSERT_NOT_NULL(strstr(m.body, "\xE4\xBD\xA0\xE5\xA5\xBD"));
+   TEST_ASSERT_NOT_NULL(strstr(m.body, "second line"));
+   email_message_free(&m);
+   free(msg);
+}
+
+/* A subject's emoji keeps its selector and joiner in subject_whole (a reply's
+ * "Re:"), while the display copy drops them; a bidi override stays out of
+ * the display copy. */
+static void test_subject_whole(void) {
+   /* "<heart with U+FE0F> thanks <man U+200D girl>", then a right-to-left override. */
+   const char *heart =
+       "\xE2\x9D\xA4\xEF\xB8\x8F thanks \xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA7";
+   char hdr[512];
+   snprintf(hdr, sizeof(hdr),
+            HDR "Subject: %s\xE2\x80\xAE\r\nContent-Type: text/plain\r\n\r\nx\r\n", heart);
+   email_message_t m;
+   TEST_ASSERT_EQUAL_INT(0, parse(hdr, false, &TOOL, &m));
+   char whole[300];
+   snprintf(whole, sizeof(whole), "%s\xE2\x80\xAE", heart);
+   TEST_ASSERT_EQUAL_STRING(whole, m.subject_whole);
+   TEST_ASSERT_EQUAL_STRING("\xE2\x9D\xA4 thanks \xF0\x9F\x91\xA8\xF0\x9F\x91\xA7", m.subject);
+   email_message_free(&m);
+
+   /* The Gmail path decodes the header the same way. */
+   char out[256];
+   email_mime_header_text_flags("=?UTF-8?B?4p2k77iPIHRoYW5rcw==?=", out, sizeof(out),
+                                EMAIL_DISPLAY_KEEP_FORMAT);
+   TEST_ASSERT_EQUAL_STRING("\xE2\x9D\xA4\xEF\xB8\x8F thanks", out);
+   email_mime_header_text("=?UTF-8?B?4p2k77iPIHRoYW5rcw==?=", out, sizeof(out));
+   TEST_ASSERT_EQUAL_STRING("\xE2\x9D\xA4 thanks", out);
+}
+
+static void test_thread_headers(void) {
+   email_message_t m;
+   TEST_ASSERT_EQUAL_INT(0, parse(HDR "Message-ID: <m3@example.com>\r\n"
+                                      "In-Reply-To: <m2@example.com>\r\n"
+                                      "References: <m1@example.com>\r\n <m2@example.com>\r\n"
+                                      "Content-Type: text/plain\r\n\r\nx\r\n",
+                                  false, &TOOL, &m));
+   TEST_ASSERT_EQUAL_STRING("<m3@example.com>", m.header_msgid);
+   TEST_ASSERT_EQUAL_STRING("<m1@example.com> <m2@example.com>", m.references);
+   email_message_free(&m);
+
+   TEST_ASSERT_EQUAL_INT(0, parse(HDR "Message-Id: <m3@example.com>\r\n"
+                                      "In-Reply-To: <m2@example.com> (Ann's message)\r\n"
+                                      "Content-Type: text/plain\r\n\r\nx\r\n",
+                                  false, &TOOL, &m));
+   TEST_ASSERT_EQUAL_STRING("<m3@example.com>", m.header_msgid);
+   TEST_ASSERT_EQUAL_STRING("<m2@example.com>", m.references);
+   email_message_free(&m);
+
+   /* None: both empty. */
+   TEST_ASSERT_EQUAL_INT(0, parse(HDR "Content-Type: text/plain\r\n\r\nx\r\n", false, &TOOL, &m));
+   TEST_ASSERT_EQUAL_STRING("", m.header_msgid);
+   TEST_ASSERT_EQUAL_STRING("", m.references);
    email_message_free(&m);
 }
 
@@ -1449,6 +1535,9 @@ int main(void) {
    RUN_TEST(test_cut_fetch);
    RUN_TEST(test_text_cap);
    RUN_TEST(test_addresses);
+   RUN_TEST(test_thread_headers);
+   RUN_TEST(test_subject_whole);
+   RUN_TEST(test_compose_round_trip);
    RUN_TEST(test_headers_only);
    RUN_TEST(test_part_list);
    RUN_TEST(test_fetch_on_read);

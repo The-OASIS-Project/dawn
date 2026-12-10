@@ -30,6 +30,7 @@
 #include "core/turn_origin.h"
 #include "tools/email_client.h"
 #include "tools/email_db.h"
+#include "tools/email_reply.h"
 #include "tools/email_undo.h"
 
 /* Draft / pending action limits */
@@ -99,8 +100,9 @@ typedef struct {
    char to_name[64];
    char subject[256];
    char body[4096];
-   turn_origin_t origin; /* where it was made (turn_origin_check) */
-   time_t created_at;    /* pending_slots_now(), not wall time */
+   email_reply_ref_t reply; /* what it answers; reply.message_id "" for a new message */
+   turn_origin_t origin;    /* where it was made (turn_origin_check) */
+   time_t created_at;       /* pending_slots_now(), not wall time */
    bool used;
 } email_draft_t;
 
@@ -369,6 +371,42 @@ int email_service_read(int user_id,
                        const email_target_t *target,
                        email_err_t *err);
 
+/* A reply drafted from the message it answers (email_service_prepare_reply). */
+typedef struct {
+   email_reply_ref_t ref;                   /* threading, and what the read-backs name */
+   char to_addr[256];                       /* its default recipient; "" when it has none */
+   char to_name[64];                        /* that recipient's name, as the message gave it */
+   char subject[EMAIL_MAX_SUBJECT_LEN + 1]; /* "Re: " + the original's */
+   char body[EMAIL_MAX_SEND_BODY_LEN + 1];  /* the reply, with the original quoted when asked */
+   bool quoted;                             /* body holds the quoted original */
+} email_reply_prep_t;
+
+/**
+ * @brief Read the message a reply answers and prepare the reply (email_service_reply.c)
+ *
+ * The original is read on @p account_name, the sending account, and left marked
+ * read, as replying to it in a mail client does.  The default recipient is its
+ * Reply-To, else its From; a message the account itself sent (one from its Sent
+ * folder) goes to its first To instead.  A Reply-To that differs from From is
+ * named in ref.redirected_from (as is the From of an own message that goes to
+ * its To), for the read-backs.  The read is stoppable as
+ * the caller's thread cancel scope allows.
+ *
+ * @param account_name The sending account (non-empty)
+ * @param body  The user's words (non-NULL, at most EMAIL_MAX_SEND_BODY_LEN bytes)
+ * @param quote Quote the original below them
+ * @param out   Receives the reply (non-NULL)
+ * @param err   Why it failed (may be NULL)
+ * @return as email_service_read
+ */
+int email_service_prepare_reply(int user_id,
+                                const char *account_name,
+                                const char *message_id,
+                                const char *body,
+                                bool quote,
+                                email_reply_prep_t *out,
+                                email_err_t *err);
+
 /* Most messages one email_service_set_flags call changes, and the most folders
  * they may span (an IMAP login each). */
 #define EMAIL_FLAGS_MAX_IDS 50
@@ -452,6 +490,10 @@ int email_service_search(int user_id,
  *                      must name the sender so a reply can never go out from the
  *                      wrong mailbox. The resolved account is bound to the draft and
  *                      used verbatim at confirm time.
+ * @param reply         The message it answers (email_reply_ref_fill, from a read on
+ *                      this account), or NULL for a new message.  Its In-Reply-To,
+ *                      References and Gmail thread go out with the send, and an IMAP
+ *                      original is marked \Answered once it has gone.
  * @param draft_id_out  Output: hex draft ID string
  * @param from_account_out  Optional output (may be NULL): the resolved CANONICAL
  *                      account name bound to the draft — differs from @p account_name
@@ -471,6 +513,7 @@ int email_service_create_draft(int user_id,
                                const char *to_name,
                                const char *subject,
                                const char *body,
+                               const email_reply_ref_t *reply,
                                char *draft_id_out,
                                size_t draft_id_len,
                                char *from_account_out,
@@ -493,8 +536,8 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
 /**
  * @brief What confirming a draft sends, in one line for a text asking the
  *        user to approve it: the recipient's address, the account, the
- *        subject and the start of the body; @p valid_for_sec receives how
- *        long the draft has left (may be NULL)
+ *        subject, the message it replies to and the start of the body; @p valid_for_sec receives
+ * how long the draft has left (may be NULL)
  * @param session_id The session asking: only a draft made in it is described
  *                   (its confirm is refused anywhere else)
  * @return EMAIL_RC_OK, or EMAIL_RC_FAILURE when the session has no such draft

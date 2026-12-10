@@ -50,6 +50,7 @@
 #include "logging.h"
 #include "tools/email_mime.h"
 #include "tools/email_parse.h"
+#include "tools/email_reply.h"
 #include "tools/email_transfer.h"
 #include "tools/gmail_client_internal.h"
 #include "tools/html_parser.h"
@@ -830,8 +831,12 @@ int gmail_send(const char *token,
                const char *to_addr,
                const char *to_name,
                const char *subject,
-               const char *body) {
-   if (!token || !token[0] || !from_addr || !to_addr || !subject || !body)
+               const char *body,
+               const char *date,
+               const char *in_reply_to,
+               const char *references,
+               const char *thread_id) {
+   if (!token || !token[0] || !from_addr || !to_addr || !subject || !body || !date)
       return 1;
 
    /* Sanitize all header-injectable fields (including from_addr for consistency) */
@@ -846,35 +851,22 @@ int gmail_send(const char *token,
 
    /* Build From header */
    char from_header[512];
-   email_format_mailbox(safe_display_name, safe_from_addr, from_header, sizeof(from_header));
+   email_header_mailbox(safe_display_name, safe_from_addr, from_header, sizeof(from_header));
 
    /* Build To header */
    char to_header[512];
-   email_format_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
+   email_header_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
 
-   /* Build Date header */
-   char date_str[64];
-   time_t now = time(NULL);
-   struct tm tm_info;
-   localtime_r(&now, &tm_info);
-   strftime(date_str, sizeof(date_str), "%a, %d %b %Y %H:%M:%S %z", &tm_info);
-
-   /* Build RFC 2822 message */
-   size_t msg_size = strlen(body) + 1024;
-   char *message = malloc(msg_size);
+   const email_compose_t compose = { .date = date,
+                                     .from = from_header,
+                                     .to = to_header,
+                                     .subject = safe_subject,
+                                     .in_reply_to = in_reply_to,
+                                     .references = references,
+                                     .body = body };
+   char *message = email_compose_message(&compose);
    if (!message)
       return 1;
-
-   snprintf(message, msg_size,
-            "Date: %s\r\n"
-            "From: %s\r\n"
-            "To: %s\r\n"
-            "Subject: %s\r\n"
-            "Content-Type: text/plain; charset=UTF-8\r\n"
-            "MIME-Version: 1.0\r\n"
-            "\r\n"
-            "%s",
-            date_str, from_header, to_header, safe_subject, body);
 
    /* Base64url-encode the message */
    size_t msg_len = strlen(message);
@@ -891,6 +883,11 @@ int gmail_send(const char *token,
    /* Build JSON payload */
    struct json_object *json_payload = json_object_new_object();
    json_object_object_add(json_payload, "raw", json_object_new_string(b64_msg));
+   /* A reply joins the original's thread (Gmail also wants the In-Reply-To /
+    * References above and a matching subject).  The id is Gmail's own, but it
+    * travels as a JSON string, so json-c escapes it whatever it holds. */
+   if (thread_id && thread_id[0])
+      json_object_object_add(json_payload, "threadId", json_object_new_string(thread_id));
    const char *json_str = json_object_to_json_string(json_payload);
 
    CURL *curl = gmail_create_curl();

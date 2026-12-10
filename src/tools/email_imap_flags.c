@@ -17,7 +17,8 @@
  * the project author(s).
  *
  * IMAP read state: the INBOX's unread count, marking messages read or unread,
- * and a read's FLAGS check and \Seen restore.  Only \Seen is ever changed.
+ * a read's FLAGS check and \Seen restore, and \Answered on a message replied
+ * to.  No other flag is ever changed.
  *
  * Every command here is built from a parsed UID (uint32) and a constant; a
  * folder only ever travels in the percent-encoded URL path (its SELECT).
@@ -229,4 +230,32 @@ int email_imap_set_seen(const email_conn_t *conn,
    email_instrument_op_done(conn->username, "flags", curl, &dctx);
    curl_easy_cleanup(curl);
    return rc;
+}
+
+int email_imap_mark_answered(const email_conn_t *conn,
+                             const char *folder,
+                             uint32_t uid,
+                             uint32_t uidvalidity) {
+   char url[EMAIL_IMAP_MAILBOX_URL_MAX];
+   if (!conn || !folder || !folder[0] || uid == 0 ||
+       !email_imap_mailbox_url(conn, folder, uidvalidity, url, sizeof(url)))
+      return 1;
+   CURL *curl = email_imap_handle_create(conn);
+   if (!curl)
+      return 1;
+   email_instrument_ctx_t dctx;
+   email_instrument_attach(curl, &dctx);
+   curl_easy_setopt(curl, CURLOPT_URL, url);
+   char cmd[64];
+   snprintf(cmd, sizeof(cmd), "UID STORE %u +FLAGS.SILENT (\\Answered)", uid);
+   curl_buffer_t buf;
+   const CURLcode res = email_imap_run_command(curl, &dctx, conn, "flags", cmd, true, &buf);
+   curl_buffer_free(&buf);
+   email_instrument_op_done(conn->username, "flags", curl, &dctx);
+   curl_easy_cleanup(curl);
+   if (res != CURLE_OK) {
+      OLOG_WARNING("email: couldn't mark UID %u answered: %s", uid, curl_easy_strerror(res));
+      return 1;
+   }
+   return 0;
 }

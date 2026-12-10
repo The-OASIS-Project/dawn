@@ -140,13 +140,32 @@ int email_list_folders(const email_conn_t *conn, char *out, size_t out_len);
 
 /**
  * @brief Send an email via SMTP.
+ *
+ * Only submits it: nothing here saves a copy to the account's Sent folder.
+ *
+ * @param date        The Date header, on the sender's clock (email_service_confirm_send)
+ * @param in_reply_to A reply: the original's Message-ID (NULL or "" for a new message)
+ * @param references  A reply: its References value (NULL or "" for a new message)
  * @return 0 on success, 1 on failure
  */
 int email_send(const email_conn_t *conn,
                const char *to_addr,
                const char *to_name,
                const char *subject,
-               const char *body);
+               const char *body,
+               const char *date,
+               const char *in_reply_to,
+               const char *references);
+
+/**
+ * @brief Mark one message \Answered (email_imap_flags.c)
+ * @param uidvalidity The epoch its id was issued under (0 = don't pin)
+ * @return 0 when the server took the STORE, or 1
+ */
+int email_imap_mark_answered(const email_conn_t *conn,
+                             const char *folder,
+                             uint32_t uid,
+                             uint32_t uidvalidity);
 
 /**
  * @brief The INBOX's unread count: STATUS INBOX (UNSEEN), one login

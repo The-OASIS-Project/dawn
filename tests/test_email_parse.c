@@ -59,6 +59,11 @@ static void test_rfc822_negative_offset(void) {
 /* Day-of-week-less form with an offset still parses. */
 static void test_rfc822_no_dow(void) {
    TEST_ASSERT_EQUAL_INT64(1773397800, email_parse_rfc822_date("13 Mar 2026 10:30:00 +0000"));
+   /* Obsolete zone names (RFC 5322 section 4.3): GMT is UTC, EST is -0500. */
+   TEST_ASSERT_EQUAL_INT64(1773397800, email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 GMT"));
+   TEST_ASSERT_EQUAL_INT64(1773397800, email_parse_rfc822_date("13 Mar 2026 10:30:00 UT"));
+   TEST_ASSERT_EQUAL_INT64(1773415800,
+                           email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 EST (Eastern)"));
 }
 
 static void test_rfc822_null_and_empty(void) {
@@ -399,6 +404,21 @@ static void test_sanitize_header_value(void) {
    TEST_ASSERT_EQUAL_STRING("subjectinjected: x", out);
    email_sanitize_header_value(NULL, out, sizeof out);
    TEST_ASSERT_EQUAL_STRING("", out);
+   /* Cut short: whole characters only.  Ten 3-byte characters into 8 bytes
+    * keep two (6 bytes), not two and a broken third. */
+   char small[8];
+   email_sanitize_header_value("\xE4\xBC\x9A\xE8\xAE\xAE\xE6\x97\xB6\xE9\x97\xB4"
+                               "\xE4\xBC\x9A\xE8\xAE\xAE\xE6\x97\xB6\xE9\x97\xB4"
+                               "\xE4\xBC\x9A\xE8\xAE\xAE",
+                               small, sizeof small);
+   TEST_ASSERT_EQUAL_STRING("\xE4\xBC\x9A\xE8\xAE\xAE", small);
+   /* A whole character at the cut stays. */
+   email_sanitize_header_value("ab\xE4\xBC\x9A"
+                               "cdefgh",
+                               small, sizeof small);
+   TEST_ASSERT_EQUAL_STRING("ab\xE4\xBC\x9A"
+                            "cd",
+                            small);
 }
 
 /* ============================================================================

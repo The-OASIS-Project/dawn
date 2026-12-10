@@ -31,6 +31,7 @@
 #include "logging.h"
 #include "tools/email_display.h"
 #include "tools/email_mime.h"
+#include "tools/email_parse.h"
 #include "tools/email_transfer.h"
 #include "tools/gmail_client.h"
 #include "tools/gmail_client_internal.h"
@@ -159,7 +160,14 @@ static void gmail_message_headers(struct json_object *headers, email_message_t *
    gmail_header_fields(headers, out->from_name, sizeof(out->from_name), out->from_addr,
                        sizeof(out->from_addr), out->subject, sizeof(out->subject), out->date_str,
                        sizeof(out->date_str));
+   email_mime_header_text_flags(gmail_find_header(headers, "Subject"), out->subject_whole,
+                                sizeof(out->subject_whole), EMAIL_DISPLAY_KEEP_FORMAT);
    email_mime_addr_first(gmail_find_header(headers, "Reply-To"), &out->reply_to);
+   email_msgid_first(gmail_find_header(headers, "Message-ID"), out->header_msgid,
+                     sizeof(out->header_msgid));
+   email_reply_chain(gmail_find_header(headers, "References"),
+                     gmail_find_header(headers, "In-Reply-To"), out->references,
+                     sizeof(out->references));
 }
 
 int gmail_read_message(const char *token,

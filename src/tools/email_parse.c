@@ -33,6 +33,7 @@
 #include <strings.h>
 
 #include "core/buf_printf.h"
+#include "tools/email_types.h"
 
 /* Convert a strptime-filled tm that carries a zone offset (%z -> tm_gmtoff)
  * into a UTC epoch.  timegm() reads the broken-down time AS UTC, so subtract
@@ -53,10 +54,24 @@ void email_sanitize_header_value(const char *src, char *dst, size_t dst_len) {
    if (!dst || dst_len == 0)
       return;
    size_t j = 0;
+   size_t i = 0;
    if (src) {
-      for (size_t i = 0; src[i] && j < dst_len - 1; i++) {
+      for (; src[i] && j < dst_len - 1; i++) {
          if (src[i] != '\r' && src[i] != '\n')
             dst[j++] = src[i];
+      }
+   }
+   if (src && src[i]) {
+      /* Cut short: never end inside a UTF-8 character, which a header encoded
+       * as UTF-8 words (email_header_mailbox) would carry as a broken one. */
+      size_t start = j;
+      while (start > 0 && ((unsigned char)dst[start - 1] & 0xC0) == 0x80)
+         start--;
+      if (start > 0 && ((unsigned char)dst[start - 1] & 0xC0) == 0xC0) {
+         const unsigned char lead = (unsigned char)dst[start - 1];
+         const size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+         if (j - (start - 1) < want)
+            j = start - 1;
       }
    }
    dst[j] = '\0';
@@ -125,6 +140,31 @@ void email_display_mailbox(const char *name, const char *addr, char *dst, size_t
    }
 }
 
+/* RFC 5322 section 4.3's obsolete zone names, as hours from UTC. */
+static const struct {
+   const char *name;
+   int hours;
+} k_obs_zones[] = {
+   { "UT", 0 },   { "UTC", 0 },  { "GMT", 0 },  { "EST", -5 }, { "EDT", -4 }, { "CST", -6 },
+   { "CDT", -5 }, { "MST", -7 }, { "MDT", -6 }, { "PST", -8 }, { "PDT", -7 },
+};
+
+/* The offset (seconds) of an obsolete zone name at @p p ("GMT", "EST" ...,
+ * then the end, a space or a comment), or false. */
+static bool obs_zone_offset(const char *p, long *off) {
+   while (*p == ' ' || *p == '\t')
+      p++;
+   for (size_t i = 0; i < sizeof(k_obs_zones) / sizeof(k_obs_zones[0]); i++) {
+      const size_t n = strlen(k_obs_zones[i].name);
+      if (strncasecmp(p, k_obs_zones[i].name, n) == 0 &&
+          (p[n] == '\0' || p[n] == ' ' || p[n] == '\t' || p[n] == '(')) {
+         *off = (long)k_obs_zones[i].hours * 3600;
+         return true;
+      }
+   }
+   return false;
+}
+
 time_t email_parse_rfc822_date(const char *date_str) {
    if (!date_str || !date_str[0])
       return 0;
@@ -143,15 +183,22 @@ time_t email_parse_rfc822_date(const char *date_str) {
          return tm_with_offset_to_utc(&tm_info);
    }
 
-   /* Fallback: no zone offset present.  Assume local time (best effort — the
-    * historical behavior).  Returns 0 on total parse failure. */
+   /* No numeric offset: an obsolete zone name ("GMT", "EST", as automated
+    * mail often sends) is its offset; with none, assume local time (best
+    * effort).  Returns 0 on total parse failure. */
    static const char *const notz_fmts[] = {
       "%a, %d %b %Y %H:%M:%S",
       "%d %b %Y %H:%M:%S",
    };
    for (size_t i = 0; i < sizeof(notz_fmts) / sizeof(notz_fmts[0]); i++) {
       memset(&tm_info, 0, sizeof(tm_info));
-      if (strptime(date_str, notz_fmts[i], &tm_info)) {
+      const char *rest = strptime(date_str, notz_fmts[i], &tm_info);
+      if (rest) {
+         long off = 0;
+         if (obs_zone_offset(rest, &off)) {
+            tm_info.tm_gmtoff = off;
+            return tm_with_offset_to_utc(&tm_info);
+         }
          tm_info.tm_isdst = -1;
          time_t t = mktime(&tm_info);
          return t > 0 ? t : 0;
@@ -1051,4 +1098,103 @@ bad:
    if (dest_v)
       *dest_v = 0;
    return EMAIL_COPYUID_UNTRUSTED;
+}
+
+/* ---- Message-ID lists (In-Reply-To, References) ---- */
+
+/* The most ids a References value is built from; a longer chain keeps its root
+ * and its newest. */
+#define MSGID_LIST_MAX 64
+
+/* Length of the msg-id starting at @p s ('<'), brackets included, or 0. */
+static size_t msgid_len(const char *s) {
+   if (*s != '<')
+      return 0;
+   size_t n = 1;
+   for (; s[n] && s[n] != '>'; n++) {
+      const unsigned char c = (unsigned char)s[n];
+      if (c <= 0x20 || c >= 0x7f || c == '<' || n >= EMAIL_MSGID_MAX - 2)
+         return 0;
+   }
+   return (s[n] == '>' && n > 1) ? n + 1 : 0;
+}
+
+bool email_msgid_first(const char *src, char *out, size_t out_size) {
+   if (!out || out_size == 0)
+      return false;
+   out[0] = '\0';
+   for (const char *p = src ? strchr(src, '<') : NULL; p; p = strchr(p + 1, '<')) {
+      const size_t n = msgid_len(p);
+      if (n > 0 && n < out_size) {
+         memcpy(out, p, n);
+         out[n] = '\0';
+         return true;
+      }
+   }
+   return false;
+}
+
+/* Adds the id at @p p (@p n bytes) to the list, keeping the root and the
+ * newest when it is full. */
+static void list_add(const char **ids, size_t *lens, int *count, const char *p, size_t n) {
+   if (*count == MSGID_LIST_MAX) {
+      memmove(&ids[1], &ids[2], (MSGID_LIST_MAX - 2) * sizeof(*ids));
+      memmove(&lens[1], &lens[2], (MSGID_LIST_MAX - 2) * sizeof(*lens));
+      (*count)--;
+   }
+   ids[*count] = p;
+   lens[*count] = n;
+   (*count)++;
+}
+
+void email_msgid_list(const char *src, const char *append, char *out, size_t out_size) {
+   if (!out || out_size == 0)
+      return;
+   out[0] = '\0';
+   if (out_size > EMAIL_REFS_MAX)
+      out_size = EMAIL_REFS_MAX;
+
+   const char *ids[MSGID_LIST_MAX];
+   size_t lens[MSGID_LIST_MAX];
+   int count = 0;
+   for (const char *p = src ? strchr(src, '<') : NULL; p; p = strchr(p + 1, '<')) {
+      const size_t n = msgid_len(p);
+      if (n > 0)
+         list_add(ids, lens, &count, p, n);
+   }
+   const char *a = append ? strchr(append, '<') : NULL;
+   const size_t an = a ? msgid_len(a) : 0;
+   if (an > 0 && !(count > 0 && lens[count - 1] == an && memcmp(ids[count - 1], a, an) == 0))
+      list_add(ids, lens, &count, a, an);
+   if (count == 0)
+      return;
+
+   /* The root, then the newest that fit after it. */
+   const size_t room = out_size - 1;
+   int from = count; /* first of the newest kept */
+   size_t used = lens[0];
+   if (used > room)
+      return;
+   while (from > 1 && used + 1 + lens[from - 1] <= room) {
+      used += 1 + lens[from - 1];
+      from--;
+   }
+   size_t pos = 0;
+   memcpy(out, ids[0], lens[0]);
+   pos = lens[0];
+   for (int i = from; i < count; i++) {
+      out[pos++] = ' ';
+      memcpy(out + pos, ids[i], lens[i]);
+      pos += lens[i];
+   }
+   out[pos] = '\0';
+}
+
+void email_reply_chain(const char *references,
+                       const char *in_reply_to,
+                       char *out,
+                       size_t out_size) {
+   email_msgid_list(references, NULL, out, out_size);
+   if (out_size > 0 && !out[0])
+      email_msgid_first(in_reply_to, out, out_size);
 }
