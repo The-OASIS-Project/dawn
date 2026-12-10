@@ -40,7 +40,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKCli
                               SystemMessage, UserMessage, create_sdk_mcp_server)
 from claude_agent_sdk import tool as sdk_tool
 
-from . import github, policy, store as st
+from . import github, policy, reviewers, store as st
 from .github import GitError, pr_state, read_pull_request, state_of, update_pull_request
 from .repos import Repos, slug
 
@@ -68,6 +68,10 @@ TEMPLATE = os.path.join(os.path.dirname(__file__), "CLAUDE.template.md")
 FLOOR = os.path.join(os.path.dirname(__file__), "floor.json")
 
 CBM_WRITE_TOOLS = ("index_repository", "delete_project", "manage_adr")
+
+# The review agents' repo is fetched when a task starts or is revised, for at
+# most this long; one that can't be reached keeps what its mirror has.
+REVIEWERS_REFRESH_S = 30
 
 # A run is one turn: work left running in the background when it ends is lost,
 # so waiting on it (Monitor) is off, as are background commands (claude-agent-exec).
@@ -422,6 +426,16 @@ class Runner:
          raise ValueError("no such task")
       return await self.cancel(t["id"], dawn_user_id)
 
+   async def refresh_reviewers(self) -> None:
+      """The review agents' repo as it is now, when [reviewers] names one."""
+      source = self.cfg.reviewer_agents
+      if not source:
+         return
+      try:
+         await asyncio.wait_for(self.repos.refresh(source["repo"]), REVIEWERS_REFRESH_S)
+      except Exception as e:  # an optional input: it never fails the task
+         log.warning("%s: review agents not refreshed: %s", source["repo"], e or "timed out")
+
    async def prepare_and_launch(self, task_id: str) -> None:
       """Clone the task's repo, then start its first run, unless it was
       cancelled meanwhile.  A clone that fails fails the task."""
@@ -430,6 +444,7 @@ class Runner:
          await self.prune()
          worktree = await self.repos.prepare(t["repo"], t["base"], t["branch"], task_id)
          self.store.update_task(task_id, worktree=worktree)
+         await self.refresh_reviewers()
       except Exception as e:
          # git's own words stay in the log: they may name the remote's URL.
          log.warning("task %s: could not prepare its clone: %s", task_id, e)
@@ -688,13 +703,16 @@ class Runner:
          with open(TEMPLATE) as f:
             system = GUIDANCE + "\n\nThis repository has no CLAUDE.md.  Follow these rules:\n" + \
                f.read()
+      review, agents = await reviewers.load(self.repos, self.cfg.reviewer_agents, task["repo"],
+                                            task["base"])
+      system += review
       mcp = {"cbm": {"type": "sse", "url": self.cfg.cbm_url}} if self.cfg.cbm_url else {}
       if self.cfg.github_token:  # every run alike, so a session's tool set never changes
          mcp[FEEDBACK_SERVER] = self.feedback_server(task["id"])
       return ClaudeAgentOptions(
          cwd=task["worktree"], cli_path=self.cfg.claude_cli, resume=task["session_id"],
          model=self.cfg.model, permission_mode="acceptEdits",
-         setting_sources=[], strict_mcp_config=True, mcp_servers=mcp,
+         setting_sources=[], strict_mcp_config=True, mcp_servers=mcp, agents=agents or None,
          disallowed_tools=[f"mcp__cbm__{t}" for t in CBM_WRITE_TOOLS] + list(NO_BACKGROUND_TOOLS),
          settings=floor_settings(self.cfg.agent_home, self.cfg.work_dir, task["worktree"],
                                  domains, task["repo"],
@@ -776,6 +794,7 @@ class Runner:
          if self.base_out_of_date(task):  # a follow-up: the base as it is now
             try:
                head = await self.repos.sync_base(task["repo"], task["base"], task_id)
+               await self.refresh_reviewers()
                self.store.add_event(task_id, "base_updated", base=task["base"], head=head)
                # Pushed commits can only be added to (publish never force-pushes).
                published = (" This branch's commits are already pushed: to bring in the "

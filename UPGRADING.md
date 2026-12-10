@@ -12,6 +12,31 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-10 — Agent gateway: coding agents run the repo's review
+
+**What changed.** A coding agent now runs the repo's own review procedure
+(`.claude/skills/review/SKILL.md`) before it reports, with the review agents from a repo you name.
+
+**What you need to do.** Re-run the gateway's installer:
+`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`. Then, for the review agents,
+add to `/usr/local/etc/agent-gateway/agent-gateway.toml` (the installer keeps your copy; skip
+the `[[repos]]` block if atlas is already listed) and restart the gateway:
+
+```toml
+[[repos]]
+name = "atlas"
+url = "https://github.com/The-OASIS-Project/atlas.git"
+base = "main"
+
+[reviewers]
+agents = { repo = "atlas", path = "claude-agents" }
+```
+
+Without `[reviewers]` the procedure still runs, but its review agents aren't there. A review adds
+several agent runs to a task: a task budget that was tight may need raising.
+
+---
+
 ## 2026-12-10 — Agent gateway: pull requests follow the repo's template
 
 **What changed.** The agent gateway now writes a task's pull request to the repo's own

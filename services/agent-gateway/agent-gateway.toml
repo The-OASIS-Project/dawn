@@ -72,3 +72,15 @@ check = [
    { path = "src/core/tool_call_policy.c", why = "which tools a turn may call" },
    { path = "src/tools/coding_agent_*", why = "how DAWN drives the coding agent" },
 ]
+
+# Review agents for a repo's own review procedure (its .claude/skills/review/SKILL.md):
+# a folder of agent files in a listed repo, read from its base branch.  Only the
+# agents the procedure names are given to the agent, as name, description, tools
+# and text.  Unset: no agents (a procedure, if the repo has one, is still read).
+# [[repos]]
+# name = "atlas"
+# url = "https://github.com/The-OASIS-Project/atlas.git"
+# base = "main"
+#
+# [reviewers]
+# agents = { repo = "atlas", path = "claude-agents" }

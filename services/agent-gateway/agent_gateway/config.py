@@ -55,6 +55,9 @@ class Config:
    default_domains: list[str] = field(default_factory=lambda: ["api.anthropic.com"])
    cbm_url: str | None = None
    repos: dict = field(default_factory=dict)
+   # Where the review agents come from: {"repo": a [[repos]] name, "path": its folder,
+   # "base": that repo's base branch}.
+   reviewer_agents: dict | None = None
    token: str = ""
    github_token: str = ""
 
@@ -107,12 +110,28 @@ def check_list(repo: str, entries) -> list[dict]:
    return out
 
 
+def reviewer_agents(section: dict, repos: dict) -> dict | None:
+   """[reviewers] agents = { repo = "<a [[repos]] name>", path = "<its folder>" }, or None."""
+   if set(section) - {"agents"}:
+      raise ValueError("[reviewers] has one key: agents")
+   a = section.get("agents")
+   if a is None:
+      return None
+   path = a.get("path") if isinstance(a, dict) else None
+   if not isinstance(a, dict) or set(a) != {"repo", "path"} or a["repo"] not in repos or \
+         not isinstance(path, str) or not path.strip("/") or path.startswith("/") or \
+         ".." in path.split("/"):
+      raise ValueError('[reviewers] agents = { repo = "<a [[repos]] name>", path = "<a folder '
+                       'in it>" }')
+   return {"repo": a["repo"], "path": path.strip("/"), "base": repos[a["repo"]]["base"]}
+
+
 def load(path: str, **overrides) -> Config:
    with open(path, "rb") as f:
       t = tomllib.load(f)
    c = Config(**overrides)
    for section, items in t.items():
-      if section in ("repos", "cbm"):
+      if section in ("repos", "cbm", "reviewers"):
          continue
       allowed = SECTIONS.get(section)
       if allowed is None:
@@ -134,6 +153,7 @@ def load(path: str, **overrides) -> Config:
             log.warning("[[repos]] %s: protected is now called check; rename it", r["name"])
       check = check_list(r["name"], r.get("check", r.get("protected", DEFAULT_CHECK)))
       c.repos[r["name"]] = {"url": r["url"], "base": r.get("base", "main"), "check": check}
+   c.reviewer_agents = reviewer_agents(t.get("reviewers", {}), c.repos)
    if not isinstance(c.deny_read, list) or not all(isinstance(p, str) and p.startswith("/")
                                                     for p in c.deny_read):
       raise ValueError("[paths] deny_read is a list of absolute paths")

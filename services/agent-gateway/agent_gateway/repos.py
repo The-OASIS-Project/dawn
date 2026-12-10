@@ -316,6 +316,9 @@ class Repos:
          # Group-readable whatever the umask, never group-writable: the agent
          # user reads it to clone and must not be able to change a ref.
          await self.gw("init", "-q", "--bare", "--shared=0640", m)
+      try:
+         await self.gw("-C", m, "remote", "get-url", "origin")
+      except GitError:  # new, or cut short after the init (a bounded refresh)
          await self.gw("-C", m, "remote", "add", "origin", self.repos[name]["url"])
       await self.gw("-C", m, "fetch", "-q", "origin", "+refs/heads/*:refs/heads/*")
       return m
@@ -362,6 +365,16 @@ class Repos:
          return (await run(["git", "-C", m, "cat-file", "blob", rev])).decode(errors="replace")
       except GitError:  # not a file after all, or the ref moved: read as absent
          return None
+
+   async def base_names(self, name: str, base: str, path: str) -> list[str]:
+      """The names in a folder of the repo as the base branch has it (from the
+      mirror), or none when the mirror or the folder isn't there."""
+      try:
+         out = await run(["git", "-C", self.mirror(name), "ls-tree", "-z", "--name-only",
+                          f"refs/heads/{base}:{path}"])
+      except GitError:
+         return []
+      return [n for n in out.decode(errors="replace").split("\0") if n]
 
    async def claude_md(self, name: str, base: str) -> str | None:
       """The repo's CLAUDE.md as the base branch has it: its rules."""
