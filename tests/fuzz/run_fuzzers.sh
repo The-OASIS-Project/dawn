@@ -16,7 +16,7 @@ OUT="${OUT:-${TMPDIR:-/tmp}/dawn_fuzz}"
 COMMON="common/src/utils/string_utils.c common/src/logging.c"
 TZ_SRC="src/core/tz.c src/core/iso8601.c"
 declare -A SOURCES LIBS LINK CFLAGS_EXTRA MAXLEN
-SOURCES[email_mime]="src/tools/email_mime.c src/tools/email_display.c src/tools/gmail_parts.c
+SOURCES[email_mime]="src/tools/email_mime.c src/tools/email_display.c src/tools/email_parse.c src/tools/gmail_parts.c
                      src/tools/html_parser.c src/tools/html_hidden.c src/tools/html_hidden_css.c
                      $COMMON"
 LIBS[email_mime]="gmime-3.0 json-c"

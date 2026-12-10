@@ -832,10 +832,11 @@ int gmail_send(const char *token,
                const char *to_name,
                const char *subject,
                const char *body,
+               const char *date,
                const char *in_reply_to,
                const char *references,
                const char *thread_id) {
-   if (!token || !token[0] || !from_addr || !to_addr || !subject || !body)
+   if (!token || !token[0] || !from_addr || !to_addr || !subject || !body || !date)
       return 1;
 
    /* Sanitize all header-injectable fields (including from_addr for consistency) */
@@ -850,20 +851,13 @@ int gmail_send(const char *token,
 
    /* Build From header */
    char from_header[512];
-   email_format_mailbox(safe_display_name, safe_from_addr, from_header, sizeof(from_header));
+   email_header_mailbox(safe_display_name, safe_from_addr, from_header, sizeof(from_header));
 
    /* Build To header */
    char to_header[512];
-   email_format_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
+   email_header_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
 
-   /* Build Date header */
-   char date_str[64];
-   time_t now = time(NULL);
-   struct tm tm_info;
-   localtime_r(&now, &tm_info);
-   strftime(date_str, sizeof(date_str), "%a, %d %b %Y %H:%M:%S %z", &tm_info);
-
-   const email_compose_t compose = { .date = date_str,
+   const email_compose_t compose = { .date = date,
                                      .from = from_header,
                                      .to = to_header,
                                      .subject = safe_subject,

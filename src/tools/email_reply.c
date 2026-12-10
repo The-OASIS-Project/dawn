@@ -28,105 +28,26 @@
 
 #include "tools/email_parse.h"
 
-/* The most ids a References value is built from; a longer chain keeps its root
- * and its newest. */
-#define MSGID_LIST_MAX 64
-
 /* Ends the quote when the rest doesn't fit. */
 #define QUOTE_CUT_MARK "> [...]\n"
-
-/* Length of the msg-id starting at @p s ('<'), brackets included, or 0. */
-static size_t msgid_len(const char *s) {
-   if (*s != '<')
-      return 0;
-   size_t n = 1;
-   for (; s[n] && s[n] != '>'; n++) {
-      const unsigned char c = (unsigned char)s[n];
-      if (c <= 0x20 || c >= 0x7f || c == '<' || n >= EMAIL_MSGID_MAX - 2)
-         return 0;
-   }
-   return (s[n] == '>' && n > 1) ? n + 1 : 0;
-}
-
-bool email_msgid_first(const char *src, char *out, size_t out_size) {
-   if (!out || out_size == 0)
-      return false;
-   out[0] = '\0';
-   for (const char *p = src ? strchr(src, '<') : NULL; p; p = strchr(p + 1, '<')) {
-      const size_t n = msgid_len(p);
-      if (n > 0 && n < out_size) {
-         memcpy(out, p, n);
-         out[n] = '\0';
-         return true;
-      }
-   }
-   return false;
-}
-
-/* Adds the id at @p p (@p n bytes) to the list, keeping the root and the
- * newest when it is full. */
-static void list_add(const char **ids, size_t *lens, int *count, const char *p, size_t n) {
-   if (*count == MSGID_LIST_MAX) {
-      memmove(&ids[1], &ids[2], (MSGID_LIST_MAX - 2) * sizeof(*ids));
-      memmove(&lens[1], &lens[2], (MSGID_LIST_MAX - 2) * sizeof(*lens));
-      (*count)--;
-   }
-   ids[*count] = p;
-   lens[*count] = n;
-   (*count)++;
-}
-
-void email_msgid_list(const char *src, const char *append, char *out, size_t out_size) {
-   if (!out || out_size == 0)
-      return;
-   out[0] = '\0';
-   if (out_size > EMAIL_REFS_MAX)
-      out_size = EMAIL_REFS_MAX;
-
-   const char *ids[MSGID_LIST_MAX];
-   size_t lens[MSGID_LIST_MAX];
-   int count = 0;
-   for (const char *p = src ? strchr(src, '<') : NULL; p; p = strchr(p + 1, '<')) {
-      const size_t n = msgid_len(p);
-      if (n > 0)
-         list_add(ids, lens, &count, p, n);
-   }
-   const char *a = append ? strchr(append, '<') : NULL;
-   const size_t an = a ? msgid_len(a) : 0;
-   if (an > 0 && !(count > 0 && lens[count - 1] == an && memcmp(ids[count - 1], a, an) == 0))
-      list_add(ids, lens, &count, a, an);
-   if (count == 0)
-      return;
-
-   /* The root, then the newest that fit after it. */
-   const size_t room = out_size - 1;
-   int from = count; /* first of the newest kept */
-   size_t used = lens[0];
-   if (used > room)
-      return;
-   while (from > 1 && used + 1 + lens[from - 1] <= room) {
-      used += 1 + lens[from - 1];
-      from--;
-   }
-   size_t pos = 0;
-   memcpy(out, ids[0], lens[0]);
-   pos = lens[0];
-   for (int i = from; i < count; i++) {
-      out[pos++] = ' ';
-      memcpy(out + pos, ids[i], lens[i]);
-      pos += lens[i];
-   }
-   out[pos] = '\0';
-}
-
-void email_reply_chain(const char *references,
-                       const char *in_reply_to,
-                       char *out,
-                       size_t out_size) {
-   email_msgid_list(references, NULL, out, out_size);
-   if (out_size > 0 && !out[0])
-      email_msgid_first(in_reply_to, out, out_size);
-}
+/* "On <date>, <sender> wrote:" with its blank line: the sent time as shown and
+ * a sender as shown (EMAIL_SENDER_SHOWN_MAX) fit. */
+#define QUOTE_HEAD_MAX 512
+/* The fixed header text email_compose_message writes around the values. */
+#define COMPOSE_HEADER_SLACK 1024
+/* Raw bytes per RFC 2047 encoded word: 52 base64 characters, a 64-character
+ * word, so "Subject: " and the word stay within a 78-character line (RFC 5322
+ * section 2.1.1; the word's own limit is 75, RFC 2047 section 2). */
+#define EW_BYTES_MAX 39
+/* Encoded words of a subject or a display name: a whole subject (255 bytes)
+ * takes 6 words of 78 characters with their folds. */
+#define EW_TEXT_MAX 1024
+/* Longest line SMTP carries (RFC 5321 section 4.5.3.1.6), without its CRLF.
+ * (The Gmail API rebuilds what it is sent: plain ASCII text comes out wrapped
+ * near 76 columns whatever the encoding, so a lower limit here buys nothing.) */
+#define BODY_LINE_MAX 998
+/* A base64 body's line length (RFC 2045 section 6.8). */
+#define B64_LINE_CHARS 76
 
 /* Longest prefix of @p s (@p len bytes), at most @p max bytes, that doesn't
  * end inside a UTF-8 character. */
@@ -157,17 +78,17 @@ void email_reply_subject(const char *subject, char *out, size_t out_size) {
    out[plen + n] = '\0';
 }
 
-void email_reply_ref_fill(const email_message_t *orig, email_reply_ref_t *ref) {
+void email_reply_ref_fill(const email_message_t *orig, const char *date, email_reply_ref_t *ref) {
    memset(ref, 0, sizeof(*ref));
    snprintf(ref->message_id, sizeof(ref->message_id), "%s", orig->message_id);
    snprintf(ref->thread_id, sizeof(ref->thread_id), "%s", orig->thread_id);
    email_msgid_first(orig->header_msgid, ref->in_reply_to, sizeof(ref->in_reply_to));
    email_msgid_list(orig->references, ref->in_reply_to, ref->references, sizeof(ref->references));
 
-   char sender[384];
+   char sender[EMAIL_SENDER_SHOWN_MAX];
    email_display_mailbox(orig->from_name, orig->from_addr, sender, sizeof(sender));
    snprintf(ref->shown, sizeof(ref->shown), "%s, \"%s\"%s%s", sender, orig->subject,
-            orig->date_str[0] ? ", " : "", orig->date_str);
+            (date && date[0]) ? ", " : "", date ? date : "");
 }
 
 bool email_reply_quote(const char *reply,
@@ -184,9 +105,11 @@ bool email_reply_quote(const char *reply,
    memcpy(out, reply, rlen);
    size_t pos = rlen;
    out[pos] = '\0';
+   if (!original || !original[0])
+      return true; /* nothing to quote: an "On ... wrote:" over no text says otherwise */
 
    const bool dated = date && date[0];
-   char head[512];
+   char head[QUOTE_HEAD_MAX];
    const int hn = snprintf(head, sizeof(head), "\n\nOn %s%s%s wrote:\n", dated ? date : "",
                            dated ? ", " : "", sender ? sender : "");
    const size_t mark = strlen(QUOTE_CUT_MARK);
@@ -196,7 +119,7 @@ bool email_reply_quote(const char *reply,
    pos += (size_t)hn;
 
    /* Each line as "> line" (">line" when it is already quoted), CR dropped. */
-   const char *p = original ? original : "";
+   const char *p = original;
    while (*p) {
       const char *eol = strchr(p, '\n');
       const size_t n = eol ? (size_t)(eol - p) : strlen(p);
@@ -229,17 +152,147 @@ bool email_reply_quote(const char *reply,
    return true;
 }
 
+static const char k_b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/* Base64 of @p n bytes at @p in into @p out (4 * ceil(n / 3) characters, no
+ * NUL); returns the characters written. */
+static size_t b64_encode(const unsigned char *in, size_t n, char *out) {
+   size_t o = 0;
+   for (size_t i = 0; i < n; i += 3) {
+      const unsigned v = (unsigned)in[i] << 16 | (i + 1 < n ? (unsigned)in[i + 1] << 8 : 0) |
+                         (i + 2 < n ? in[i + 2] : 0);
+      out[o++] = k_b64[(v >> 18) & 0x3F];
+      out[o++] = k_b64[(v >> 12) & 0x3F];
+      out[o++] = i + 1 < n ? k_b64[(v >> 6) & 0x3F] : '=';
+      out[o++] = i + 2 < n ? k_b64[v & 0x3F] : '=';
+   }
+   return o;
+}
+
+static bool is_ascii(const char *s) {
+   for (; *s; s++) {
+      if ((unsigned char)*s >= 0x80)
+         return false;
+   }
+   return true;
+}
+
+/* @p text as RFC 2047 "B" encoded words in UTF-8, each cut between whole
+ * characters and folded onto its own line ("\r\n "), into @p out.  False when
+ * it doesn't fit. */
+static bool encode_words(const char *text, char *out, size_t out_size) {
+   size_t o = 0;
+   size_t left = strlen(text);
+   const char *p = text;
+   while (left > 0) {
+      size_t n = utf8_fit(p, left, EW_BYTES_MAX);
+      if (n == 0)
+         n = left < EW_BYTES_MAX ? left : EW_BYTES_MAX; /* not UTF-8: cut by bytes */
+      const size_t need = (o ? 3 : 0) + 12 + 4 * ((n + 2) / 3) + 1;
+      if (o + need > out_size)
+         return false;
+      if (o) {
+         memcpy(out + o, "\r\n ", 3);
+         o += 3;
+      }
+      memcpy(out + o, "=?UTF-8?B?", 10);
+      o += 10;
+      o += b64_encode((const unsigned char *)p, n, out + o);
+      memcpy(out + o, "?=", 2);
+      o += 2;
+      p += n;
+      left -= n;
+   }
+   out[o] = '\0';
+   return true;
+}
+
+void email_header_mailbox(const char *name, const char *addr, char *dst, size_t dst_len) {
+   if (!dst || dst_len == 0)
+      return;
+   char words[EW_TEXT_MAX];
+   if (!name || !name[0] || is_ascii(name) || !encode_words(name, words, sizeof(words))) {
+      email_format_mailbox(name, addr, dst, dst_len);
+      return;
+   }
+   const int n = snprintf(dst, dst_len, "%s <%s>", words, addr ? addr : "");
+   if (n < 0 || (size_t)n >= dst_len)
+      email_format_mailbox(NULL, addr, dst, dst_len); /* never a cut address */
+}
+
+/* True when @p body can't go as 7-bit text: a byte over 0x7F, or a line
+ * longer than SMTP carries. */
+static bool body_needs_b64(const char *body) {
+   size_t line = 0;
+   for (const char *p = body; *p; p++) {
+      if ((unsigned char)*p >= 0x80)
+         return true;
+      line = (*p == '\n') ? 0 : line + 1;
+      if (line > BODY_LINE_MAX)
+         return true;
+   }
+   return false;
+}
+
+/* @p body in base64 (its line breaks made CRLF first, the canonical form of
+ * text), in lines of B64_LINE_CHARS: a malloc'd string, or NULL. */
+static char *body_b64(const char *body) {
+   size_t len = 0;
+   for (const char *p = body; *p; p++)
+      len += (*p == '\n' && (p == body || p[-1] != '\r')) ? 2 : 1;
+   unsigned char *crlf = malloc(len ? len : 1);
+   if (!crlf)
+      return NULL;
+   size_t c = 0;
+   for (const char *p = body; *p; p++) {
+      if (*p == '\n' && (p == body || p[-1] != '\r'))
+         crlf[c++] = '\r';
+      crlf[c++] = (unsigned char)*p;
+   }
+   const size_t chars = 4 * ((len + 2) / 3);
+   char *out = malloc(chars + 2 * (chars / B64_LINE_CHARS + 1) + 1);
+   if (!out) {
+      free(crlf);
+      return NULL;
+   }
+   size_t o = 0;
+   const size_t per_line = B64_LINE_CHARS / 4 * 3; /* 57 bytes a line */
+   for (size_t i = 0; i < len; i += per_line) {
+      o += b64_encode(crlf + i, len - i < per_line ? len - i : per_line, out + o);
+      out[o++] = '\r';
+      out[o++] = '\n';
+   }
+   out[o] = '\0';
+   free(crlf);
+   return out;
+}
+
 char *email_compose_message(const email_compose_t *m) {
    char in_reply_to[EMAIL_MSGID_MAX];
    char references[EMAIL_REFS_MAX];
    email_msgid_first(m->in_reply_to, in_reply_to, sizeof(in_reply_to));
    email_msgid_list(m->references, NULL, references, sizeof(references));
 
-   const size_t size = strlen(m->body) + strlen(in_reply_to) + strlen(references) + 1024 +
-                       strlen(m->from) + strlen(m->to) + strlen(m->subject);
-   char *msg = malloc(size);
-   if (!msg)
+   /* Non-ASCII goes as encoded words, which every server and client reads.  A
+    * subject too long to encode (it can't be: one is at most 255 bytes) is left
+    * out rather than sent raw. */
+   char subject[EW_TEXT_MAX];
+   if (is_ascii(m->subject) || !encode_words(m->subject, subject, sizeof(subject)))
+      snprintf(subject, sizeof(subject), "%s", is_ascii(m->subject) ? m->subject : "");
+
+   const bool encode_body = body_needs_b64(m->body);
+   char *b64 = encode_body ? body_b64(m->body) : NULL;
+   if (encode_body && !b64)
       return NULL;
+   const char *body = b64 ? b64 : m->body;
+
+   const size_t size = strlen(body) + strlen(in_reply_to) + strlen(references) +
+                       COMPOSE_HEADER_SLACK + strlen(m->from) + strlen(m->to) + strlen(subject);
+   char *msg = malloc(size);
+   if (!msg) {
+      free(b64);
+      return NULL;
+   }
    snprintf(msg, size,
             "Date: %s\r\n"
             "From: %s\r\n"
@@ -248,11 +301,13 @@ char *email_compose_message(const email_compose_t *m) {
             "%s%s%s"
             "%s%s%s"
             "Content-Type: text/plain; charset=UTF-8\r\n"
+            "%s"
             "MIME-Version: 1.0\r\n"
             "\r\n"
             "%s",
-            m->date, m->from, m->to, m->subject, in_reply_to[0] ? "In-Reply-To: " : "", in_reply_to,
+            m->date, m->from, m->to, subject, in_reply_to[0] ? "In-Reply-To: " : "", in_reply_to,
             in_reply_to[0] ? "\r\n" : "", references[0] ? "References: " : "", references,
-            references[0] ? "\r\n" : "", m->body);
+            references[0] ? "\r\n" : "", b64 ? "Content-Transfer-Encoding: base64\r\n" : "", body);
+   free(b64);
    return msg;
 }

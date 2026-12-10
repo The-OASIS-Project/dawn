@@ -120,6 +120,7 @@ int gmail_search(const char *token,
  * @param to_name      Recipient display name (may be NULL)
  * @param subject      Email subject
  * @param body         Email body text
+ * @param date         The Date header, on the sender's clock (email_service_confirm_send)
  * @param in_reply_to  A reply: the original's Message-ID (NULL or "" for a new message)
  * @param references   A reply: its References value (NULL or "" for a new message)
  * @param thread_id    A reply: the original's Gmail threadId (NULL or "" for a new thread)
@@ -132,6 +133,7 @@ int gmail_send(const char *token,
                const char *to_name,
                const char *subject,
                const char *body,
+               const char *date,
                const char *in_reply_to,
                const char *references,
                const char *thread_id);

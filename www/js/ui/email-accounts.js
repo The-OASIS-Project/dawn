@@ -280,12 +280,10 @@
             '      <button class="btn btn-secondary btn-small email-test-btn" data-action="test" data-id="' +
             acct.id +
             '">Test</button>';
-         if (!isOAuth) {
-            html +=
-               '      <button class="btn btn-secondary btn-small" data-action="edit" data-id="' +
-               acct.id +
-               '">Edit</button>';
-         }
+         html +=
+            '      <button class="btn btn-secondary btn-small" data-action="edit" data-id="' +
+            acct.id +
+            '">Edit</button>';
          html +=
             '      <button class="btn btn-danger btn-small" data-action="remove" data-id="' +
             acct.id +
@@ -634,6 +632,8 @@
       html += '<div id="email-oauth-form" style="display:none">';
       html +=
          '  <div class="form-group"><label for="email-oauth-name">Account Name</label><input type="text" id="email-oauth-name" name="oauth_name" placeholder="Gmail"></div>';
+      html +=
+         '  <div class="form-group"><label for="email-oauth-display-name">Display Name</label><input type="text" id="email-oauth-display-name" name="oauth_display_name" placeholder="Name shown in From field"></div>';
       html += '  <div class="form-group">';
       html +=
          '    <button type="button" class="oauth-connect-btn" id="email-oauth-connect-btn">Connect with Google</button>';
@@ -668,6 +668,10 @@
       html +=
          '<div class="form-group"><label for="email-edit-name">Account Name</label><input type="text" id="email-edit-name" name="name" value="' +
          escapeHtml(acct.name) +
+         '"></div>';
+      html +=
+         '<div class="form-group"><label for="email-edit-display-name">Display Name</label><input type="text" id="email-edit-display-name" name="display_name" placeholder="Name shown in From field" value="' +
+         escapeHtml(acct.display_name) +
          '"></div>';
 
       if (acct.auth_type !== 'oauth') {
@@ -718,10 +722,6 @@
          html +=
             '  <div class="form-group"><label for="email-edit-username">Username</label><input type="text" id="email-edit-username" name="username" value="' +
             escapeHtml(acct.username) +
-            '"></div>';
-         html +=
-            '  <div class="form-group"><label for="email-edit-display-name">Display Name</label><input type="text" id="email-edit-display-name" name="display_name" value="' +
-            escapeHtml(acct.display_name) +
             '"></div>';
          html +=
             '  <div class="form-group"><label for="email-edit-password">Password (leave blank to keep current)</label>';
@@ -925,7 +925,7 @@
                smtp_port: 465,
                smtp_ssl: true,
                username: pendingOAuthAccountKey,
-               display_name: '',
+               display_name: document.querySelector('[name="oauth_display_name"]').value,
                read_only: readOnly,
                auth_type: 'oauth',
                oauth_account_key: pendingOAuthAccountKey,
@@ -984,7 +984,9 @@
          const data = { id: acct.id };
 
          const nameEl = form.querySelector('[name="name"]');
-         if (nameEl) data.name = nameEl.value;
+         if (nameEl && nameEl.value.trim()) data.name = nameEl.value.trim(); /* blank keeps it */
+         const dispEl = form.querySelector('[name="display_name"]');
+         if (dispEl) data.display_name = dispEl.value;
 
          if (acct.auth_type !== 'oauth') {
             const imapEl = form.querySelector('[name="imap_server"]');
@@ -1001,8 +1003,6 @@
             if (smtpSslEl) data.smtp_ssl = smtpSslEl.checked;
             const userEl = form.querySelector('[name="username"]');
             if (userEl) data.username = userEl.value;
-            const dispEl = form.querySelector('[name="display_name"]');
-            if (dispEl) data.display_name = dispEl.value;
             const passEl = form.querySelector('[name="password"]');
             if (passEl && passEl.value) data.password = passEl.value;
          }

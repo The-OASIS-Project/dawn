@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "tools/email_parse.h"
 #include "tools/email_reply.h"
 #include "unity.h"
 
@@ -167,19 +168,19 @@ static void test_ref_fill(void) {
    snprintf(m.subject, sizeof(m.subject), "Lunch?");
    snprintf(m.date_str, sizeof(m.date_str), "Thu, 1 Oct 2026 10:00:00 +0000");
    email_reply_ref_t r;
-   email_reply_ref_fill(&m, &r);
+   email_reply_ref_fill(&m, "Thu, 01 Oct 2026 06:00", &r);
    TEST_ASSERT_EQUAL_STRING("INBOX:42", r.message_id);
    TEST_ASSERT_EQUAL_STRING("18c0ffee", r.thread_id);
    TEST_ASSERT_EQUAL_STRING("<3@x>", r.in_reply_to);
    TEST_ASSERT_EQUAL_STRING("<1@x> <2@x> <3@x>", r.references);
-   TEST_ASSERT_EQUAL_STRING("\"Ann\" <ann@example.com>, \"Lunch?\", Thu, 1 Oct 2026 10:00:00 +0000",
+   TEST_ASSERT_EQUAL_STRING("\"Ann\" <ann@example.com>, \"Lunch?\", Thu, 01 Oct 2026 06:00",
                             r.shown);
 
    /* An original without a Message-ID: no threading headers, still a reply. */
    m.header_msgid[0] = '\0';
    m.references[0] = '\0';
    m.date_str[0] = '\0';
-   email_reply_ref_fill(&m, &r);
+   email_reply_ref_fill(&m, NULL, &r);
    TEST_ASSERT_EQUAL_STRING("", r.in_reply_to);
    TEST_ASSERT_EQUAL_STRING("", r.references);
    TEST_ASSERT_EQUAL_STRING("\"Ann\" <ann@example.com>, \"Lunch?\"", r.shown);
@@ -199,6 +200,11 @@ static void test_quote(void) {
    /* No date: the line still reads. */
    TEST_ASSERT_TRUE(email_reply_quote("Ok", "", "Ann", "x", out, 511));
    TEST_ASSERT_EQUAL_STRING("Ok\n\nOn Ann wrote:\n> x\n", out);
+   /* An original with no text (an attachment or an invitation): no quote at all. */
+   TEST_ASSERT_TRUE(email_reply_quote("Got it.", "D", "Ann", "", out, 511));
+   TEST_ASSERT_EQUAL_STRING("Got it.", out);
+   TEST_ASSERT_TRUE(email_reply_quote("Got it.", "D", "Ann", NULL, out, 511));
+   TEST_ASSERT_EQUAL_STRING("Got it.", out);
 }
 
 static void test_quote_cut(void) {
@@ -255,6 +261,83 @@ static void test_compose_new(void) {
    free(msg);
 }
 
+/* "Zhang Wei" and a meeting-time subject, in Chinese: UTF-8 bytes. */
+#define ZH_NAME "\xE5\xBC\xA0\xE4\xBC\x9F"
+#define ZH_WORDS "\xE4\xBC\x9A\xE8\xAE\xAE\xE6\x97\xB6\xE9\x97\xB4"
+
+/* Every line of @p s (CRLF-separated, up to the blank line) is at most @p max. */
+static void assert_header_lines_within(const char *s, size_t max) {
+   const char *end = strstr(s, "\r\n\r\n");
+   for (const char *p = s; p < end;) {
+      const char *eol = strstr(p, "\r\n");
+      TEST_ASSERT_TRUE((size_t)(eol - p) <= max);
+      p = eol + 2;
+   }
+}
+
+static void test_header_mailbox(void) {
+   char out[512];
+   email_header_mailbox("Ann", "ann@example.com", out, sizeof(out));
+   TEST_ASSERT_EQUAL_STRING("\"Ann\" <ann@example.com>", out);
+   email_header_mailbox(NULL, "ann@example.com", out, sizeof(out));
+   TEST_ASSERT_EQUAL_STRING("ann@example.com", out);
+   /* Non-ASCII: one encoded word, UTF-8 base64 of the name. */
+   email_header_mailbox(ZH_NAME, "zw@example.com", out, sizeof(out));
+   TEST_ASSERT_EQUAL_STRING("=?UTF-8?B?5byg5Lyf?= <zw@example.com>", out);
+   /* A long name: several words of at most 75 characters, never a split character. */
+   char name[64] = "";
+   for (int i = 0; i < 7; i++)
+      strcat(name, ZH_WORDS);
+   email_header_mailbox(name, "zw@example.com", out, sizeof(out));
+   TEST_ASSERT_EQUAL_INT(0, strncmp(out, "=?UTF-8?B?", 10));
+   for (const char *w = strstr(out, "=?"); w; w = strstr(w + 2, "=?")) {
+      const char *e = strstr(w + 10, "?=");
+      TEST_ASSERT_NOT_NULL(e);
+      TEST_ASSERT_TRUE(e + 2 - w <= 75);
+      w = e;
+   }
+   /* No room: the address alone, never a cut one. */
+   char small[24];
+   email_header_mailbox(name, "zw@example.com", small, sizeof(small));
+   TEST_ASSERT_EQUAL_STRING("zw@example.com", small);
+}
+
+static void test_compose_non_ascii(void) {
+   char subject[160] = "Re: ";
+   for (int i = 0; i < 8; i++)
+      strcat(subject, ZH_WORDS);
+   const email_compose_t c = { .date = "D",
+                               .from = "me@example.com",
+                               .to = "=?UTF-8?B?5byg5Lyf?= <zw@example.com>",
+                               .subject = subject,
+                               .body = ZH_WORDS "\nok\n" };
+   char *msg = email_compose_message(&c);
+   TEST_ASSERT_NOT_NULL(msg);
+   TEST_ASSERT_NOT_NULL(strstr(msg, "Subject: =?UTF-8?B?"));
+   TEST_ASSERT_NOT_NULL(strstr(msg, "Content-Transfer-Encoding: base64\r\n"));
+   assert_header_lines_within(msg, 78);
+   /* CRLF line breaks, then base64: "\xE4\xBC\x9A..." begins "5Lya". */
+   TEST_ASSERT_NOT_NULL(strstr(msg, "\r\n\r\n5Lya"));
+   for (const unsigned char *p = (const unsigned char *)msg; *p; p++)
+      TEST_ASSERT_TRUE(*p < 0x80); /* 7-bit on the wire */
+   free(msg);
+
+   /* ASCII with a line longer than SMTP carries: base64 too. */
+   char *body = malloc(1200);
+   memset(body, 'a', 1199);
+   body[1199] = '\0';
+   const email_compose_t l = { .date = "D",
+                               .from = "me@x",
+                               .to = "a@x",
+                               .subject = "Hi",
+                               .body = body };
+   msg = email_compose_message(&l);
+   TEST_ASSERT_NOT_NULL(strstr(msg, "Content-Transfer-Encoding: base64\r\n"));
+   TEST_ASSERT_NOT_NULL(strstr(msg, "Subject: Hi\r\n"));
+   free(msg);
+   free(body);
+}
+
 static void test_compose_reply(void) {
    const email_compose_t c = { .date = "D",
                                .from = "me@example.com",
@@ -300,6 +383,8 @@ int main(void) {
    RUN_TEST(test_quote);
    RUN_TEST(test_quote_cut);
    RUN_TEST(test_compose_new);
+   RUN_TEST(test_header_mailbox);
+   RUN_TEST(test_compose_non_ascii);
    RUN_TEST(test_compose_reply);
    RUN_TEST(test_compose_sanitizes);
    return UNITY_END();

@@ -30,6 +30,7 @@
 
 #include "tools/email_display.h"
 #include "tools/email_mime.h"
+#include "tools/email_reply.h"
 #include "tools/gmail_client_internal.h"
 #include "unity.h"
 
@@ -302,6 +303,36 @@ static void test_addresses(void) {
 
 /* What a reply threads on: the Message-ID, and the References chain (folded
  * across lines), else the In-Reply-To id. */
+/* What DAWN sends in Chinese reads back intact: a name and subject as encoded
+ * words, a body in base64. */
+static void test_compose_round_trip(void) {
+   const char *name = "\xE5\xBC\xA0\xE4\xBC\x9F";
+   char subject[160] = "Re: ";
+   for (int i = 0; i < 8; i++)
+      strcat(subject, "\xE4\xBC\x9A\xE8\xAE\xAE\xE6\x97\xB6\xE9\x97\xB4");
+   const char *body = "\xE4\xBD\xA0\xE5\xA5\xBD\nsecond line\n";
+   char from[512], to[512];
+   email_header_mailbox(name, "me@example.com", from, sizeof(from));
+   email_header_mailbox(name, "zw@example.com", to, sizeof(to));
+   const email_compose_t c = { .date = "Thu, 1 Oct 2026 10:00:00 +0000",
+                               .from = from,
+                               .to = to,
+                               .subject = subject,
+                               .body = body };
+   char *msg = email_compose_message(&c);
+   TEST_ASSERT_NOT_NULL(msg);
+   email_message_t m;
+   TEST_ASSERT_EQUAL_INT(0, parse(msg, false, &TOOL, &m));
+   TEST_ASSERT_EQUAL_STRING(name, m.from_name);
+   TEST_ASSERT_EQUAL_STRING("me@example.com", m.from_addr);
+   TEST_ASSERT_EQUAL_STRING(subject, m.subject);
+   TEST_ASSERT_NOT_NULL(m.body);
+   TEST_ASSERT_NOT_NULL(strstr(m.body, "\xE4\xBD\xA0\xE5\xA5\xBD"));
+   TEST_ASSERT_NOT_NULL(strstr(m.body, "second line"));
+   email_message_free(&m);
+   free(msg);
+}
+
 static void test_thread_headers(void) {
    email_message_t m;
    TEST_ASSERT_EQUAL_INT(0, parse(HDR "Message-ID: <m3@example.com>\r\n"
@@ -1478,6 +1509,7 @@ int main(void) {
    RUN_TEST(test_text_cap);
    RUN_TEST(test_addresses);
    RUN_TEST(test_thread_headers);
+   RUN_TEST(test_compose_round_trip);
    RUN_TEST(test_headers_only);
    RUN_TEST(test_part_list);
    RUN_TEST(test_fetch_on_read);

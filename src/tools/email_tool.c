@@ -645,33 +645,24 @@ static char *handle_search(struct json_object *details, int user_id) {
    TOOL_RESULT_ERROR_MARK "Error: too many emails are waiting for a confirm. Confirm one, or " \
                           "try again in a few minutes."
 
-/* What a reply takes from the message it answers. */
-typedef struct {
-   email_reply_ref_t ref;
-   char to_addr[256];
-   char to_name[64];
-   char subject[EMAIL_MAX_SUBJECT_LEN + 1];
-   char body[EMAIL_MAX_SEND_BODY_LEN + 1]; /* the reply, with the original quoted when asked */
-   bool quoted;                            /* body holds the quoted original */
-} reply_draft_t;
-
-/* Reads @p reply_id on @p account (the sending account) without changing its
- * read state, and fills @p r: the threading headers, the default recipient
- * (Reply-To, else From) and subject, and @p body with the original quoted
- * when @p quote.  NULL, or an error for the model. */
+/* Prepares the reply to @p reply_id on @p account (the sending account) into
+ * @p r (email_service_prepare_reply).  NULL, or an error for the model. */
 static char *load_reply(int user_id,
                         const char *account,
                         const char *reply_id,
                         const char *body,
                         bool quote,
-                        reply_draft_t *r) {
-   const email_read_opts_t opts = { .fetch_bytes = EMAIL_READ_FETCH_TOOL,
-                                    .max_text_chars = EMAIL_MAX_SEND_BODY_LEN,
-                                    .text_as_shown = true,
-                                    .mark = EMAIL_MARK_KEEP };
-   email_message_t orig = { 0 };
+                        email_reply_prep_t *r) {
    email_err_t err = EMAIL_ERR_NONE;
-   const int rc = email_service_read(user_id, account, reply_id, &opts, &orig, NULL, &err);
+   /* The user's Stop ends this read and its lease wait: it only prepares a
+    * draft (the send itself stays unstoppable, email_tool_callback). */
+   session_t *session = session_get_command_context();
+   const atomic_bool *prev_cancel = session
+                                        ? email_transfer_scope_cancel(&session->cancel_requested)
+                                        : NULL;
+   const int rc = email_service_prepare_reply(user_id, account, reply_id, body, quote, r, &err);
+   if (session)
+      email_transfer_scope_cancel(prev_cancel);
    if (rc == EMAIL_RC_NOT_FOUND)
       return strdup(TOOL_RESULT_ERROR_MARK
                     "Error: the message in 'in_reply_to' isn't in the sending account. Reply "
@@ -686,36 +677,19 @@ static char *load_reply(int user_id,
                     "is exactly as given; if both are right, retry once.");
    if (rc != EMAIL_RC_OK)
       return err_error(rc, err, "read of the message being replied to", account, NULL);
-
-   email_reply_ref_fill(&orig, &r->ref);
-   const bool use_reply_to = orig.reply_to.addr[0] != '\0';
-   snprintf(r->to_addr, sizeof(r->to_addr), "%s",
-            use_reply_to ? orig.reply_to.addr : orig.from_addr);
-   snprintf(r->to_name, sizeof(r->to_name), "%s",
-            use_reply_to ? orig.reply_to.name : orig.from_name);
-   email_reply_subject(orig.subject, r->subject, sizeof(r->subject));
-   if (quote) {
-      char sender[384];
-      email_display_mailbox(orig.from_name, orig.from_addr, sender, sizeof(sender));
-      email_reply_quote(body, orig.date_str, sender, orig.body ? orig.body : "", r->body,
-                        EMAIL_MAX_SEND_BODY_LEN);
-      r->quoted = strcmp(r->body, body) != 0;
-   } else {
-      snprintf(r->body, sizeof(r->body), "%s", body);
-   }
-   email_message_free(&orig);
    return NULL;
 }
 
 /* Drafts it and returns the read-back.  @p to is resolved through contacts;
- * NULL takes a reply's own recipient (the original's Reply-To or From).
+ * NULL takes a reply's own recipient (email_service_prepare_reply: the original's
+ * Reply-To, else From; the account's own message, its first To).
  * @p body is what the model wrote; a reply sends reply->body. */
 static char *send_draft(int user_id,
                         const char *account,
                         const char *to,
                         const char *subject,
                         const char *body,
-                        const reply_draft_t *reply,
+                        const email_reply_prep_t *reply,
                         const turn_origin_t *origin) {
    /* Who it goes to, without guessing (contact_resolve.h): one address, or a
     * contact certain enough to draft to.  One to confirm is still drafted,
@@ -749,16 +723,24 @@ static char *send_draft(int user_id,
       snprintf(resolved_name, sizeof(resolved_name), "%s", reply->to_name);
    } else {
       return strdup(TOOL_RESULT_ERROR_MARK
-                    "Error: the message being replied to has no sender address. Give 'to'.");
+                    "Error: couldn't tell who the reply goes to (the message has no sender "
+                    "address, or it is the account's own message with no To). Give 'to'.");
+   }
+   /* What the draft carries: a Reply-To note only when the reply goes to it. */
+   email_reply_ref_t ref = { 0 };
+   if (reply) {
+      ref = reply->ref;
+      if (to && to[0])
+         ref.redirected_from[0] = '\0';
    }
 
    /* Create draft (two-step send) */
    char draft_id[16];
    char from_account[128] = "";
    int rc = email_service_create_draft(user_id, account, resolved_addr, resolved_name, subject,
-                                       reply ? reply->body : body, reply ? &reply->ref : NULL,
-                                       draft_id, sizeof(draft_id), from_account,
-                                       sizeof(from_account), origin);
+                                       reply ? reply->body : body, reply ? &ref : NULL, draft_id,
+                                       sizeof(draft_id), from_account, sizeof(from_account),
+                                       origin);
    if (rc == EMAIL_ACCT_RC_READONLY)
       return strdup(TOOL_RESULT_ERROR_MARK
                     "Error: that account is read-only and cannot send. Choose a writable "
@@ -779,12 +761,15 @@ static char *send_draft(int user_id,
     * read as another line or an instruction. */
    char say_to[256];
    char say_subject[256];
-   char say_reply[sizeof(reply->ref.shown)] = "";
+   char say_reply[EMAIL_REPLY_SHOWN_MAX] = "";
    email_display_sanitize(resolved_addr, strlen(resolved_addr), say_to, sizeof(say_to), 0);
    email_display_sanitize(subject, strlen(subject), say_subject, sizeof(say_subject), 0);
-   if (reply)
-      email_display_sanitize(reply->ref.shown, strlen(reply->ref.shown), say_reply,
-                             sizeof(say_reply), 0);
+   char say_from[256] = "";
+   if (reply) {
+      email_display_sanitize(ref.shown, strlen(ref.shown), say_reply, sizeof(say_reply), 0);
+      email_display_sanitize(ref.redirected_from, strlen(ref.redirected_from), say_from,
+                             sizeof(say_from), 0);
+   }
 
    /* A reply's quoted original is the sender's text, already read: the preview
     * shows the model's own words and says the quote follows. */
@@ -799,7 +784,7 @@ static char *send_draft(int user_id,
             "%s%s%s"
             "Read this back to the user (including which account it will send FROM), and say this "
             "line exactly as written, so the user hears where it really goes:\n"
-            "  Sending to %s, from %s, subject: %s%s%s\n"
+            "  Sending to %s, from %s, subject: %s%s%s%s%s%s%s\n"
             "Then ask for confirmation, and call confirm_send with draft_id '%s' only if the "
             "user's very next message says yes; a confirm in this turn, or any later one, "
             "is refused.",
@@ -809,7 +794,9 @@ static char *send_draft(int user_id,
             (reply && reply->quoted) ? "  (the original message is quoted below it)\n" : "",
             confirm_note[0] ? "First check the recipient: " : "", confirm_note,
             confirm_note[0] ? "\n" : "", say_to, from_account, say_subject,
-            reply ? ", replying to " : "", say_reply, draft_id);
+            reply ? ", replying to " : "", say_reply, say_from[0] ? " (not to its sender, " : "",
+            say_from, say_from[0] ? ")" : "",
+            (reply && reply->quoted) ? ", with the original quoted" : "", draft_id);
 
    return buf;
 }
@@ -847,7 +834,7 @@ static char *handle_send(struct json_object *details, int user_id, const turn_or
       return strdup(TOOL_RESULT_ERROR_MARK "Error: subject too long (max 250 characters)");
    }
 
-   reply_draft_t *reply = NULL;
+   email_reply_prep_t *reply = NULL;
    if (replying) {
       reply = calloc(1, sizeof(*reply));
       if (!reply)
@@ -1474,7 +1461,8 @@ static const treg_param_t email_params[] = {
            "configured account to send FROM; to: email or contact name; in_reply_to: the "
            "message_id of the email being answered, from recent/search/read — pass it for "
            "EVERY reply so it threads with the original; to and subject then default to the "
-           "original's sender and 'Re: <its subject>'; quote: true to quote the original "
+           "original's sender and 'Re: <its subject>' (leave subject out on a reply, or it "
+           "may not thread); quote: true to quote the original "
            "below the reply, only when the user asks), "
            "confirm_send {draft_id}, "
            "trash {message_id, account?}, "

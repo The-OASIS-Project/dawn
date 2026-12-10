@@ -371,6 +371,42 @@ int email_service_read(int user_id,
                        const email_target_t *target,
                        email_err_t *err);
 
+/* A reply drafted from the message it answers (email_service_prepare_reply). */
+typedef struct {
+   email_reply_ref_t ref;                   /* threading, and what the read-backs name */
+   char to_addr[256];                       /* its default recipient; "" when it has none */
+   char to_name[64];                        /* that recipient's name, as the message gave it */
+   char subject[EMAIL_MAX_SUBJECT_LEN + 1]; /* "Re: " + the original's */
+   char body[EMAIL_MAX_SEND_BODY_LEN + 1];  /* the reply, with the original quoted when asked */
+   bool quoted;                             /* body holds the quoted original */
+} email_reply_prep_t;
+
+/**
+ * @brief Read the message a reply answers and prepare the reply (email_service_reply.c)
+ *
+ * The original is read on @p account_name, the sending account, and left marked
+ * read, as replying to it in a mail client does.  The default recipient is its
+ * Reply-To, else its From; a message the account itself sent (one from its Sent
+ * folder) goes to its first To instead.  A Reply-To that differs from From is
+ * named in ref.redirected_from (as is the From of an own message that goes to
+ * its To), for the read-backs.  The read is stoppable as
+ * the caller's thread cancel scope allows.
+ *
+ * @param account_name The sending account (non-empty)
+ * @param body  The user's words (non-NULL, at most EMAIL_MAX_SEND_BODY_LEN bytes)
+ * @param quote Quote the original below them
+ * @param out   Receives the reply (non-NULL)
+ * @param err   Why it failed (may be NULL)
+ * @return as email_service_read
+ */
+int email_service_prepare_reply(int user_id,
+                                const char *account_name,
+                                const char *message_id,
+                                const char *body,
+                                bool quote,
+                                email_reply_prep_t *out,
+                                email_err_t *err);
+
 /* Most messages one email_service_set_flags call changes, and the most folders
  * they may span (an IMAP login each). */
 #define EMAIL_FLAGS_MAX_IDS 50

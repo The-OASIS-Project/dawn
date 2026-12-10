@@ -1067,9 +1067,10 @@ int email_send(const email_conn_t *conn,
                const char *to_name,
                const char *subject,
                const char *body,
+               const char *date,
                const char *in_reply_to,
                const char *references) {
-   if (!to_addr || !to_addr[0] || !subject || !body)
+   if (!to_addr || !to_addr[0] || !subject || !body || !date)
       return 1;
 
    /* Sanitize all header-injectable fields (CR/LF strip — shared helper). */
@@ -1087,7 +1088,7 @@ int email_send(const email_conn_t *conn,
 
    /* From address — use username if no display name */
    char from_addr[512];
-   email_format_mailbox(safe_display_name, conn->username, from_addr, sizeof(from_addr));
+   email_header_mailbox(safe_display_name, conn->username, from_addr, sizeof(from_addr));
    curl_easy_setopt(curl, CURLOPT_MAIL_FROM, conn->username);
 
    /* Recipients */
@@ -1097,15 +1098,9 @@ int email_send(const email_conn_t *conn,
 
    /* Build RFC 2822 message */
    char to_header[512];
-   email_format_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
+   email_header_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
 
-   char date_str[64];
-   time_t now = time(NULL);
-   struct tm tm_info;
-   localtime_r(&now, &tm_info);
-   strftime(date_str, sizeof(date_str), "%a, %d %b %Y %H:%M:%S %z", &tm_info);
-
-   const email_compose_t compose = { .date = date_str,
+   const email_compose_t compose = { .date = date,
                                      .from = from_addr,
                                      .to = to_header,
                                      .subject = safe_subject,

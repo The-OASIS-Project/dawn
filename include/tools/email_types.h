@@ -214,6 +214,9 @@ typedef struct {
    bool is_inline;       /* shown in the body (inline disposition, or cid in related) */
 } email_attachment_t;
 
+/* DAWN's id of a message (a Gmail id, or IMAP folder:uid) or a Gmail threadId,
+ * with its NUL. */
+#define EMAIL_ID_MAX 192
 /* A Message-ID header's "<id>", with its NUL. */
 #define EMAIL_MSGID_MAX 256
 /* A References value: kept under one 998-byte header line with its name. */
@@ -221,8 +224,8 @@ typedef struct {
 
 typedef struct {
    uint32_t uid;
-   char message_id[192];               /* Gmail hex ID or IMAP folder:uid composite */
-   char thread_id[192];                /* Gmail threadId; "" on IMAP */
+   char message_id[EMAIL_ID_MAX];      /* Gmail hex ID or IMAP folder:uid composite */
+   char thread_id[EMAIL_ID_MAX];       /* Gmail threadId; "" on IMAP */
    char header_msgid[EMAIL_MSGID_MAX]; /* the Message-ID header, "<id>"; "" when none (full
                                         * reads only) */
    char references[EMAIL_REFS_MAX];    /* its References ids, else its In-Reply-To id (full

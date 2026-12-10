@@ -31,7 +31,7 @@
 #include "logging.h"
 #include "tools/email_display.h"
 #include "tools/email_mime.h"
-#include "tools/email_reply.h"
+#include "tools/email_parse.h"
 #include "tools/email_transfer.h"
 #include "tools/gmail_client.h"
 #include "tools/gmail_client_internal.h"

@@ -40,11 +40,11 @@ extern "C" {
  *
  * Handles the "Thu, 13 Mar 2026 10:30:00 +0000" and day-of-week-less
  * "13 Mar 2026 10:30:00 +0000" forms.  A numeric timezone offset (`%z`) is
- * honored so the result is a true UTC instant regardless of the sender's zone;
- * when the string carries no offset the local timezone is assumed (best effort,
- * matching the historical behavior).  Returns 0 (NOT a negative value, and NOT
- * a local-epoch guess) when the string is missing or unparseable, so callers
- * can treat 0 as "unknown" rather than a bogus 1970 timestamp.
+ * honored so the result is a true UTC instant regardless of the sender's zone,
+ * as is an RFC 5322 obsolete zone name (UT, UTC, GMT, EST/EDT, CST/CDT, MST/MDT,
+ * PST/PDT); with neither, the local timezone is assumed (best effort).  Returns 0 (NOT a negative
+ * value, and NOT a local-epoch guess) when the string is missing or unparseable, so callers can
+ * treat 0 as "unknown" rather than a bogus 1970 timestamp.
  */
 time_t email_parse_rfc822_date(const char *date_str);
 
@@ -359,6 +359,36 @@ email_copyuid_rc_t email_imap_copyuid_map(const email_copyuid_t *cap,
                                           int n,
                                           uint32_t *dest,
                                           uint32_t *dest_v);
+
+/**
+ * @brief The first well-formed msg-id in @p src, "<...>" brackets included
+ *
+ * A msg-id here is '<', 1 to EMAIL_MSGID_MAX - 3 printable ASCII characters
+ * other than '<' and '>', then '>': no space, control or 8-bit byte, so one
+ * can never end a header line or start another.  Anything else in @p src
+ * (comments, folding, junk) is skipped.
+ *
+ * @return true with @p out set, or false with @p out ""
+ */
+bool email_msgid_first(const char *src, char *out, size_t out_size);
+
+/**
+ * @brief The well-formed msg-ids of @p src, then @p append, as one References
+ *        value: space-separated, at most @p out_size - 1 bytes
+ *
+ * Malformed tokens are dropped, and @p append is not added again when it is
+ * already the last id.  When the ids don't all fit, the first (the thread's
+ * root) and as many of the newest as fit are kept, oldest of those first.
+ * @p out_size is capped at EMAIL_REFS_MAX so the header stays one line.
+ */
+void email_msgid_list(const char *src, const char *append, char *out, size_t out_size);
+
+/**
+ * @brief A read message's own chain into @p out (EMAIL_REFS_MAX bytes): the ids
+ *        of its References header, or when that has none the first id of its
+ *        In-Reply-To (RFC 5322 section 3.6.4); either may be NULL
+ */
+void email_reply_chain(const char *references, const char *in_reply_to, char *out, size_t out_size);
 
 #ifdef __cplusplus
 }

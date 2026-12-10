@@ -40,6 +40,8 @@
 
 #include "core/crypto_store.h"
 #include "core/pending_slots.h" /* pending_slots_now: expiry on a clock that never steps back */
+#include "core/tz.h"
+#include "core/user_tz.h"
 #include "logging.h"
 #include "tools/calendar_db.h"
 #include "tools/email_account_lease.h"
@@ -933,19 +935,22 @@ int email_service_describe_draft(int user_id,
       const email_draft_t *d = &s_email.drafts[i];
       if (d->draft_id[0] && !d->used && d->user_id == user_id &&
           d->origin.session_id == session_id && strcmp(d->draft_id, draft_id) == 0) {
-         char subject[160], body[320], name[96], replying[160];
+         char subject[160], body[320], name[96], replying[160], redirected[96];
          str_excerpt_line(d->subject, 100, subject, sizeof(subject));
          str_excerpt_line(d->body, 200, body, sizeof(body));
          str_excerpt_line(d->to_name, 48, name, sizeof(name));
          str_excerpt_line(d->reply.shown, 100, replying, sizeof(replying));
+         str_excerpt_line(d->reply.redirected_from, 64, redirected, sizeof(redirected));
          /* The address first: a display name is the model's to choose. */
          const int n = snprintf(out, out_len,
-                                "send email to %s%s%s%s from %s, subject \"%s\"%s%s: "
+                                "send email to %s%s%s%s from %s, subject \"%s\"%s%s%s%s%s: "
                                 "\"%s\"",
                                 d->to_address, name[0] ? " (" : "", name, name[0] ? ")" : "",
                                 d->from_account, subject,
                                 d->reply.message_id[0] ? ", replying to " : "",
-                                d->reply.message_id[0] ? replying : "", body);
+                                d->reply.message_id[0] ? replying : "",
+                                redirected[0] ? " (not to its sender, " : "", redirected,
+                                redirected[0] ? ")" : "", body);
          if (valid_for_sec) {
             *valid_for_sec = (int)(EMAIL_DRAFT_EXPIRY_SEC - (pending_slots_now() - d->created_at));
          }
@@ -993,7 +998,8 @@ int email_service_describe_pending_trash(int user_id,
 
 /* After a reply has gone: mark the IMAP original \Answered, which is what shows
  * it as replied to, here and in other mail clients.  Best effort: the mail is
- * already sent, so a busy account or a failed STORE is only logged. */
+ * already sent, so a busy account (one try at its lease, no wait: the user is
+ * waiting to hear it went) or a failed STORE is only logged. */
 static void mark_answered(const email_account_t *acct,
                           const email_conn_t *conn,
                           const char *message_id) {
@@ -1003,13 +1009,21 @@ static void mark_answered(const email_account_t *acct,
       return;
    email_svc_lease_t lease;
    email_err_t err = EMAIL_ERR_NONE;
-   if (email_svc_lease_begin(acct, NULL, EMAIL_LEASE_FANOUT_WAIT_SEC, &lease, &err) !=
-       EMAIL_RC_OK) {
+   if (email_svc_lease_begin(acct, NULL, 0, &lease, &err) != EMAIL_RC_OK) {
       OLOG_WARNING("email: reply sent; original not marked answered (%s)", email_error_name(err));
       return;
    }
    email_imap_mark_answered(conn, folder, uid, v);
    email_svc_lease_end(&lease);
+}
+
+/* The Date header for a mail sent now, on the user's clock (as their listings
+ * and replies show times), never the process's zone. */
+static void date_header_now(int user_id, char *out, size_t out_size) {
+   struct tm tm;
+   tz_local(user_tz(user_id), time(NULL), &tm);
+   if (strftime(out, out_size, "%a, %d %b %Y %H:%M:%S %z", &tm) == 0)
+      out[0] = '\0';
 }
 
 int email_service_confirm_send(int user_id, const char *draft_id, const turn_origin_t *origin) {
@@ -1076,6 +1090,9 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
    sodium_memzero(found, sizeof(*found));
    pthread_mutex_unlock(&s_email.draft_mutex);
 
+   char date[64];
+   date_header_now(user_id, date, sizeof(date)); /* user_tz reads the database: no lock held */
+
    /* Send from the account bound to the draft — re-resolved (not re-chosen) so a
     * send always leaves from the account the draft was prepared for.  If it was
     * disabled, deleted, or flipped read-only between draft and confirm, fail
@@ -1095,7 +1112,7 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
          return 1;
       }
       int rc = gmail_send(token, acct.username, acct.display_name, to_addr, to_name, subject, body,
-                          reply.in_reply_to, reply.references, reply.thread_id);
+                          date, reply.in_reply_to, reply.references, reply.thread_id);
       sodium_memzero(token, sizeof(token));
       return rc;
    }
@@ -1108,7 +1125,8 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
       return 1;
    }
 
-   rc = email_send(&conn, to_addr, to_name, subject, body, reply.in_reply_to, reply.references);
+   rc = email_send(&conn, to_addr, to_name, subject, body, date, reply.in_reply_to,
+                   reply.references);
    if (rc == 0 && reply.message_id[0])
       mark_answered(&acct, &conn, reply.message_id);
    sodium_memzero(&conn, sizeof(conn));

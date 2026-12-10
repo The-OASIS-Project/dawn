@@ -32,7 +32,7 @@
 
 #include "logging.h"
 #include "tools/email_display.h"
-#include "tools/email_reply.h"
+#include "tools/email_parse.h"
 #include "tools/html_parser.h"
 #include "utils/string_utils.h"
 

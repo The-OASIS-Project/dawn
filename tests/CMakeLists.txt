@@ -638,8 +638,8 @@ if(DAWN_ENABLE_EMAIL_TOOL)
       SOURCES  test_email_mime.c
                ${SRC_ROOT}/src/tools/email_mime.c
                ${SRC_ROOT}/src/tools/email_display.c
-               ${SRC_ROOT}/src/tools/email_reply.c
                ${SRC_ROOT}/src/tools/email_parse.c
+               ${SRC_ROOT}/src/tools/email_reply.c
                ${SRC_ROOT}/src/tools/gmail_parts.c
                ${SRC_ROOT}/src/tools/html_parser.c
                ${SRC_ROOT}/src/tools/html_hidden.c
@@ -657,7 +657,6 @@ if(DAWN_ENABLE_EMAIL_TOOL)
                ${SRC_ROOT}/src/tools/gmail_batch.c
                ${SRC_ROOT}/src/tools/email_mime.c
                ${SRC_ROOT}/src/tools/email_display.c
-               ${SRC_ROOT}/src/tools/email_reply.c
                ${SRC_ROOT}/src/tools/email_parse.c
                ${SRC_ROOT}/src/tools/gmail_parts.c
                ${SRC_ROOT}/src/tools/html_parser.c

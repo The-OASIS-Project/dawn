@@ -16,9 +16,10 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Replies that thread (RFC 5322 section 3.6.4): msg-id checks, the References
- * chain, the "Re:" subject, the quoted original, and the outgoing message's
- * header block both send paths build.  Pure; no I/O.
+ * Replies that thread (RFC 5322 section 3.6.4): what a reply carries from the
+ * message it answers, the "Re:" subject and the quoted original; and the
+ * outgoing message every send builds, reply or not (email_compose_message).
+ * The msg-id parsing they use is in email_parse.h.  Pure; no I/O.
  */
 
 #ifndef EMAIL_REPLY_H
@@ -33,49 +34,31 @@
 extern "C" {
 #endif
 
+/* A sender as shown: "Name <addr>" (email_display_mailbox), name and address
+ * whole. */
+#define EMAIL_SENDER_SHOWN_MAX 384
+/* sender, "subject", date: the sender, a whole subject, a Date header and the
+ * punctuation between. */
+#define EMAIL_REPLY_SHOWN_MAX (EMAIL_SENDER_SHOWN_MAX + 256 + 32 + 32)
+
 /* What a reply to a message carries, taken from the message when the reply is
  * drafted and sent with it. */
 typedef struct {
-   char message_id[192];              /* DAWN's id of the original (to mark it answered) */
+   char message_id[EMAIL_ID_MAX];     /* DAWN's id of the original (to mark it answered) */
    char in_reply_to[EMAIL_MSGID_MAX]; /* the original's Message-ID; "" when it had none */
    char references[EMAIL_REFS_MAX];   /* the original's chain plus its Message-ID */
-   char thread_id[192];               /* Gmail threadId; "" on IMAP */
-   char shown[704];                   /* sender, "subject", date: for the read-backs */
+   char thread_id[EMAIL_ID_MAX];      /* Gmail threadId; "" on IMAP */
+   char shown[EMAIL_REPLY_SHOWN_MAX]; /* sender, "subject", date: for the read-backs */
+   char redirected_from[256];         /* the original's From when the reply goes elsewhere (its
+                                       * Reply-To, or an own message's To); "" otherwise */
 } email_reply_ref_t;
-
-/**
- * @brief The first well-formed msg-id in @p src, "<...>" brackets included
- *
- * A msg-id here is '<', 1 to EMAIL_MSGID_MAX - 3 printable ASCII characters
- * other than '<' and '>', then '>': no space, control or 8-bit byte, so one
- * can never end a header line or start another.  Anything else in @p src
- * (comments, folding, junk) is skipped.
- *
- * @return true with @p out set, or false with @p out ""
- */
-bool email_msgid_first(const char *src, char *out, size_t out_size);
-
-/**
- * @brief The well-formed msg-ids of @p src, then @p append, as one References
- *        value: space-separated, at most @p out_size - 1 bytes
- *
- * Malformed tokens are dropped, and @p append is not added again when it is
- * already the last id.  When the ids don't all fit, the first (the thread's
- * root) and as many of the newest as fit are kept, oldest of those first.
- * @p out_size is capped at EMAIL_REFS_MAX so the header stays one line.
- */
-void email_msgid_list(const char *src, const char *append, char *out, size_t out_size);
-
-/**
- * @brief A read message's own chain into @p out (EMAIL_REFS_MAX bytes): the ids
- *        of its References header, or when that has none the first id of its
- *        In-Reply-To (RFC 5322 section 3.6.4); either may be NULL
- */
-void email_reply_chain(const char *references, const char *in_reply_to, char *out, size_t out_size);
 
 /**
  * @brief "Re: " + @p subject, or @p subject as is when it already starts with
  *        "Re:" (any case, after leading spaces); cut on a UTF-8 boundary to fit
+ * @param subject  The original's subject (NULL reads as "")
+ * @param out      Receives the reply's subject; "" when @p out_size can't hold "Re:"
+ * @param out_size Size of @p out
  */
 void email_reply_subject(const char *subject, char *out, size_t out_size);
 
@@ -84,18 +67,29 @@ void email_reply_subject(const char *subject, char *out, size_t out_size);
  *
  * In-Reply-To is the original's Message-ID; References is the original's
  * References (or In-Reply-To when it has none, as read) plus that Message-ID.
+ * redirected_from is left "": the caller sets it once it knows the recipient.
+ *
+ * @param orig The message read (non-NULL)
+ * @param date When it was sent, as shown to the user (NULL or "": left out)
+ * @param ref  Receives what the reply carries (non-NULL; cleared first)
  */
-void email_reply_ref_fill(const email_message_t *orig, email_reply_ref_t *ref);
+void email_reply_ref_fill(const email_message_t *orig, const char *date, email_reply_ref_t *ref);
 
 /**
  * @brief @p reply, then "On <date>, <sender> wrote:" and @p original quoted
  *        line by line ("> "), in at most @p max_len bytes
  *
  * A quote that doesn't fit is cut at a line (or UTF-8) boundary and ends with
- * "> [...]".  @p out must hold @p max_len + 1 bytes.
+ * "> [...]".  An original with no text (an attachment or an invitation only)
+ * is not quoted: @p out is the reply alone.
  *
- * @return false (out is "") when @p reply itself is longer
- *         than @p max_len
+ * @param reply    The user's words (non-NULL)
+ * @param date     When the original was sent, as shown to the user (NULL or "": left out)
+ * @param sender   The original's sender as shown (NULL reads as "")
+ * @param original The original's text (NULL or "": nothing quoted)
+ * @param out      Receives the body; holds @p max_len + 1 bytes (non-NULL)
+ * @param max_len  The longest body allowed
+ * @return false (@p out is "") when @p reply itself is longer than @p max_len
  */
 bool email_reply_quote(const char *reply,
                        const char *date,
@@ -104,8 +98,25 @@ bool email_reply_quote(const char *reply,
                        char *out,
                        size_t max_len);
 
-/* An outgoing plain-text message.  date/from/to/subject are header-ready
- * (the caller sanitized them); in_reply_to and references are checked here. */
+/**
+ * @brief A mailbox for a From or To header: "Name <addr>", the name quoted when
+ *        it is ASCII and written as RFC 2047 encoded words (UTF-8) when it isn't,
+ *        so a Chinese or accented name reaches every server and client intact
+ *
+ * A name too long to encode leaves just the address, never a cut one.
+ *
+ * @param name    The display name (NULL or "": the address alone; CR/LF already removed)
+ * @param addr    The address (CR/LF already removed)
+ * @param dst     Receives the mailbox
+ * @param dst_len Size of @p dst
+ */
+void email_header_mailbox(const char *name, const char *addr, char *dst, size_t dst_len);
+
+/* An outgoing plain-text message.  date, from and to are header-ready (the
+ * caller sanitized them; from and to through email_header_mailbox); the subject
+ * has CR/LF removed and is encoded here when it isn't ASCII; in_reply_to and
+ * references are checked here.  A body with non-ASCII text, or a line longer
+ * than SMTP carries, goes base64. */
 typedef struct {
    const char *date;
    const char *from;
@@ -119,6 +130,7 @@ typedef struct {
 /**
  * @brief The RFC 5322 message: Date, From, To, Subject, In-Reply-To and
  *        References (when given and well-formed), MIME headers, then the body
+ * @param m The message (non-NULL; every member but in_reply_to and references non-NULL)
  * @return a malloc'd string the caller frees, or NULL when out of memory
  */
 char *email_compose_message(const email_compose_t *m);
