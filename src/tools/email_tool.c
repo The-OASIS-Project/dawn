@@ -773,7 +773,9 @@ static char *send_draft(int user_id,
    email_display_sanitize(resolved_addr, strlen(resolved_addr), say_to, sizeof(say_to), 0);
    email_display_sanitize(subject, strlen(subject), say_subject, sizeof(say_subject), 0);
    char say_from[256] = "";
+   char say_as[256] = "";
    if (reply) {
+      email_display_sanitize(ref.send_as, strlen(ref.send_as), say_as, sizeof(say_as), 0);
       email_display_sanitize(ref.shown, strlen(ref.shown), say_reply, sizeof(say_reply), 0);
       email_display_sanitize(ref.redirected_from, strlen(ref.redirected_from), say_from,
                              sizeof(say_from), 0);
@@ -783,7 +785,7 @@ static char *send_draft(int user_id,
     * shows the model's own words and says the quote follows. */
    snprintf(buf, RESULT_BUF_SIZE,
             "Draft email prepared:\n"
-            "  From account: %s\n"
+            "  From account: %s%s%s\n"
             "%s%s%s"
             "  To: %s%s%s%s\n"
             "  Subject: %s\n"
@@ -792,18 +794,18 @@ static char *send_draft(int user_id,
             "%s%s%s"
             "Read this back to the user (including which account it will send FROM), and say this "
             "line exactly as written, so the user hears where it really goes:\n"
-            "  Sending to %s, from %s, subject: %s%s%s%s%s%s%s\n"
+            "  Sending to %s, from %s%s%s, subject: %s%s%s%s%s%s%s\n"
             "Then ask for confirmation, and call confirm_send with draft_id '%s' only if the "
             "user's very next message says yes; a confirm in this turn, or any later one, "
             "is refused.",
-            from_account, reply ? "  Replying to: " : "", say_reply, reply ? "\n" : "",
-            resolved_name[0] ? resolved_name : "", resolved_name[0] ? " <" : "", resolved_addr,
-            resolved_name[0] ? ">" : "", say_subject, body,
-            (reply && reply->quoted) ? "  (the original message is quoted below it)\n" : "",
+            from_account, say_as[0] ? " as " : "", say_as, reply ? "  Replying to: " : "",
+            say_reply, reply ? "\n" : "", resolved_name[0] ? resolved_name : "",
+            resolved_name[0] ? " <" : "", resolved_addr, resolved_name[0] ? ">" : "", say_subject,
+            body, (reply && reply->quoted) ? "  (the original message is quoted below it)\n" : "",
             confirm_note[0] ? "First check the recipient: " : "", confirm_note,
-            confirm_note[0] ? "\n" : "", say_to, from_account, say_subject,
-            reply ? ", replying to " : "", say_reply, say_from[0] ? " (not to its sender, " : "",
-            say_from, say_from[0] ? ")" : "",
+            confirm_note[0] ? "\n" : "", say_to, from_account, say_as[0] ? " as " : "", say_as,
+            say_subject, reply ? ", replying to " : "", say_reply,
+            say_from[0] ? " (not to its sender, " : "", say_from, say_from[0] ? ")" : "",
             (reply && reply->quoted) ? ", with the original quoted" : "", draft_id);
 
    return buf;

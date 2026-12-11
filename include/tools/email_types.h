@@ -241,6 +241,8 @@ typedef struct {
    bool unread_before;      /* unread when it was read (Gmail); false when unknown */
    bool unread_known;       /* unread_after holds the state the read left (with a mark) */
    bool unread_after;       /* unread once the read is done */
+   bool sent;               /* Gmail: in Sent (the SENT label), so the account's own, whatever
+                             * address (a send-as alias) it went from; false on IMAP */
    uint32_t uidvalidity;    /* IMAP: the mailbox epoch the read saw (0 = not seen) */
    email_addr_t *to_list;   /* heap; to_count kept of to_total */
    int to_count;

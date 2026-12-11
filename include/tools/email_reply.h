@@ -51,6 +51,9 @@ typedef struct {
    char shown[EMAIL_REPLY_SHOWN_MAX]; /* sender, "subject", date: for the read-backs */
    char redirected_from[256];         /* the original's From when the reply goes elsewhere (its
                                        * Reply-To, or an own message's To); "" otherwise */
+   char send_as[256];     /* Gmail: the send-as alias an own message went from, which the
+                           * reply goes from too; "" = the account's own address */
+   char send_as_name[64]; /* that alias's display name, as the message gave it */
 } email_reply_ref_t;
 
 /**

@@ -31,6 +31,8 @@
 #include "tools/email_reply.h"
 #include "tools/email_service.h"
 #include "tools/email_service_internal.h"
+#include "tools/gmail_client.h"
+#include "tools/oauth_client.h"
 
 /* When @p orig was sent, on the user's clock (as the listings show it), into
  * @p out; the Date header as sent when it can't be read as a time. */
@@ -49,12 +51,14 @@ static void sent_when(int user_id, const email_message_t *orig, char *out, size_
 
 /* Who a reply goes to by default.  A message the account sent itself (from its
  * Sent folder: "follow up on what I sent Bob") goes to its first recipient,
- * not back to the account; any other to its Reply-To, else its From. */
+ * not back to the account; any other to its Reply-To, else its From.  Its own:
+ * in Gmail's Sent (from any send-as alias), or from the account's address. */
 static void default_recipient(const email_message_t *orig,
                               const char *own_addr,
                               email_reply_prep_t *out) {
+   const bool own = orig->sent || (own_addr[0] && strcasecmp(orig->from_addr, own_addr) == 0);
    const email_addr_t *to = NULL;
-   if (own_addr[0] && strcasecmp(orig->from_addr, own_addr) == 0) {
+   if (own) {
       if (orig->to_count > 0)
          to = &orig->to_list[0];
    } else if (orig->reply_to.addr[0]) {
@@ -67,10 +71,25 @@ static void default_recipient(const email_message_t *orig,
    if (to) {
       snprintf(out->to_addr, sizeof(out->to_addr), "%s", to->addr);
       snprintf(out->to_name, sizeof(out->to_name), "%s", to->name);
-   } else if (!own_addr[0] || strcasecmp(orig->from_addr, own_addr) != 0) {
+   } else if (!own) {
       snprintf(out->to_addr, sizeof(out->to_addr), "%s", orig->from_addr);
       snprintf(out->to_name, sizeof(out->to_name), "%s", orig->from_name);
    }
+}
+
+/* Whether the Gmail account @p account_name will send as @p alias. */
+static bool gmail_alias_ok(int user_id, const char *account_name, const char *alias) {
+   email_account_t acct;
+   if (email_svc_resolve(user_id, account_name, NULL, &acct) != EMAIL_RC_OK)
+      return false;
+   bool ok = false;
+   char token[OAUTH_TOKEN_BUF_SIZE];
+   if (email_svc_is_gmail_api(&acct) &&
+       email_svc_gmail_token(&acct, token, sizeof(token), NULL) == 0)
+      ok = gmail_send_as_verified(token, alias);
+   sodium_memzero(token, sizeof(token));
+   sodium_memzero(&acct, sizeof(acct));
+   return ok;
 }
 
 int email_service_prepare_reply(int user_id,
@@ -115,6 +134,16 @@ int email_service_prepare_reply(int user_id,
    sent_when(user_id, &orig, when, sizeof(when));
    email_reply_ref_fill(&orig, when, &out->ref);
    default_recipient(&orig, own_addr, out);
+   /* Mail the account sent from a send-as alias is answered from that alias, as
+    * Gmail does: the conversation keeps the identity it started with.  Only one
+    * Gmail will send as (else it'd quietly send from another address than the
+    * read-back names); its From then isn't someone the reply passes over. */
+   if (orig.sent && orig.from_addr[0] && strcasecmp(orig.from_addr, own_addr) != 0 &&
+       gmail_alias_ok(user_id, account_name, orig.from_addr)) {
+      snprintf(out->ref.send_as, sizeof(out->ref.send_as), "%s", orig.from_addr);
+      snprintf(out->ref.send_as_name, sizeof(out->ref.send_as_name), "%s", orig.from_name);
+      out->ref.redirected_from[0] = '\0';
+   }
    /* The subject as sent, joiners and selectors kept: "Re: ❤️ thanks", not a
     * changed heart, and the match Gmail threads on. */
    email_reply_subject(orig.subject_whole[0] ? orig.subject_whole : orig.subject, out->subject,

@@ -825,6 +825,39 @@ int gmail_search(const char *token,
  * Public API: Send
  * ============================================================================= */
 
+bool gmail_send_as_verified(const char *token, const char *alias) {
+   if (!token || !token[0] || !alias || !alias[0])
+      return false;
+   CURL *curl = gmail_create_curl();
+   if (!curl)
+      return false;
+   char *esc = curl_easy_escape(curl, alias, 0);
+   char url[sizeof(GMAIL_API_BASE) + 3 * 256 + 32];
+   const int n = esc ? snprintf(url, sizeof(url), GMAIL_API_BASE "/settings/sendAs/%s", esc) : -1;
+   curl_free(esc);
+   bool ok = false;
+   curl_buffer_t resp;
+   long http_code = 0;
+   CURLcode res = CURLE_OK;
+   if (n > 0 && (size_t)n < sizeof(url) &&
+       gmail_api_get_ex(curl, token, url, &resp, &http_code, &res) == 0) {
+      struct json_object *root = json_tokener_parse(resp.data);
+      curl_buffer_free(&resp);
+      /* verificationStatus is set only on custom "from" aliases; one without it
+       * needs no verification. */
+      const char *status = root ? gmail_json_str(root, "verificationStatus") : NULL;
+      ok = root && (!status || strcmp(status, "accepted") == 0);
+      if (root)
+         json_object_put(root);
+   }
+   curl_easy_cleanup(curl);
+   if (!ok)
+      OLOG_INFO("gmail: %s not confirmed as a verified send-as address (not one, pending, or "
+                "Gmail couldn't be asked); replying from the account's own",
+                alias);
+   return ok;
+}
+
 int gmail_send(const char *token,
                const char *from_addr,
                const char *display_name,
