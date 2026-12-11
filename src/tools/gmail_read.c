@@ -230,6 +230,8 @@ int gmail_read_message(const char *token,
          const char *l = json_object_get_string(json_object_array_get_idx(labels, i));
          if (l && strcmp(l, "UNREAD") == 0)
             out->unread_before = true;
+         else if (l && strcmp(l, "SENT") == 0)
+            out->sent = true;
       }
    }
    struct json_object *payload = NULL;

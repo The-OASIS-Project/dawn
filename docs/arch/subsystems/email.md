@@ -71,7 +71,12 @@ Display names are quoted in the To and From headers (`email_format_mailbox`).
 
 A reply (`send` with `in_reply_to`) given no `to` goes to the original's Reply-To, else its
 From, with no contact lookup: the sender chose that address. A message the account sent
-itself (one from its Sent folder) goes to its first To instead. Whenever the reply goes
+itself goes to its first To instead: on Gmail one in Sent (the `SENT` label, whatever
+send-as alias it went from), on IMAP one from the account's own address. A Gmail reply to
+mail sent from an alias goes from that alias too (`email_reply_ref_t.send_as`), named in
+the read-back and the confirm, when Gmail reports it a verified send-as address of the
+account (`gmail_send_as_verified`, `settings/sendAs`); otherwise the reply goes from the
+account's own address, so the read-back names what Gmail will send. Whenever the reply goes
 anywhere but the From (a Reply-To, or that To, which a message forging the user's own address
 also gets), the read-back and the confirm text name the From it isn't going to.
 
