@@ -714,8 +714,8 @@ typedef struct {
    float decay_prune_threshold;      /* Delete facts below this (0.25) */
    int summary_retention_days;       /* Delete summaries older than N days (30) */
    float access_reinforcement_boost; /* Confidence boost on access (0.05) */
-   bool citation_enabled;            /* Memory citation signal: inject [M#], capture <cited>, audit
-                                        (log-only in Phase 1; default off) */
+   bool citation_enabled;            /* Memory citation signal: number memory items [M#], teach the
+                                        <cited> tag, capture and audit it (default on) */
    float citation_reinforcement_boost; /* Phase 2: confidence boost when a fact is CITED (default
                                           0.0 = inert; gate additionally on citation_enabled) */
 

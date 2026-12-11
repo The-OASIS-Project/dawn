@@ -12,6 +12,30 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-11 — Memory citations are on unless your config turns them off
+
+**What changed.** `[memory.decay] citation_enabled` now defaults to on. With it on, the memories DAWN
+shows the model are numbered, the model tags the ones its reply used (the tag is removed before you
+see it), and the WebUI's Context panel highlights them. It was already on in `dawn.toml.example`; what
+changed is an install whose `dawn.toml` doesn't set it, which used to get it off: in practice a
+`dawn.toml` written by hand and never saved from the WebUI.
+
+Only the tagging turns on. Cited facts get a ranking boost only if `citation_reinforcement_boost` is
+above 0, and that default is still 0.
+
+**What you need to do.**
+- **Check your `dawn.toml`** if you want citations. Saving any setting in the WebUI since August 2026
+  wrote `citation_enabled` into it, as `false` if it was off then, and that value still holds: if it
+  says `false`, turn on Memory Citation Signal in the WebUI's Memory System settings (shown with the
+  advanced ones), or set it to `true` under `[memory.decay]`.
+- **To keep them off:** set `citation_enabled = false` under `[memory.decay]`, or turn off Memory
+  Citation Signal in the same settings.
+- **On a local model:** Qwen 3.6 35B-A3B (Preset J), asked to remember something, sometimes answers
+  "noted" without saving it, about 1 time in 4 with citations on against none in 10 with them off.
+  If you see that, turn citations off.
+
+---
+
 ## 2026-12-08 — Local llama-server: raise the context, and leave Gemma 3
 
 This applies only if you run a local model with `services/llama-server`.

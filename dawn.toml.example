@@ -656,9 +656,7 @@
 # access_reinforcement_boost = 0.05  # Confidence boost when a fact is accessed (+5%)
                                   # Time-gated: only boosts once per hour to prevent pinning
 # Memory citation signal: tag surfaced memories [M#], have the assistant emit
-# <cited>, and record which were used in an audit table.  ON for fresh installs
-# (this template).  Compile-time DEFAULT is false, so an EXISTING dawn.toml that
-# omits this key stays off on upgrade (opt-in).
+# <cited>, and record which were used in an audit table.  On by default.
 citation_enabled = true
 # Phase 2: confidence boost (0.0-0.5) when the assistant CITES a fact, 1h-cooldown
 # gated on the last_cited column, ceilinged at 1.0.  Requires citation_enabled = true.
