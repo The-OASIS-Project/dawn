@@ -745,11 +745,14 @@ static int imap_windowed_search(CURL *curl,
     * carries EXISTS + UIDVALIDITY, captured by the instrument's debug callback.
     * A pinned cursor whose epoch changed fails right here. */
    curl_buffer_t buf;
+   const int selects_before = dctx->select_seen;
    CURLcode res = email_imap_run_command(curl, dctx, conn, op, "NOOP", true, &buf);
    curl_buffer_free(&buf);
    if (res != CURLE_OK) {
       *res_out = res;
-      if (!page_mark_stale(page, res, dctx))
+      if (email_imap_select_failed(res == CURLE_LOGIN_DENIED, selects_before, dctx->select_seen))
+         OLOG_WARNING("email: IMAP folder refused: %s", dctx->last_reject);
+      else if (!page_mark_stale(page, res, dctx))
          OLOG_ERROR("email: IMAP SELECT failed: %s", curl_easy_strerror(res));
       return 1;
    }

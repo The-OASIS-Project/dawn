@@ -280,13 +280,13 @@ static char *email_rc_to_error(int rc, const char *op, const char *account, cons
             snprintf(msg, 384,
                      TOOL_RESULT_ERROR_MARK
                      "Error: invalid folder name '%s'. Valid: inbox, sent, drafts, trash, "
-                     "spam, starred, important, all.",
+                     "spam, archive, starred, important, all.",
                      folder);
          else
             snprintf(msg, 384,
                      TOOL_RESULT_ERROR_MARK
                      "Error: invalid folder name. Valid: inbox, sent, drafts, trash, spam, "
-                     "starred, important, all.");
+                     "archive, starred, important, all.");
          break;
       case EMAIL_RC_NOT_FOUND:
          snprintf(msg, 384,
@@ -1525,7 +1525,8 @@ static const tool_metadata_t email_metadata = {
                   "Use 'search' to find emails by from, subject, text, or date range "
                   "(results sorted newest-first, set unread_only:true to filter unread). "
                   "The 'folder' parameter (on recent/search) selects which folder/label: "
-                  "inbox, sent, trash, spam, drafts, starred, important, all, "
+                  "inbox, sent, trash, spam, drafts, archive (mail out of the inbox, not "
+                  "sent or drafts), starred, important, all (everything, inbox included), "
                   "or a custom label name. Default is inbox. "
                   "Use 'send' to compose a draft (reads back to user for confirmation). "
                   "'send' REQUIRES an 'account' argument naming which configured account to "
