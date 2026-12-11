@@ -60,7 +60,12 @@ typedef struct {
 
 /**
  * @brief Fetch recent emails from an IMAP folder, sorted newest-first.
- * @param folder       IMAP folder name (e.g. "INBOX", "[Gmail]/Sent Mail")
+ * @param folder       IMAP folder name (e.g. "INBOX", "[Gmail]/Sent Mail"), @p folder_size
+ *                     bytes; with @p role, replaced by the server's own folder for it
+ * @param role         NULL, or what @p folder stands for ("sent", "spam", "drafts",
+ *                     "trash", "archive", "all"): the folder the server marks or names
+ *                     for it, learned on this listing's login when not cached; else
+ *                     @p folder stays
  * @param unread_only  If true, only fetch unread (UNSEEN) emails
  * @param page         Optional paging cursor (NULL = first page, no cursor out)
  * @param inbox_unseen Optional: the INBOX's unread count, asked on the same
@@ -70,7 +75,9 @@ typedef struct {
  * @return 0 on success, 1 on failure (page->stale set when the cursor's epoch changed)
  */
 int email_fetch_recent(const email_conn_t *conn,
-                       const char *folder,
+                       char *folder,
+                       size_t folder_size,
+                       const char *role,
                        int count,
                        bool unread_only,
                        email_imap_page_t *page,
@@ -105,7 +112,7 @@ int email_read_message(const email_conn_t *conn,
 
 /**
  * @brief Search emails by criteria in an IMAP folder.
- * @param folder  IMAP folder name (e.g. "INBOX", "[Gmail]/Sent Mail")
+ * @param folder  IMAP folder name, @p folder_size bytes; @p role as for email_fetch_recent
  * @param err     Why it failed (may be NULL): EMAIL_ERR_AUTH_FAILED for a refused
  *                login, EMAIL_ERR_TIMEOUT for a search that ran out of time
  *                (typically a large mailbox with no server-side full-text index,
@@ -113,7 +120,9 @@ int email_read_message(const email_conn_t *conn,
  * @return 0 on success, 1 on failure
  */
 int email_search(const email_conn_t *conn,
-                 const char *folder,
+                 char *folder,
+                 size_t folder_size,
+                 const char *role,
                  const email_search_params_t *params,
                  email_imap_page_t *page,
                  email_summary_t *out,
@@ -141,11 +150,14 @@ int email_list_folders(const email_conn_t *conn, char *out, size_t out_len);
 /**
  * @brief Send an email via SMTP.
  *
- * Only submits it: nothing here saves a copy to the account's Sent folder.
+ * Only submits it: the caller files the Sent copy from @p message_out
+ * (email_imap_after_send).
  *
  * @param date        The Date header, on the sender's clock (email_service_confirm_send)
  * @param in_reply_to A reply: the original's Message-ID (NULL or "" for a new message)
  * @param references  A reply: its References value (NULL or "" for a new message)
+ * @param message_out NULL, or receives the message as sent (malloc'd, the caller
+ *                    frees; set only on success): its copy for the Sent folder
  * @return 0 on success, 1 on failure
  */
 int email_send(const email_conn_t *conn,
@@ -155,17 +167,23 @@ int email_send(const email_conn_t *conn,
                const char *body,
                const char *date,
                const char *in_reply_to,
-               const char *references);
+               const char *references,
+               char **message_out);
 
 /**
- * @brief Mark one message \Answered (email_imap_flags.c)
- * @param uidvalidity The epoch its id was issued under (0 = don't pin)
- * @return 0 when the server took the STORE, or 1
+ * @brief After an SMTP send, on one IMAP login: file @p message (read) in the
+ *        account's Sent folder, and mark the original of a reply \Answered.
+ *        Best effort: what fails is logged (email_imap_flags.c)
+ * @param message         The message as sent (email_send's message_out); NULL or "" files none
+ * @param answered_folder The original's folder, or NULL for none to mark
+ * @param uidvalidity     The epoch the original's id was issued under (0 = don't pin)
+ * @return 0, or 1 when there was an original to mark and it couldn't be
  */
-int email_imap_mark_answered(const email_conn_t *conn,
-                             const char *folder,
-                             uint32_t uid,
-                             uint32_t uidvalidity);
+int email_imap_after_send(const email_conn_t *conn,
+                          const char *message,
+                          const char *answered_folder,
+                          uint32_t uid,
+                          uint32_t uidvalidity);
 
 /**
  * @brief The INBOX's unread count: STATUS INBOX (UNSEEN), one login
@@ -284,13 +302,5 @@ int email_imap_move_back(const email_conn_t *conn,
                          email_imap_undo_group_t *groups,
                          int ngroups,
                          email_err_t *err);
-
-/**
- * @brief The folder the server marks \All (all of the user's mail), from the
- *        cached folder roles (probed on a login of its own when not cached;
- *        a failed probe isn't retried for 5 minutes)
- * @return false when none is marked (or it couldn't be learned): @p out is ""
- */
-bool email_imap_all_mail_folder(const email_conn_t *conn, char *out, size_t size);
 
 #endif /* EMAIL_CLIENT_H */

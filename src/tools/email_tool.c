@@ -280,13 +280,13 @@ static char *email_rc_to_error(int rc, const char *op, const char *account, cons
             snprintf(msg, 384,
                      TOOL_RESULT_ERROR_MARK
                      "Error: invalid folder name '%s'. Valid: inbox, sent, drafts, trash, "
-                     "spam, starred, important, all.",
+                     "spam, archive, starred, important, all.",
                      folder);
          else
             snprintf(msg, 384,
                      TOOL_RESULT_ERROR_MARK
                      "Error: invalid folder name. Valid: inbox, sent, drafts, trash, spam, "
-                     "starred, important, all.");
+                     "archive, starred, important, all.");
          break;
       case EMAIL_RC_NOT_FOUND:
          snprintf(msg, 384,
@@ -464,6 +464,14 @@ static char *err_error(int rc,
             return strdup(TOOL_RESULT_ERROR_MARK
                           "Error: the mail provider asked us to slow down. Wait a minute "
                           "before trying again.");
+         case EMAIL_ERR_FOLDER_MISSING: {
+            char buf[256];
+            snprintf(buf, sizeof(buf),
+                     TOOL_RESULT_ERROR_MARK "Error: there's no folder named '%.80s' on that "
+                                            "account. Call action 'folders' for its folders.",
+                     folder && folder[0] ? folder : "INBOX");
+            return strdup(buf);
+         }
          default:
             break;
       }
@@ -1400,6 +1408,10 @@ static int email_tool_init(void) {
    return email_service_init();
 }
 
+static void email_tool_stop(void) {
+   email_service_stop();
+}
+
 static void email_tool_cleanup(void) {
    email_service_shutdown();
 }
@@ -1513,7 +1525,8 @@ static const tool_metadata_t email_metadata = {
                   "Use 'search' to find emails by from, subject, text, or date range "
                   "(results sorted newest-first, set unread_only:true to filter unread). "
                   "The 'folder' parameter (on recent/search) selects which folder/label: "
-                  "inbox, sent, trash, spam, drafts, starred, important, all, "
+                  "inbox, sent, trash, spam, drafts, archive (mail out of the inbox, not "
+                  "sent or drafts), starred, important, all (everything, inbox included), "
                   "or a custom label name. Default is inbox. "
                   "Use 'send' to compose a draft (reads back to user for confirmation). "
                   "'send' REQUIRES an 'account' argument naming which configured account to "
@@ -1551,6 +1564,7 @@ static const tool_metadata_t email_metadata = {
    .is_available = email_tool_available,
    .validate_schedulable_action = email_validate_schedulable_action,
    .init = email_tool_init,
+   .stop = email_tool_stop,
    .cleanup = email_tool_cleanup,
    .callback = email_tool_callback,
 };

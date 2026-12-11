@@ -25,6 +25,8 @@ SOURCES[html]="src/tools/html_parser.c src/tools/html_hidden.c src/tools/html_hi
 MAXLEN[html]=262144
 SOURCES[neutralize]="src/llm/llm_context_text.c"
 MAXLEN[neutralize]=65536
+SOURCES[imap_fetch]="src/tools/email_parse.c"
+MAXLEN[imap_fetch]=65536
 SOURCES[caldav]="src/tools/caldav_client.c src/tools/calendar_ical.c src/tools/calendar_rrule.c $TZ_SRC $COMMON"
 LIBS[caldav]="libxml-2.0 libical libcurl"
 CFLAGS_EXTRA[caldav]="-DDAWN_ENABLE_CALENDAR_TOOL"
@@ -41,7 +43,7 @@ MAXLEN[tts_text]=16384
 
 harnesses=("$@")
 if [ ${#harnesses[@]} -eq 0 ]; then
-   harnesses=(email_mime html neutralize tts_text caldav calendar_ical calendar_rrule)
+   harnesses=(email_mime html neutralize imap_fetch tts_text caldav calendar_ical calendar_rrule)
 fi
 
 failed=()

@@ -90,12 +90,18 @@ read, as replying in a mail client does.
 - **Quote.** With `quote`, the original goes under the reply as "On <date>, <sender> wrote:"
   and "> " lines, cut to the body limit. The model's preview shows only the user's words and
   says the original is quoted.
-- **Replied mark.** After an SMTP send the IMAP original is marked `\Answered`, best effort:
-  one try at the account's lease, so a busy account only logs. Gmail shows a reply from the
-  thread itself.
+- **Sent copy and replied mark.** SMTP keeps no copy of what it sends, so after an SMTP send
+  one IMAP login (`email_imap_after_send`) files the message as sent, read, in the account's
+  Sent folder (the role, `\Sent` or the usual name) and marks a reply's original
+  `\Answered`, on a thread of its own (`email_service_sent.c`), so "sent" comes back as soon
+  as SMTP took the mail. Best effort, logged on failure: it waits for the account's lease as
+  other email operations do; the email tool's stop cancels and waits for it.
+  Gmail files its own copy (its API, or its SMTP server; a Gmail mailbox sending
+  through another relay gets the APPEND) and shows a reply from the thread. Servers whose SMTP also files a copy (Office 365, Outlook.com) get two.
 - **Composer.** Every outgoing message, reply or not, is built by `email_compose_message`
-  (`email_reply.c`), for SMTP and the Gmail API alike. Neither send saves a copy to an IMAP
-  Sent folder; Gmail files its own.
+  (`email_reply.c`), for SMTP and the Gmail API alike, every line ending CRLF. An SMTP send
+  carries a Message-ID of its own (`<random@account-domain>`), so the Sent copy and the
+  delivered mail are one message and a reply to it threads with the copy.
 
 ## Reading a message
 
@@ -261,9 +267,16 @@ lose quotes and currency signs, with which Gmail matches nothing.
   one per read). IMAP sends `STATUS INBOX (UNSEEN)` on the list's own login before any
   mailbox is selected: RFC 3501 advises against STATUS on the selected mailbox. Gmail
   reads `labels/INBOX`. Searches don't carry counts.
-- **IMAP rows have no preview.** libcurl's custom-request FETCH passes response lines
-  through but discards literals, and message text comes back as a literal, so the
-  list can't read it on the same command.
+- **IMAP rows read the FETCH's literals from the debug stream.** libcurl's custom-request
+  FETCH writes response lines to the body but leaves out a literal's octets, which a
+  folded or 8-bit subject or name comes as, so those rows showed blank; and a literal's
+  own lines reach the body, so a sender's text could read as a row. The listing takes the
+  UID FETCH's answer from the debug callback instead (`dctx->capture`, only while that
+  command's answer comes in) and rewrites each literal as a quoted string, line breaks
+  dropped (`email_imap_inline_literals`) before reading rows. A literal over 16 KB comes
+  out as "" (that field blank). An answer past the cap falls back to the body, where only
+  each requested UID's first row is read, without its envelope: blank, never a sender's
+  words. Rows still carry no preview: the text would be another literal per message.
 - **The cursor is the client's and untrusted.** Its filter hash is deliberately
   unkeyed: it only says which request the cursor belongs to. Trust comes from
   rechecking at run time: every account id against the user's enabled accounts (again
@@ -276,7 +289,12 @@ lose quotes and currency signs, with which Gmail matches nothing.
 `email_service_move.c` moves up to 50 messages of one account per call, to the
 folder the server marks for the role (`\Trash`, `\Archive`; `\All` on Gmail), or
 else a known name at the top of the user's folders (`email_imap_move.c` finds and
-caches the roles). It never uses another user's or a shared namespace.
+caches the roles). It never uses another user's or a shared namespace. The same
+roles (with `\Sent`, `\Drafts`, `\Junk`) give a listing's folder names on a generic
+IMAP server: "sent", "spam", "drafts", "trash", "archive" and "all" list the server's
+own folder for them (cPanel's `INBOX.Sent`, `INBOX.spam`), the usual name as fallback,
+looked up on the listing's own login when not cached (`email_imap_role_on`) and again
+after one turns out gone.
 
 - **IMAP ids are pinned.** An id is `folder:uid.v`, `v` the mailbox's UIDVALIDITY,
   and every SELECT for it carries `;UIDVALIDITY=v`: a mailbox rebuilt since the id
@@ -294,10 +312,14 @@ caches the roles). It never uses another user's or a shared namespace.
   carrying CRLF and `* OK [COPYUID ...]` in a FETCH could say where messages went.
   UIDVALIDITY is read by the same rule, only while a SELECT's answer comes in.
 - **A refused SELECT looks like a refused login.** libcurl reports a SELECT the
-  server refuses (a folder that's gone) as `CURLE_LOGIN_DENIED`. On a connection
-  already logged in no LOGIN goes out, so an unchanged on-wire login count across
-  the command means it was the folder (`email_imap_select_failed`): that group's ids
-  are NOT_FOUND, not an auth failure.
+  server refuses (a folder that's gone) as `CURLE_LOGIN_DENIED`, and then logs out
+  (whose `* BYE` isn't kept as the refusal). It sends a SELECT only once the login
+  succeeded, so a SELECT sent during the command means it was the folder
+  (`email_imap_select_failed`, counted by the instrument): that group's ids are
+  NOT_FOUND, a `read` of one is NOT_FOUND, and a listing of a folder that isn't there
+  is FOLDER_MISSING (the tool says so and points at `folders`), never an auth failure
+  or a counted login denial.  A refusal marked passing (`[INUSE]`, `[UNAVAILABLE]`: a
+  mailbox lock) is UNREACHABLE instead, worth a retry (`email_imap_failure`).
 - **Gmail** (`gmail_move.c`): per message, labels read first (already there, or
   an archive from Trash/Spam, is answered without moving), paced to 40 calls a
   second per account from one bucket the tool and the panel share (Gmail takes no

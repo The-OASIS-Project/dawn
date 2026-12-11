@@ -118,12 +118,23 @@ static void test_status_ignores_an_unclosed_name(void) {
 }
 
 static void test_a_refused_select_isnt_a_refused_login(void) {
-   /* Login-denied with no LOGIN sent in that perform: the folder was refused. */
-   TEST_ASSERT_TRUE(email_imap_select_failed(true, 1, 1));
-   /* A LOGIN went out (a reconnect): it may have been the login. */
-   TEST_ASSERT_FALSE(email_imap_select_failed(true, 1, 2));
+   /* A SELECT went out in that perform (sent only once the login succeeded, so
+    * on a new connection too): the folder was refused. */
+   TEST_ASSERT_TRUE(email_imap_select_failed(true, 1, 2));
+   TEST_ASSERT_TRUE(email_imap_select_failed(true, 0, 1));
+   /* No SELECT sent: the login itself was refused. */
+   TEST_ASSERT_FALSE(email_imap_select_failed(true, 1, 1));
    /* Not the login-denied code at all. */
-   TEST_ASSERT_FALSE(email_imap_select_failed(false, 1, 1));
+   TEST_ASSERT_FALSE(email_imap_select_failed(false, 1, 2));
+}
+
+/* A refusal marked passing (a mailbox lock) isn't a missing folder. */
+static void test_reject_temporary(void) {
+   TEST_ASSERT_TRUE(email_imap_reject_temporary("A5 NO [INUSE] Mailbox is locked"));
+   TEST_ASSERT_TRUE(email_imap_reject_temporary("A5 NO [UNAVAILABLE] Temporary System Error"));
+   TEST_ASSERT_FALSE(email_imap_reject_temporary("A5 NO [NONEXISTENT] Mailbox doesn't exist"));
+   TEST_ASSERT_FALSE(email_imap_reject_temporary(""));
+   TEST_ASSERT_FALSE(email_imap_reject_temporary(NULL));
 }
 
 static void test_uid_set(void) {
@@ -151,6 +162,7 @@ int main(void) {
    RUN_TEST(test_status_counts_only_inbox);
    RUN_TEST(test_status_ignores_an_unclosed_name);
    RUN_TEST(test_a_refused_select_isnt_a_refused_login);
+   RUN_TEST(test_reject_temporary);
    RUN_TEST(test_uid_set);
    return UNITY_END();
 }

@@ -3889,7 +3889,7 @@ isn't a string is ignored (the reply carries none). Every reply is `<verb>_respo
 | `UNREACHABLE` / `TIMEOUT` / `RATE_LIMITED` | Network, server or provider trouble; try again |
 | `NOT_FOUND` | No such message (an undo: it's no longer where the move put it, e.g. Trash was emptied) |
 | `READ_ONLY` | The account is read-only in DAWN: it can't trash, archive or undo |
-| `NO_TRASH` / `FOLDER_MISSING` | The account has no Trash / the folder (an Archive, or the one an undo goes back to) doesn't exist |
+| `NO_TRASH` / `FOLDER_MISSING` | The account has no Trash / the folder (an Archive, the one an undo goes back to, or the one an `email_list` / `email_search` names) doesn't exist |
 | `IN_TRASH` | Archive of a message in Trash or Spam (Gmail): restore it first |
 | `NOT_REMOVED` | Copied to Trash or Archive, but the original couldn't be removed. Don't retry (it would copy again); the next list shows both |
 | `OUTCOME_UNKNOWN` | The server didn't say whether the move happened; the panel reloads on the `email_changed` that follows (`refresh`) |

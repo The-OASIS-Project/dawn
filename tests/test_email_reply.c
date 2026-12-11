@@ -256,8 +256,32 @@ static void test_compose_new(void) {
                             "Content-Type: text/plain; charset=UTF-8\r\n"
                             "MIME-Version: 1.0\r\n"
                             "\r\n"
-                            "Body\n",
+                            "Body\r\n",
                             msg);
+   free(msg);
+}
+
+/* Our Message-ID goes in after the subject; one that isn't a well-formed
+ * msg-id is left out, never sent to end a header line.  Every line ends CRLF. */
+static void test_compose_message_id_and_crlf(void) {
+   email_compose_t c = { .date = "D",
+                         .from = "me@example.com",
+                         .to = "ann@example.com",
+                         .subject = "Hi",
+                         .message_id = "<abc123@example.com>",
+                         .body = "one\ntwo\r\nthree" };
+   char *msg = email_compose_message(&c);
+   TEST_ASSERT_NOT_NULL(strstr(msg, "Subject: Hi\r\nMessage-ID: <abc123@example.com>\r\n"));
+   TEST_ASSERT_NOT_NULL(strstr(msg, "\r\n\r\none\r\ntwo\r\nthree"));
+   for (const char *p = msg; *p; p++) {
+      if (*p == '\n')
+         TEST_ASSERT_TRUE(p > msg && p[-1] == '\r');
+   }
+   free(msg);
+   c.message_id = "<bad\r\nBcc: x@evil>";
+   msg = email_compose_message(&c);
+   TEST_ASSERT_NULL(strstr(msg, "Message-ID"));
+   TEST_ASSERT_NULL(strstr(msg, "Bcc"));
    free(msg);
 }
 
@@ -384,6 +408,7 @@ int main(void) {
    RUN_TEST(test_quote);
    RUN_TEST(test_quote_cut);
    RUN_TEST(test_compose_new);
+   RUN_TEST(test_compose_message_id_and_crlf);
    RUN_TEST(test_header_mailbox);
    RUN_TEST(test_compose_non_ascii);
    RUN_TEST(test_compose_reply);

@@ -117,6 +117,42 @@ email_err_t email_imap_open_roles(CURL *curl,
                                   const email_conn_t *conn,
                                   email_imap_roles_t *roles);
 
+/**
+ * @brief Why a perform failed: libcurl reports a refused SELECT (sent only once
+ *        the login succeeded) as a refused login, so a SELECT seen since
+ *        @p selects_before makes it @p folder_err (or UNREACHABLE for a passing
+ *        refusal such as a mailbox lock), else as libcurl's code says (email_client.c)
+ */
+email_err_t email_imap_failure(CURLcode res,
+                               int selects_before,
+                               const email_instrument_ctx_t *dctx,
+                               email_err_t folder_err);
+
+/**
+ * @brief The server's folder for @p role ("all", "sent", "trash", "archive",
+ *        "drafts", "spam"), from the cached roles or, when not cached, learned on
+ *        @p curl's own login (email_imap_open_roles) so the caller's next command
+ *        rides it (email_imap_move.c)
+ * @param out "" when the server has no folder for the role
+ * @return EMAIL_ERR_NONE, or why the login or the lookup failed
+ */
+email_err_t email_imap_role_on(CURL *curl,
+                               email_instrument_ctx_t *dctx,
+                               const email_conn_t *conn,
+                               const char *role,
+                               char *out,
+                               size_t size);
+
+/** An upload's bytes (an SMTP send, an IMAP APPEND) and how far it has read. */
+typedef struct {
+   const char *data;
+   size_t len;
+   size_t offset;
+} email_upload_t;
+
+/** CURLOPT_READFUNCTION over an email_upload_t (email_client.c). */
+size_t email_upload_read_cb(char *buffer, size_t size, size_t nitems, void *userdata);
+
 /** Drop @p conn's cached roles: the next move probes again (email_imap_move.c). */
 void email_imap_roles_forget(const email_conn_t *conn);
 
@@ -131,9 +167,12 @@ bool email_imap_roles_get(const email_conn_t *conn, bool probe, email_imap_roles
 /**
  * @brief Rows (sender, subject, date, flags) for @p uids in @p folder, on
  *        @p curl's logged-in connection (email_client.c)
+ * @param dctx The instrument context attached to @p curl (non-NULL): its capture
+ *             reads the answer's literals
  * @return 0 with @p out_count rows (a UID that isn't there has none), or 1
  */
 int email_imap_fetch_summaries(CURL *curl,
+                               email_instrument_ctx_t *dctx,
                                const email_conn_t *conn,
                                const char *folder,
                                const uint32_t *uids,

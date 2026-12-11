@@ -32,6 +32,7 @@
 #include <time.h>
 
 #include "logging.h"
+#include "tools/email_imap_state.h"
 #include "tools/email_parse.h"
 
 /* Guarded-retry tuning. */
@@ -176,8 +177,13 @@ static bool header_out_is_select(const char *data, size_t size) {
    return header_out_verb_in(data, size, kVerbs);
 }
 
-/* "UID MOVE" or "UID COPY": its answers carry COPYUID. */
-static bool header_out_is_copymove(const char *data, size_t size) {
+static bool header_out_is_logout(const char *data, size_t size) {
+   static const char *const kVerbs[] = { "LOGOUT", NULL };
+   return header_out_verb_in(data, size, kVerbs);
+}
+
+/* "UID <one of verbs>" (verbs of 4 or more letters, NULL-ended). */
+static bool header_out_uid_verb(const char *data, size_t size, const char *const *verbs) {
    size_t i = 0;
    while (i < size && !isspace((unsigned char)data[i]))
       i++; /* the tag */
@@ -193,12 +199,23 @@ static bool header_out_is_copymove(const char *data, size_t size) {
    i += sizeof(kUid) - 1;
    const char *verb = data + i;
    const size_t vlen = size - i;
-   static const char *const kVerbs[] = { "MOVE", "COPY" };
-   for (size_t v = 0; v < 2; v++) {
-      if (vlen > 4 && strncasecmp(verb, kVerbs[v], 4) == 0 && verb[4] == ' ')
+   for (size_t v = 0; verbs[v]; v++) {
+      const size_t n = strlen(verbs[v]);
+      if (vlen > n && strncasecmp(verb, verbs[v], n) == 0 && verb[n] == ' ')
          return true;
    }
    return false;
+}
+
+/* "UID MOVE" or "UID COPY": its answers carry COPYUID. */
+static bool header_out_is_copymove(const char *data, size_t size) {
+   static const char *const kVerbs[] = { "MOVE", "COPY", NULL };
+   return header_out_uid_verb(data, size, kVerbs);
+}
+
+static bool header_out_is_fetch(const char *data, size_t size) {
+   static const char *const kVerbs[] = { "FETCH", NULL };
+   return header_out_uid_verb(data, size, kVerbs);
 }
 
 static int email_debug_cb(CURL *handle,
@@ -212,6 +229,10 @@ static int email_debug_cb(CURL *handle,
       return 0;
 
    if (type == CURLINFO_HEADER_IN) {
+      /* A UID FETCH's whole answer, literals included (libcurl's custom-command
+       * path leaves a literal's octets out of the body it writes). */
+      if (ctx->capture && ctx->in_fetch && !ctx->capture->truncated)
+         curl_buffer_write_callback(data, 1, size, ctx->capture);
       /* The SELECT libcurl issues before a custom command reports the mailbox's
        * UIDVALIDITY.  Each SELECT going out resets it, so this is that mailbox's
        * epoch (the first value its answer reports), for pinning ids and cursors.
@@ -228,9 +249,14 @@ static int email_debug_cb(CURL *handle,
           email_imap_reply_tag_ok(data, size, ctx->copymove_tag))
          email_imap_copyuid_line(data, size, ctx->copyuid);
 
-      /* Server -> client control line.  Capture tagged failures + BYE. */
+      /* Server -> client control line.  Capture tagged failures + BYE, but not
+       * the one BYE answering our own LOGOUT (it would hide the real refusal). */
+      const bool bye = mem_ci_contains(data, size, "* BYE");
+      const bool own_bye = bye && ctx->in_logout;
+      if (own_bye)
+         ctx->in_logout = false;
       if (mem_ci_contains(data, size, " NO ") || mem_ci_contains(data, size, " BAD ") ||
-          mem_ci_contains(data, size, "* BYE")) {
+          (bye && !own_bye)) {
          size_t n = size < sizeof(ctx->last_reject) - 1 ? size : sizeof(ctx->last_reject) - 1;
          /* Drop trailing CR/LF/space from the raw line first... */
          while (n > 0 && (data[n - 1] == '\r' || data[n - 1] == '\n' || data[n - 1] == ' '))
@@ -251,11 +277,14 @@ static int email_debug_cb(CURL *handle,
          ctx->login_seen++;
       /* Any new command ends the previous one's response window. */
       ctx->in_select = header_out_is_select(data, size);
+      ctx->in_logout = header_out_is_logout(data, size);
       if (ctx->in_select) {
+         ctx->select_seen++;
          ctx->uidvalidity = 0; /* this mailbox's own epoch and count */
          ctx->exists = 0;
          ctx->exists_seen = false;
       }
+      ctx->in_fetch = header_out_is_fetch(data, size);
       ctx->in_copymove = header_out_is_copymove(data, size);
       ctx->copymove_tag[0] = '\0';
       if (ctx->in_copymove) {
@@ -290,8 +319,12 @@ CURLcode email_instrument_perform(CURL *curl,
                                   email_instrument_ctx_t *ctx,
                                   const char *account,
                                   const char *op) {
+   const int selects_before = ctx ? ctx->select_seen : 0;
    CURLcode res = curl_easy_perform(curl);
    if (res != CURLE_LOGIN_DENIED || !ctx)
+      return res;
+   /* A refused SELECT (the folder), not the login: no denial, no retry. */
+   if (email_imap_select_failed(true, selects_before, ctx->select_seen))
       return res;
 
    const char *reject = ctx->last_reject[0] ? ctx->last_reject : "(no tagged rejection captured)";

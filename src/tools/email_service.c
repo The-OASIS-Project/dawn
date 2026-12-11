@@ -356,6 +356,10 @@ bool email_svc_is_gmail_api(const email_account_t *acct) {
           strcasestr(acct->imap_server, "gmail.com") != NULL;
 }
 
+bool email_svc_is_gmail_imap(const email_account_t *acct) {
+   return strcasestr(acct->imap_server, "gmail.com") != NULL;
+}
+
 bool email_service_is_gmail_account(const email_account_t *acct) {
    return acct && email_svc_is_gmail_api(acct);
 }
@@ -996,27 +1000,6 @@ int email_service_describe_pending_trash(int user_id,
    return rc;
 }
 
-/* After a reply has gone: mark the IMAP original \Answered, which is what shows
- * it as replied to, here and in other mail clients.  Best effort: the mail is
- * already sent, so a busy account (one try at its lease, no wait: the user is
- * waiting to hear it went) or a failed STORE is only logged. */
-static void mark_answered(const email_account_t *acct,
-                          const email_conn_t *conn,
-                          const char *message_id) {
-   char folder[128];
-   uint32_t uid = 0, v = 0;
-   if (!email_svc_parse_imap_id(message_id, folder, sizeof(folder), &uid, &v, false))
-      return;
-   email_svc_lease_t lease;
-   email_err_t err = EMAIL_ERR_NONE;
-   if (email_svc_lease_begin(acct, NULL, 0, &lease, &err) != EMAIL_RC_OK) {
-      OLOG_WARNING("email: reply sent; original not marked answered (%s)", email_error_name(err));
-      return;
-   }
-   email_imap_mark_answered(conn, folder, uid, v);
-   email_svc_lease_end(&lease);
-}
-
 /* The Date header for a mail sent now, on the user's clock (as their listings
  * and replies show times), never the process's zone. */
 static void date_header_now(int user_id, char *out, size_t out_size) {
@@ -1125,10 +1108,13 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
       return 1;
    }
 
+   char *sent = NULL;
    rc = email_send(&conn, to_addr, to_name, subject, body, date, reply.in_reply_to,
-                   reply.references);
-   if (rc == 0 && reply.message_id[0])
-      mark_answered(&acct, &conn, reply.message_id);
+                   reply.references, &sent);
+   if (rc == 0)
+      email_svc_after_send(&acct, &conn, sent, reply.message_id); /* takes sent */
+   else
+      free(sent);
    sodium_memzero(&conn, sizeof(conn));
    return rc;
 }
