@@ -392,8 +392,9 @@ typedef struct {
  *
  * The original is read on @p account_name, the sending account, and left marked
  * read, as replying to it in a mail client does.  The default recipient is its
- * Reply-To, else its From; a message the account itself sent (one from its Sent
- * folder) goes to its first To instead.  A Reply-To that differs from From is
+ * Reply-To, else its From; a message the account itself sent goes to its first
+ * To instead (on Gmail one in Sent, from any send-as alias; on IMAP one from
+ * the account's address).  A Reply-To that differs from From is
  * named in ref.redirected_from (as is the From of an own message that goes to
  * its To), for the read-backs.  The read is stoppable as
  * the caller's thread cancel scope allows.

@@ -953,11 +953,13 @@ int email_service_describe_draft(int user_id,
          str_excerpt_line(d->reply.shown, 100, replying, sizeof(replying));
          str_excerpt_line(d->reply.redirected_from, 64, redirected, sizeof(redirected));
          /* The address first: a display name is the model's to choose. */
+         char as[300]; /* the whole alias, as the recipient address is shown whole */
+         str_excerpt_line(d->reply.send_as, 256, as, sizeof(as));
          const int n = snprintf(out, out_len,
-                                "send email to %s%s%s%s from %s, subject \"%s\"%s%s%s%s%s: "
+                                "send email to %s%s%s%s from %s%s%s, subject \"%s\"%s%s%s%s%s: "
                                 "\"%s\"",
                                 d->to_address, name[0] ? " (" : "", name, name[0] ? ")" : "",
-                                d->from_account, subject,
+                                d->from_account, as[0] ? " as " : "", as, subject,
                                 d->reply.message_id[0] ? ", replying to " : "",
                                 d->reply.message_id[0] ? replying : "",
                                 redirected[0] ? " (not to its sender, " : "", redirected,
@@ -1101,8 +1103,14 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
          sodium_memzero(token, sizeof(token));
          return 1;
       }
-      int rc = gmail_send(token, acct.username, acct.display_name, to_addr, to_name, subject, body,
-                          date, reply.in_reply_to, reply.references, reply.thread_id);
+      /* From a send-as alias when the reply answers mail sent from one: Gmail
+       * sends it as that alias only if it is a verified one of the account's,
+       * else from the account's own address. */
+      const bool as_alias = reply.send_as[0] != '\0';
+      int rc = gmail_send(token, as_alias ? reply.send_as : acct.username,
+                          as_alias ? reply.send_as_name : acct.display_name, to_addr, to_name,
+                          subject, body, date, reply.in_reply_to, reply.references,
+                          reply.thread_id);
       sodium_memzero(token, sizeof(token));
       return rc;
    }

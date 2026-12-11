@@ -112,6 +112,14 @@ int gmail_search(const char *token,
                  int *missing_out);
 
 /**
+ * @brief Whether Gmail will send as @p alias for the account: one of its send-as
+ *        addresses, verified (a custom "from" alias Gmail reports "accepted", or
+ *        one that needs no verification)
+ * @return false when it isn't one, isn't verified yet, or Gmail couldn't be asked
+ */
+bool gmail_send_as_verified(const char *token, const char *alias);
+
+/**
  * @brief Send an email via Gmail API.
  * @param token        Bearer access token
  * @param from_addr    Sender email address
