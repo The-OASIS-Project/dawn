@@ -485,15 +485,13 @@ int memory_alias_row_compare_by_composite_desc(const void *a, const void *b) {
  * Returns MEMORY_DB_SUCCESS / MEMORY_DB_NOT_FOUND / MEMORY_DB_FAILURE.
  * canonical_id_out: 0 = NULL = self is canonical; > 0 = soft alias of that id.
  * is_user_self_out: optional (NULL OK). */
-int memory_alias_internal_load_entity_full(int user_id,
-                                           int64_t entity_id,
-                                           memory_entity_t *out_entity,
-                                           int64_t *out_canonical_id,
-                                           bool *out_is_user_self) {
+int memory_alias_internal_load_entity_full_locked(int user_id,
+                                                  int64_t entity_id,
+                                                  memory_entity_t *out_entity,
+                                                  int64_t *out_canonical_id,
+                                                  bool *out_is_user_self) {
    if (!out_entity || entity_id <= 0)
       return MEMORY_DB_FAILURE;
-
-   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
 
    sqlite3_stmt *stmt = NULL;
    const char *sql = "SELECT id, user_id, name, entity_type, canonical_name, "
@@ -501,7 +499,6 @@ int memory_alias_internal_load_entity_full(int user_id,
                      "       canonical_id, is_user_self "
                      "FROM memory_entities WHERE id = ? AND user_id = ?";
    if (sqlite3_prepare_v2(s_db.db, sql, -1, &stmt, NULL) != SQLITE_OK) {
-      AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
    sqlite3_bind_int64(stmt, 1, entity_id);
@@ -510,12 +507,10 @@ int memory_alias_internal_load_entity_full(int user_id,
    int rc = sqlite3_step(stmt);
    if (rc == SQLITE_DONE) {
       sqlite3_finalize(stmt);
-      AUTH_DB_UNLOCK();
       return MEMORY_DB_NOT_FOUND;
    }
    if (rc != SQLITE_ROW) {
       sqlite3_finalize(stmt);
-      AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
 
@@ -548,8 +543,22 @@ int memory_alias_internal_load_entity_full(int user_id,
    }
 
    sqlite3_finalize(stmt);
-   AUTH_DB_UNLOCK();
    return MEMORY_DB_SUCCESS;
+}
+
+int memory_alias_internal_load_entity_full(int user_id,
+                                           int64_t entity_id,
+                                           memory_entity_t *out_entity,
+                                           int64_t *out_canonical_id,
+                                           bool *out_is_user_self) {
+   if (!out_entity || entity_id <= 0)
+      return MEMORY_DB_FAILURE;
+
+   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+   const int rc = memory_alias_internal_load_entity_full_locked(user_id, entity_id, out_entity,
+                                                                out_canonical_id, out_is_user_self);
+   AUTH_DB_UNLOCK();
+   return rc;
 }
 
 /* Look up the user's username for the user_self_bonus signal.  Output is

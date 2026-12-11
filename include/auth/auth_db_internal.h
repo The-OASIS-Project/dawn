@@ -636,11 +636,13 @@ typedef struct {
 
    /* === Entity graph statements (memory_db.c) === */
    sqlite3_stmt *stmt_memory_entity_upsert;
+   sqlite3_stmt *stmt_memory_entity_insert_new; /* the import's: no bump */
    sqlite3_stmt *stmt_memory_entity_get_by_name;
    sqlite3_stmt *stmt_memory_entity_root_by_name; /* a name's class id */
    sqlite3_stmt *stmt_memory_entity_update_embedding;
    sqlite3_stmt *stmt_memory_entity_get_embeddings;
    sqlite3_stmt *stmt_memory_relation_create;
+   sqlite3_stmt *stmt_memory_relation_insert_new; /* the import's: no bump */
    sqlite3_stmt *stmt_memory_relation_list_by_subject;
    sqlite3_stmt *stmt_memory_relation_list_by_subject_at; /* v33 — as-of variant */
    sqlite3_stmt *stmt_memory_relation_list_by_object;
