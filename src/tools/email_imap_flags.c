@@ -250,6 +250,8 @@ static email_err_t file_sent_copy(CURL *curl,
        !email_imap_mailbox_url(conn, sent, 0, url, sizeof(url))) {
       OLOG_WARNING("email: sent; no copy filed (%s)",
                    e != EMAIL_ERR_NONE ? email_error_name(e) : "no Sent folder");
+      if (e == EMAIL_ERR_NONE && !sent[0])
+         email_imap_roles_forget(conn); /* the next send looks again (one made since) */
       return e != EMAIL_ERR_NONE ? e : EMAIL_ERR_FAILED;
    }
    email_upload_t upload = { .data = message, .len = len, .offset = 0 };
@@ -263,6 +265,7 @@ static email_err_t file_sent_copy(CURL *curl,
    curl_easy_setopt(curl, CURLOPT_READDATA, &upload);
    curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)len);
    curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L); /* libcurl: APPEND <folder> (\Seen) {len} */
+   dctx->last_reject[0] = '\0';
    const CURLcode res = email_instrument_perform(curl, dctx, conn->username, "send");
    /* Nothing after it may read this frame's upload. */
    curl_easy_setopt(curl, CURLOPT_UPLOAD, 0L);
@@ -270,8 +273,12 @@ static email_err_t file_sent_copy(CURL *curl,
    curl_easy_setopt(curl, CURLOPT_READDATA, NULL);
    curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)-1);
    curl_buffer_free(&buf);
-   if (res != CURLE_OK)
+   if (res != CURLE_OK) {
       OLOG_WARNING("email: sent; no copy filed: %s", curl_easy_strerror(res));
+      /* The cached Sent folder is gone: the next send looks again. */
+      if (strstr(dctx->last_reject, "TRYCREATE"))
+         email_imap_roles_forget(conn);
+   }
    return res == CURLE_OK ? EMAIL_ERR_NONE : email_err_from_curl(res);
 }
 

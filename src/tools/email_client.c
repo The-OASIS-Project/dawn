@@ -922,9 +922,11 @@ static bool listing_folder(CURL *curl,
       snprintf(folder, folder_size, "INBOX");
    if (role) {
       char found[EMAIL_IMAP_ROLE_FOLDER_MAX];
-      *err = email_imap_role_on(curl, dctx, conn, role, found, sizeof(found));
-      if (*err != EMAIL_ERR_NONE)
+      const email_err_t e = email_imap_role_on(curl, dctx, conn, role, found, sizeof(found));
+      if (e != EMAIL_ERR_NONE) {
+         *err = e;
          return false;
+      }
       /* Only a name its ids can be read and moved by (the same allow-list). */
       if (found[0] && strlen(found) < folder_size && validate_imap_folder_char(found)) {
          snprintf(folder, folder_size, "%s", found);
