@@ -42,9 +42,11 @@
       timers: [], // the waiting import's slow / give-up timers
       early: new Map(), // import_id -> a memory_import frame that came before its 202
       previewData: null, // The preview's memory_import payload
-      includeForgotten: false, // the forgotten switch as the import was posted with
-      asInFile: false, // the trust switch the next preview is posted with (the import: its preview's)
-      trustMoved: null, // the switch moved: {forgotten} ticked before the preview again, else null
+      /* The two switches the next preview is posted with; an import posts the
+       * ones its preview echoed. */
+      includeForgotten: false,
+      asInFile: false,
+      switchMoved: null, // the id of the switch whose move asked for a preview again, else null
       maxBytes: DEFAULT_MAX_BYTES,
    };
    /* Commits this tab posted, kept past a close: their result still refreshes the
@@ -280,7 +282,7 @@
       importState.previewData = null;
       importState.includeForgotten = false;
       importState.asInFile = false;
-      importState.trustMoved = null;
+      importState.switchMoved = null;
 
       const textArea = byId('memory-import-text');
       if (textArea) textArea.value = '';
@@ -445,14 +447,18 @@
    }
 
    /* The buttons as they were before a request (counted labels included).  A
-    * preview still shown is the one an import would post: the trust switch goes
-    * back to what that preview was made with, whatever request just failed. */
+    * preview still shown is the one an import would post: both switches go back
+    * to what that preview was made with, whatever request just failed. */
    function restoreButtons() {
-      if (importState.previewData) {
-         importState.trustMoved = null;
-         importState.asInFile = !!importState.previewData.as_in_file;
+      const p = importState.previewData;
+      if (p) {
+         importState.switchMoved = null;
+         importState.asInFile = !!p.as_in_file;
+         importState.includeForgotten = !!p.include_forgotten;
          const trust = byId('memory-import-as-in-file');
          if (trust) trust.checked = importState.asInFile;
+         const forgotten = byId('memory-import-forgotten');
+         if (forgotten) forgotten.checked = importState.includeForgotten;
       }
       setButton('memory-import-preview-btn', { text: 'Preview' });
       updateImportPreviewBtn();
@@ -460,8 +466,8 @@
    }
 
    /* Post the import; the result comes as a memory_import frame.  An import
-    * posts exactly the body and trust switch its preview was made from; a
-    * preview again after the switch moved, the same body. */
+    * posts exactly the body and switches its preview was made from (as the
+    * preview echoed them); a preview again after a switch moved, the same body. */
    async function postImport(commit, again) {
       const body = commit || again ? importState.previewBody : importBody();
       if (!body) return false;
@@ -471,12 +477,10 @@
          return false;
       }
       const params = new URLSearchParams({ commit: commit ? '1' : '0' });
-      /* The switch as set for this import; "Import again" (the switch gone with
-       * the preview) re-sends what the import was posted with. */
-      const forgotten = byId('memory-import-forgotten');
-      if (commit && forgotten) importState.includeForgotten = forgotten.checked;
-      if (commit && importState.includeForgotten) params.set('forgotten', '1');
-      const trusted = commit ? !!importState.previewData?.as_in_file : importState.asInFile;
+      const shown = importState.previewData;
+      const forgotten = commit ? !!shown?.include_forgotten : importState.includeForgotten;
+      const trusted = commit ? !!shown?.as_in_file : importState.asInFile;
+      if (forgotten) params.set('forgotten', '1');
       if (trusted) params.set('as_in_file', '1');
 
       showStatus('');
@@ -531,13 +535,14 @@
       if (!(await postImport(false))) restoreButtons();
    }
 
-   /* The trust switch moved: preview the same body again with it, so the
-    * import does exactly what is shown. */
-   async function handleTrustToggle(e) {
+   /* A switch moved: preview the same body again with both, so the import does
+    * exactly what is shown (its counts, lists and the flagged-row limit). */
+   async function handleSwitchToggle(e) {
       if (busy() || !importState.previewBody) return;
-      importState.asInFile = !!e.target.checked;
-      const forgotten = byId('memory-import-forgotten');
-      importState.trustMoved = { forgotten: !!(forgotten && forgotten.checked) };
+      const box = e.target;
+      if (box.id === 'memory-import-as-in-file') importState.asInFile = !!box.checked;
+      if (box.id === 'memory-import-forgotten') importState.includeForgotten = !!box.checked;
+      importState.switchMoved = box.id;
       importState.gen++;
       showStatus('Checking the file again…', false);
       /* On a failure the report shown is still the last preview's, and
@@ -640,8 +645,7 @@
 
    function resultText(p) {
       if (p.stopped || !p.success) return p.error || 'Import failed';
-      const n = addedTotal(p);
-      return `Imported ${n} ${n === 1 ? 'memory' : 'memories'}`;
+      return DawnMemoryImportReport.headline(p, true);
    }
 
    function showPreview(payload, body) {
@@ -652,23 +656,16 @@
       setButton('memory-import-preview-btn', { hidden: true });
       setButton('memory-import-commit-btn', { hidden: false });
       updateCommitButton();
-      const moved = importState.trustMoved;
-      importState.trustMoved = null;
+      const moved = importState.switchMoved ? byId(importState.switchMoved) : null;
+      importState.switchMoved = null;
       if (moved) {
-         /* The switch was moved: it keeps the focus (a second key press must not
-          * import), and "Import these too" keeps its tick. */
-         const forgotten = byId('memory-import-forgotten');
-         if (forgotten && moved.forgotten) forgotten.checked = true;
-         updateCommitButton();
-         const trust = byId('memory-import-as-in-file');
-         if (trust) {
-            trust.focus();
-            return;
-         }
+         /* The switch that moved keeps the focus: a second key press must not import. */
+         moved.focus();
+         return;
       }
       /* The Preview button just hid under the focus: hand it to the next step
        * (the switch when the only thing to import is what was forgotten). */
-      const added = addedTotal(payload);
+      const added = DawnMemoryImportReport.changeTotal(payload);
       const next =
          added > 0
             ? byId('memory-import-commit-btn')
@@ -709,14 +706,18 @@
          setButton('memory-import-commit-btn', { disabled: true });
          return;
       }
-      const include = !!(forgotten && forgotten.checked);
-      const n = addedTotal(p) + (include ? forgottenTotal(p) : 0);
+      /* The preview's own counts: it was made with the switches shown. */
+      const n = addedTotal(p);
+      const changes = DawnMemoryImportReport.changeTotal(p);
       setButton('memory-import-commit-btn', {
-         disabled: n === 0,
-         text: n > 0 ? `Import ${n} ${n === 1 ? 'Memory' : 'Memories'}` : 'Nothing to Import',
+         disabled: changes === 0,
+         text:
+            n > 0
+               ? `Import ${n} ${n === 1 ? 'Item' : 'Items'}`
+               : changes > 0
+                 ? 'Apply'
+                 : 'Nothing to Import',
       });
-      const preview = byId('memory-import-preview');
-      if (preview) DawnMemoryImportReport.updateHeadline(preview, p, include);
    }
 
    function renderImportReport(payload, committed) {
@@ -726,8 +727,8 @@
             preview,
             payload,
             committed,
-            updateCommitButton,
-            handleTrustToggle
+            handleSwitchToggle,
+            handleSwitchToggle
          );
       }
    }

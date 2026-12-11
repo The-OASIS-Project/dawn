@@ -1079,16 +1079,10 @@ static void preview_commit_again(int user, const char *file, bool trust) {
    json_object_put(again);
 }
 
-/* A history fact whose text the file also has as a current fact (a value
- * that went blue, green, blue): the commit has stored that one first. */
+/* A history fact whose text the file has as the current fact of another
+ * chain is that fact (a commit stores it first); history under such a row
+ * hangs from it too. */
 static void test_history_with_the_text_of_a_current_fact(void) {
-   preview_commit_again(s_user,
-                        V2("\"facts\":[{\"id\":1,\"fact_text\":\"Example likes blue\"},"
-                           "{\"id\":2,\"fact_text\":\"Example likes green\",\"superseded_by\":1},"
-                           "{\"id\":3,\"fact_text\":\"Example likes blue\",\"superseded_by\":2}]"),
-                        false);
-   TEST_ASSERT_EQUAL_INT(2, rows_of("memory_facts", s_user));
-   /* One level deeper: history under such a row. */
    preview_commit_again(s_other,
                         V2("\"facts\":[{\"id\":1,\"fact_text\":\"Example likes blue\"},"
                            "{\"id\":4,\"fact_text\":\"Example likes green\"},"
@@ -1097,6 +1091,123 @@ static void test_history_with_the_text_of_a_current_fact(void) {
                            "{\"id\":5,\"fact_text\":\"Example likes red\",\"superseded_by\":4}]"),
                         false);
    TEST_ASSERT_EQUAL_INT(3, rows_of("memory_facts", s_other));
+}
+
+#define JAZZ_FILE                                                              \
+   V2("\"facts\":[{\"id\":3,\"fact_text\":\"Example likes jazz\"},"            \
+      "{\"id\":2,\"fact_text\":\"Example likes rock\",\"superseded_by\":3,"    \
+      "\"superseded_kind\":1},{\"id\":1,\"fact_text\":\"Example likes jazz\"," \
+      "\"superseded_by\":2,\"superseded_kind\":1}]")
+
+/* A value changed and changed back (jazz, rock, jazz): the earlier jazz is a
+ * step of the same fact, kept under rock, not the current jazz again. */
+static void test_value_changed_back_keeps_every_step(void) {
+   preview_commit_again(s_user, JAZZ_FILE, false);
+   TEST_ASSERT_EQUAL_INT(3, rows_of("memory_facts", s_user));
+   const int64_t rock = id_of_fact(s_user, "Example likes rock");
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1 AND "
+                              "fact_text = 'Example likes jazz' AND superseded_by IS NOT NULL",
+                              s_user, NULL));
+   char sql[160];
+   snprintf(sql, sizeof(sql),
+            "SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1 AND superseded_by = %lld",
+            (long long)rock);
+   TEST_ASSERT_EQUAL_INT(1, q(sql, s_user, NULL));
+
+   /* Back and forth twice: a, b, a, b. */
+   preview_commit_again(s_other,
+                        V2("\"facts\":[{\"id\":4,\"fact_text\":\"Example likes b\"},"
+                           "{\"id\":3,\"fact_text\":\"Example likes a\",\"superseded_by\":4},"
+                           "{\"id\":2,\"fact_text\":\"Example likes b\",\"superseded_by\":3},"
+                           "{\"id\":1,\"fact_text\":\"Example likes a\",\"superseded_by\":2}]"),
+                        false);
+   TEST_ASSERT_EQUAL_INT(4, rows_of("memory_facts", s_other));
+}
+
+/* The same file into a store that has the current value only: its earlier
+ * steps come in under it. */
+static void test_value_changed_back_into_a_store_with_the_value(void) {
+   const int64_t jazz = fact(s_user, "Example likes jazz");
+   preview_commit_again(s_user, JAZZ_FILE, false);
+   TEST_ASSERT_EQUAL_INT(3, rows_of("memory_facts", s_user));
+   char sql[160];
+   snprintf(sql, sizeof(sql),
+            "SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1 AND superseded_by = %lld",
+            (long long)jazz);
+   TEST_ASSERT_EQUAL_INT(1, q(sql, s_user, NULL)); /* rock, under the jazz already here */
+}
+
+/* A relation whose fact hangs from a forgotten fact is forgotten with it (an
+ * entity only it named not kept); with the switch, all of them come in. */
+static void test_relation_under_a_forgotten_chain(void) {
+   forget(s_user, "Example likes jazz");
+   const char *file = V2(
+       "\"entities\":[{\"id\":7,\"name\":\"Example Person\"},{\"id\":8,\"name\":\"Example Band\"}],"
+       "\"facts\":[{\"id\":1,\"fact_text\":\"Example likes jazz\",\"subject\":7},"
+       "{\"id\":2,\"fact_text\":\"Example likes rock\",\"subject\":7,\"superseded_by\":1},"
+       "{\"id\":3,\"fact_text\":\"Example likes tea\",\"subject\":7}],"
+       "\"relations\":[{\"subject\":7,\"relation\":\"likes\",\"object\":8,\"fact\":2},"
+       "{\"subject\":7,\"relation\":\"likes\",\"value\":\"rock\",\"valid_to\":20,"
+       "\"closed_by\":1}]");
+   json_object *preview = import(file, false);
+   json_object *r = import(file, true);
+   assert_same_counts(preview, r);
+   TEST_ASSERT_EQUAL_INT(1, count(r, "facts", "forgotten"));
+   TEST_ASSERT_EQUAL_INT(1, count(r, "facts", "detached"));
+   TEST_ASSERT_EQUAL_INT(1, count(r, "relations", "forgotten"));
+   TEST_ASSERT_EQUAL_INT(1, json_object_array_length(list(r, "forgotten_links")));
+   TEST_ASSERT_EQUAL_INT(1, count(r, "entities", "unused"));
+   /* A closed relation closed by the forgotten fact comes in closed, naming
+    * no fact: nothing can reopen or restore through it. */
+   TEST_ASSERT_EQUAL_INT(1, count(r, "relations", "added"));
+   json_object_put(preview);
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_relations WHERE user_id = ?1 AND "
+                              "closed_by_fact_id IS NULL AND fact_id IS NULL",
+                              s_user, NULL));
+   TEST_ASSERT_EQUAL_INT(1, rows_of("memory_entities", s_user));
+
+   /* The switch on, previewed with it as the import is made. */
+   preview = import_how(s_user, file, (how_t){ .forgotten = true });
+   json_object *v = NULL;
+   TEST_ASSERT_TRUE(json_object_object_get_ex(preview, "include_forgotten", &v));
+   TEST_ASSERT_TRUE(json_object_get_boolean(v));
+   r = import_how(s_user, file, (how_t){ .commit = true, .forgotten = true });
+   assert_same_counts(preview, r);
+   TEST_ASSERT_EQUAL_INT(2, count(r, "facts", "added"));
+   TEST_ASSERT_EQUAL_INT(1, count(r, "relations", "added"));
+   TEST_ASSERT_EQUAL_INT(1, count(r, "entities", "added"));
+   TEST_ASSERT_EQUAL_INT(1, json_object_array_length(list(r, "forgotten_links")));
+   json_object_put(preview);
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT(id_of_fact(s_user, "Example likes rock"),
+                         q("SELECT fact_id FROM memory_relations WHERE user_id = ?1 AND "
+                           "object_entity_id IS NOT NULL",
+                           s_user, NULL));
+}
+
+/* The user's own backup naming an entity here as the user, with nothing new:
+ * the import still makes it the user's own, and says so. */
+static void test_promotion_alone_is_an_import(void) {
+   const int64_t person = entity(s_user, "Example Person", false, 0);
+   const char *file = V2(
+       "\"entities\":[{\"id\":7,\"name\":\"Example Person\",\"is_user_self\":true}]");
+   json_object *preview = own(file, false);
+   TEST_ASSERT_EQUAL_INT(0, added_total(preview));
+   TEST_ASSERT_EQUAL_STRING("promoted", self_action(preview));
+   json_object_put(preview);
+   TEST_ASSERT_EQUAL_INT(0, q("SELECT is_user_self FROM memory_entities WHERE id = ?1", (int)person,
+                              NULL));
+   const memory_import_opts_t opts = { .user_id = s_user, .commit = true, .as_in_file = true };
+   int changed = 0;
+   json_object *r = memory_import_run(&opts, file, strlen(file), &changed);
+   TEST_ASSERT_TRUE(succeeded(r));
+   TEST_ASSERT_EQUAL_INT(0, added_total(r));
+   TEST_ASSERT_EQUAL_STRING("promoted", self_action(r));
+   TEST_ASSERT_EQUAL_INT(1, changed); /* the caller tells the user's tabs */
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT(1, q("SELECT is_user_self FROM memory_entities WHERE id = ?1", (int)person,
+                              NULL));
 }
 
 /* A summary stored whole past the import's bound is known by its whole text. */
@@ -1474,6 +1585,10 @@ int main(void) {
    RUN_TEST(test_backfill_lists_summaries_and_entities);
    RUN_TEST(test_note_glosses_made_again);
    RUN_TEST(test_history_with_the_text_of_a_current_fact);
+   RUN_TEST(test_value_changed_back_keeps_every_step);
+   RUN_TEST(test_value_changed_back_into_a_store_with_the_value);
+   RUN_TEST(test_relation_under_a_forgotten_chain);
+   RUN_TEST(test_promotion_alone_is_an_import);
    RUN_TEST(test_long_stored_summary_is_known);
    RUN_TEST(test_two_file_entities_one_here);
    RUN_TEST(test_stop_among_facts_keeps_links_and_finishes_again);

@@ -88,7 +88,8 @@ typedef struct {
    bool gloss;         /* current_id is a note gloss: known, never changed */
    /* History: a row with its text under the keeper looked for (0: none). */
    int64_t under_keeper;
-   int64_t under_id; /* that row */
+   int64_t under_id;  /* that row */
+   int64_t not_known; /* history: its chain's head, which is no match (0: none) */
 } fact_match_t;
 
 /* Set @p row's current value to a copy of @p text; false when out of memory
@@ -143,7 +144,7 @@ static bool match_pass(import_stmts_t *st,
       ok = stored != NULL;
       const bool same = ok && strcmp(stored, fold) == 0;
       free(stored);
-      if (same && (gloss || !superseded)) {
+      if (same && (gloss || !superseded) && id != m->not_known) {
          m->current_id = id;
          m->matched_id = id;
          m->gloss = gloss;
@@ -199,9 +200,11 @@ static bool match_fact(import_stmts_t *st,
                        int user_id,
                        memory_db_import_row_t *row,
                        int64_t under_keeper,
+                       int64_t not_known,
                        fact_match_t *m) {
    memset(m, 0, sizeof(*m));
    m->under_keeper = under_keeper;
+   m->not_known = not_known;
    bool ok = match_pass(st, user_id, row, row->fact.hash, row->fact.fold, m);
    if (ok && m->current_id == 0 && m->keeper_id == 0 && row->fact.fold_full) {
       ok = match_pass(st, user_id, row, row->fact.hash_full, row->fact.fold_full, m);
@@ -288,8 +291,11 @@ static void decide_history(import_stmts_t *st,
       row->outcome = MEMORY_IMPORT_KNOWN;
       return;
    }
+   /* Its chain's head with its text is no match: the row is an earlier step of
+    * that same fact (a value changed and changed back), stored under its keeper. */
+   const int64_t head = memory_import_fact_root(row)->local_id;
    fact_match_t m;
-   if (!match_fact(st, user_id, row, keeper, &m)) {
+   if (!match_fact(st, user_id, row, keeper, head > 0 ? head : 0, &m)) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
@@ -326,7 +332,7 @@ static void decide_fact(import_stmts_t *st,
    const bool commit = o->commit;
    const bool restore_forgotten = o->restore_forgotten;
    fact_match_t m;
-   if (!match_fact(st, user_id, row, 0, &m)) {
+   if (!match_fact(st, user_id, row, 0, 0, &m)) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }

@@ -30,6 +30,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "memory/memory_db.h"
 #include "memory/memory_types.h"
 
 #ifdef __cplusplus
@@ -185,6 +186,7 @@ typedef struct {
    const char *value_text;   /**< the object as the report shows it (name or literal) */
    const char *subject_name; /**< the subject as the report shows it */
    bool names_existing;      /**< its subject or object was in the store before the import */
+   bool forgotten_fact;      /**< its fact, or one up its fact's chain, is one the user forgot */
    /** One at a time: the first open row of the file with the same relation in
     *  the same alias class (NULL: none, or this one). */
    const memory_db_import_row_t *class_first;
@@ -228,6 +230,23 @@ struct memory_db_import_row {
       memory_db_import_contact_t contact;
    };
 };
+
+/**
+ * @brief The current fact at the head of history row @p row's chain (the row
+ *        itself when it is current): the row deciding it, when it is a repeat
+ *
+ * Keepers are acyclic once planned; the walk stops at MEMORY_CHAIN_DEPTH_MAX.
+ *
+ * @param row A fact row
+ * @return The chain's head
+ */
+static inline const memory_db_import_row_t *memory_import_fact_root(
+    const memory_db_import_row_t *row) {
+   for (int d = 0; row->fact.keeper && d <= MEMORY_CHAIN_DEPTH_MAX; d++) {
+      row = row->fact.keeper;
+   }
+   return row->first ? row->first : row;
+}
 
 /** How memory_db_import_rows() treats a chunk. */
 typedef struct {

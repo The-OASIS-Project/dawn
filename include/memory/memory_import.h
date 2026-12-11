@@ -115,7 +115,8 @@ typedef struct {
  * @param body      The file or pasted text (need not be NUL-terminated); NULL is
  *                  an empty file, refused as one, whatever @p len says
  * @param len       Its length
- * @param added_out Rows added (may be NULL)
+ * @param added_out Rows added, and an entity made the user's own, counted as
+ *                  one (may be NULL)
  * A commit's end steps, with no lock held: entities it added that nothing
  * names are removed (unused), the embedding caches invalidated and the
  * backfill asked for.  Note glosses and the graph push are the caller's.

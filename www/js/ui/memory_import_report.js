@@ -137,35 +137,44 @@
     * The one-line summary: what will happen (a preview, following the
     * forgotten switch) or what did.
     */
-   /* "3 facts, 1 preference" for each kind with new rows (facts with
-    * @p extraFacts more). */
-   function byKind(p, extraFacts) {
+   /* "3 facts, 1 preference" for each kind with new rows. */
+   function byKind(p) {
       return KINDS.map(([key, , one, many]) => {
-         const n = (p[key]?.added || 0) + (key === 'facts' ? extraFacts : 0);
+         const n = p[key]?.added || 0;
          return n > 0 ? plural(n, one, many) : null;
       })
          .filter(Boolean)
          .join(', ');
    }
 
-   function headline(p, committed, includeForgotten) {
+   /* An entity already here marked as you: the one change an import makes to
+    * what's here, and one that needs no new rows. */
+   function promotes(p) {
+      return p.attention?.self?.action === 'promoted';
+   }
+
+   /* What an import of this preview changes: rows it adds, and a promotion. */
+   function changeTotal(p) {
+      return addedTotal(p) + (promotes(p) ? 1 : 0);
+   }
+
+   /* The headline: what will happen (a preview, made with the switches shown)
+    * or what did. */
+   function headline(p, committed) {
       if (committed && p.stopped) return p.error;
       const added = addedTotal(p);
+      const name = p.attention?.self?.name;
       if (committed) {
-         return added > 0
-            ? `Imported ${plural(added, 'item', 'items')}: ${byKind(p, 0)}.`
-            : 'Nothing new was imported.';
+         if (added > 0) return `Imported ${plural(added, 'item', 'items')}: ${byKind(p)}.`;
+         return promotes(p) ? `Marked ${name} as you.` : 'Nothing new was imported.';
       }
-      const forgotten = includeForgotten ? forgottenTotal(p) : 0;
-      const total = added + forgotten;
-      if (total > 0) {
-         /* An entity of the store marked as you is the one change to what's here. */
-         const changes = p.attention?.self?.action === 'promoted';
+      if (added > 0) {
          return (
-            `Will add ${plural(total, 'item', 'items')}: ${byKind(p, forgotten)}.` +
-            (changes ? '' : ' Nothing already here changes.')
+            `Will add ${plural(added, 'item', 'items')}: ${byKind(p)}.` +
+            (promotes(p) ? '' : ' Nothing already here changes.')
          );
       }
+      if (promotes(p)) return `Will mark ${name} as you. Nothing else changes.`;
       if (forgottenTotal(p) > 0) {
          return (
             'Nothing new to import, unless you include the ' +
@@ -205,8 +214,14 @@
       const out = [];
       const self = selfNote(p, committed);
       if (self) out.push(self);
-      if (p.format === 'json' && p.version === 1) {
-         out.push('This is an older (version 1) file; it only carries facts and preferences.');
+      const ni = p.not_imported;
+      if (ni && (ni.entities > 0 || ni.relations > 0)) {
+         out.push(
+            'Not imported from this older (version 1) file: ' +
+               `${plural(ni.entities, 'person or thing', 'people and things')} and ` +
+               `${plural(ni.relations, 'link', 'links')} between them. An import of a ` +
+               'version 1 file brings in facts and preferences only.'
+         );
       }
       if (p.format === 'json' || p.format === 'dawn_text') {
          out.push("A memory file doesn't carry your profile, settings, notes or conversations.");
@@ -215,21 +230,30 @@
    }
 
    function forgottenTitle(p, committed) {
-      if (!committed) return 'You asked me to forget these';
+      if (!committed) {
+         return p.include_forgotten
+            ? 'You asked me to forget these: they will be imported'
+            : 'You asked me to forget these';
+      }
       return p.include_forgotten
          ? 'Imported although you had forgotten them'
          : 'Skipped: you asked me to forget these';
    }
 
-   /* The forgotten list, with the switch to import them anyway (preview only). */
+   /* The forgotten facts and the links that go with them, with the switch to
+    * import them anyway (preview only; moving it previews again). */
    function forgottenSection(p, committed, onToggle) {
       const a = p.attention || {};
-      const wrap = section(forgottenTitle(p, committed), a.forgotten, forgottenTotal(p), plainItem);
+      const t = a.totals || {};
+      const items = (a.forgotten || []).concat(a.forgotten_links || []);
+      const total = (t.forgotten || 0) + (t.forgotten_links || 0);
+      const wrap = section(forgottenTitle(p, committed), items, total, plainItem);
       if (!wrap || committed) return wrap;
       const row = el('label', 'dawn-toggle-row memory-import-forgotten-row');
       const box = el('input', 'dawn-toggle');
       box.type = 'checkbox';
       box.id = 'memory-import-forgotten';
+      box.checked = !!p.include_forgotten;
       box.addEventListener('change', onToggle);
       row.appendChild(box);
       row.appendChild(el('span', 'dawn-toggle-label', 'Import these too'));
@@ -307,7 +331,7 @@
       summary.textContent = '';
       list.textContent = '';
 
-      summary.appendChild(el('div', 'memory-import-headline', headline(p, committed, false)));
+      summary.appendChild(el('div', 'memory-import-headline', headline(p, committed)));
       /* Forgotten as the list counts it: each text once, repeats in the file aside. */
       const forgotten = p.facts?.forgotten > 0 ? forgottenTotal(p) : 0;
       KINDS.map(([key, label]) =>
@@ -371,11 +395,5 @@
       container.classList.remove('hidden');
    }
 
-   /* Re-say the headline (the forgotten switch moved). */
-   function updateHeadline(container, p, includeForgotten) {
-      const line = container.querySelector('.memory-import-headline');
-      if (line) line.textContent = headline(p, false, includeForgotten);
-   }
-
-   window.DawnMemoryImportReport = { render, updateHeadline, addedTotal, forgottenTotal };
+   window.DawnMemoryImportReport = { render, headline, addedTotal, changeTotal, forgottenTotal };
 })();

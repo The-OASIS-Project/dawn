@@ -529,6 +529,10 @@ json_object *memory_import_run(const memory_import_opts_t *opts,
    for (int k = 0; k < MEMORY_IMPORT_ROW_KINDS; k++) {
       added += counts[k].added;
    }
+   /* An entity of the store made the user's own changes it with nothing added. */
+   for (int i = 0; i < imp.applied; i++) {
+      added += imp.rows[i].kind == MEMORY_IMPORT_ROW_ENTITY && imp.rows[i].entity.self_promoted;
+   }
    if (added_out) {
       *added_out = added;
    }

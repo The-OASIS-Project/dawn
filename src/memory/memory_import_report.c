@@ -187,11 +187,12 @@ enum {
    L_FLAGGED,
    L_NEW_SUMMARIES,
    L_EXISTING_LINKS,
+   L_FORGOTTEN_LINKS,
    L_COUNT,
 };
 static const char *const k_list_names[L_COUNT] = {
    "kept_current", "forgotten", "marked_outside", "near_duplicates", "new_preferences",
-   "new_contacts", "flagged",   "new_summaries",  "existing_links",
+   "new_contacts", "flagged",   "new_summaries",  "existing_links",  "forgotten_links",
 };
 
 typedef struct {
@@ -255,6 +256,10 @@ static void list_row(import_lists_t *l,
    if (row->kind == MEMORY_IMPORT_ROW_FACT && row->fact.n_forget_ids > 0 &&
        (added || row->outcome == MEMORY_IMPORT_FORGOTTEN)) {
       list_item(l, L_FORGOTTEN, row_item(row, NULL, NULL));
+   }
+   if (row->kind == MEMORY_IMPORT_ROW_RELATION && row->relation.forgotten_fact &&
+       (added || row->outcome == MEMORY_IMPORT_FORGOTTEN)) {
+      list_item(l, L_FORGOTTEN_LINKS, row_item(row, NULL, NULL));
    }
    if (!added) {
       return;

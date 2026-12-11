@@ -483,8 +483,9 @@ enum {
 };
 
 /* A history fact's twin: the file's current fact with its text (the first of
- * them), which a commit finds stored before it.  @p keys are the first pass's,
- * sorted: current facts by text. */
+ * them), which a commit finds stored before it.  Not the head of the row's own
+ * chain: a value changed and changed back (jazz, rock, jazz) keeps its earlier
+ * step.  @p keys are the first pass's, sorted: current facts by text. */
 static void set_twins(memory_import_state_t *imp, const repeat_key_t *keys, int m) {
    for (int i = 0; i < imp->n; i++) {
       memory_db_import_row_t *row = &imp->rows[i];
@@ -506,7 +507,8 @@ static void set_twins(memory_import_state_t *imp, const repeat_key_t *keys, int 
       }
       if (lo < m && keys[lo].group == G_FACT && strcmp(keys[lo].s, row->fact.fold) == 0) {
          const memory_db_import_row_t *twin = &imp->rows[keys[lo].index];
-         row->fact.twin = twin->first ? twin->first : twin;
+         twin = twin->first ? twin->first : twin;
+         row->fact.twin = twin == memory_import_fact_root(row) ? NULL : twin;
       }
    }
 }
@@ -668,11 +670,34 @@ void memory_import_set_roots(memory_import_state_t *imp,
 /* A relation's fact: its local id, or 0; *outcome set when the fact decides
  * the relation (forgotten with it, or detached when the fact failed and an
  * import again would bring both). */
+/* Whether @p fact, or a fact up its chain, names a forget record. */
+static bool fact_forgets(const memory_db_import_row_t *fact) {
+   for (int d = 0; fact && d <= MEMORY_CHAIN_DEPTH_MAX; d++, fact = fact->fact.keeper) {
+      if (fact->fact.n_forget_ids > 0) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/* Whether history fact @p fact was detached because a fact up its chain was
+ * forgotten (the user's forget covers what hangs from it). */
+static bool chain_forgotten(const memory_db_import_row_t *fact) {
+   const memory_db_import_row_t *k = fact->fact.keeper;
+   for (int d = 0; k && d <= MEMORY_CHAIN_DEPTH_MAX; d++, k = k->fact.keeper) {
+      if (k->outcome == MEMORY_IMPORT_FORGOTTEN) {
+         return true;
+      }
+   }
+   return false;
+}
+
 static int64_t relation_fact(const memory_db_import_row_t *fact, memory_import_outcome_t *outcome) {
    if (!fact) {
       return 0;
    }
-   if (fact->outcome == MEMORY_IMPORT_FORGOTTEN) {
+   if (fact->outcome == MEMORY_IMPORT_FORGOTTEN ||
+       (fact->outcome == MEMORY_IMPORT_DETACHED && chain_forgotten(fact))) {
       *outcome = MEMORY_IMPORT_FORGOTTEN;
    } else if (fact->outcome == MEMORY_IMPORT_FAILED) {
       *outcome = MEMORY_IMPORT_DETACHED;
@@ -704,6 +729,10 @@ static bool resolve_relation(memory_import_state_t *imp, int i) {
    }
    memory_import_outcome_t by_fact = MEMORY_IMPORT_PENDING;
    const memory_db_import_row_t *fact = ref_row(imp, x->refs[MEMORY_IMPORT_REF_FACT]);
+   /* What the report shows of it, whatever its fact decides. */
+   r->value_text = object ? object->entity.name : r->value;
+   r->subject_name = subject->entity.name;
+   r->forgotten_fact = fact && fact_forgets(fact);
    r->fact_id = relation_fact(fact, &by_fact);
    if (by_fact != MEMORY_IMPORT_PENDING) {
       row->outcome = by_fact;
@@ -723,8 +752,6 @@ static bool resolve_relation(memory_import_state_t *imp, int i) {
    r->subject_id = subject->local_id;
    r->object_id = object ? object->local_id : 0;
    r->root_id = subject->entity.root_id;
-   r->value_text = object ? object->entity.name : r->value;
-   r->subject_name = subject->entity.name;
    r->names_existing = in_store(subject) || (object && in_store(object));
    return true;
 }
