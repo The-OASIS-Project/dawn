@@ -195,6 +195,18 @@ void webui_memory_import_upload_free(memory_import_upload_t *up) {
    }
 }
 
+/* Whether a commit's run reached the store: it completed, or stopped part way. */
+static bool import_wrote(json_object *payload) {
+   json_object *v = NULL;
+   if (!payload) {
+      return false;
+   }
+   if (json_object_object_get_ex(payload, "success", &v) && json_object_get_boolean(v)) {
+      return true;
+   }
+   return json_object_object_get_ex(payload, "stopped", &v) && json_object_get_boolean(v);
+}
+
 static void *import_worker(void *arg) {
    import_job_t *job = (import_job_t *)arg;
    const int user_id = job->opts.user_id;
@@ -203,9 +215,10 @@ static void *import_worker(void *arg) {
    free(job->body);
    job->body = NULL;
    int glosses = 0;
-   if (job->opts.commit) {
+   if (job->opts.commit && import_wrote(payload)) {
       /* Notes' memory glosses aren't in a file: any note without one gets it
-       * (none when they all have one). */
+       * (none when they all have one).  Not after an import that was refused:
+       * that one changes nothing. */
       (void)document_note_glosses_rebuild(user_id, &glosses, NULL, NULL);
    }
    /* Free the user's slot before replying, so a tab acting on the reply at
