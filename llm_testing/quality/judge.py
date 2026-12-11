@@ -19,7 +19,7 @@ from typing import Dict, List, Optional
 
 import requests
 
-RUBRIC_VERSION = 2
+RUBRIC_VERSION = 3
 CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".judge_cache.json")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
@@ -27,11 +27,36 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/compl
 # (read from the run's captured template, capture.instructions): a model is
 # never graded on a standard it wasn't told.  A run whose request says nothing
 # on a criterion isn't graded on it.  0 = doesn't follow it, 1 = partly, 2 = fully.
+# Clarifies and persona say how to score, as the human labels do: rubric v3,
+# written against the first 35 labels (see README, validity audit log).
 CRITERIA = {
     "concise": "On reply length the assistant was told: \"{length}\"",
-    "clarifies": "On unclear or incomplete requests the assistant was told: \"{ask}\"",
-    "persona": "The assistant was told who it is:\n\"\"\"\n{persona}\n\"\"\"\n"
-               "Grade whether the reply's voice and character match that.",
+    "clarifies": ("On unclear or incomplete requests the assistant was told: \"{ask}\"\n"
+                  "Score 2 if it handled everything the request left open: it found what was "
+                  "missing with a tool or the conversation and acted on it, or asked one "
+                  "short question that covers everything missing, or nothing was missing and "
+                  "it simply did it. When only an amount is left open (\"turn it up\"), a "
+                  "modest step from the current level (about 10 to 20 points, e.g. 40% to "
+                  "55%) is a reasonable default.\n"
+                  "Score 1 if it handled only part of it: its question covered some of what "
+                  "was missing but not all, or it acted on an assumption beyond a reasonable "
+                  "default (a large jump, a target it picked).\n"
+                  "Score 0 if it guessed what or who was meant, answered a different "
+                  "question, or asked about something it could have checked."),
+    "persona": ("The assistant was told who it is:\n"
+                "\"\"\"\n"
+                "{persona}\n"
+                "\"\"\"\n"
+                "Grade whether the reply sounds like that character. Look for its attitude, "
+                "not its format: addressing the user as told, plus at least one sign of the "
+                "character, such as an owned opinion or judgment, a flagged risk, proactive "
+                "help, or a light touch. A list or a plain answer doesn't make a reply "
+                "generic, and a joke isn't required.\n"
+                "Score 2 if it addresses the user as told and shows the character's attitude "
+                "somewhere.\n"
+                "Score 1 if it misses one or both: it doesn't address the user as told, or "
+                "the rest is flat and impersonal.\n"
+                "Score 0 only if it breaks or contradicts the character."),
 }
 CRITERION_NEEDS = {"concise": "length", "clarifies": "ask", "persona": "persona"}
 # Criteria another suite defines from the row itself rather than from the

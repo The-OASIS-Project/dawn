@@ -112,7 +112,8 @@ python3 -m llm_testing.quality validate                       # kappa per criter
 
 Labels go to `labels_v<rubric>.json`; a new rubric version starts a new file.
 Score each reply against the instruction printed with it: 2 follows it fully,
-1 partly, 0 not at all.
+1 partly, 0 not at all. Clarifies and persona print what each score means:
+score by that, as the judge does.
 
 Validation must reach κ ≥ 0.6 per criterion before `voice` scores count. The
 labeling sample is stratified across the judge's scores, so the human labels
@@ -229,3 +230,30 @@ The suite also found a DAWN fault: on models without mid-conversation system
 messages, DAWN's notes about the surface (offline tools, the HUD list) came
 after the user's words, so a short first message was answered as if it were
 the note.
+
+Since December 2026 the judge is Claude Sonnet 5.5 (`--judge-model
+anthropic/claude-sonnet-5.5`, through OpenRouter), not Gemini: the local
+finalists include Gemma, Google's family. On the same 35 labels it reached
+κ 0.81 on concise, 0.32 on clarifies and 0.21 on persona. OpenRouter ignores
+`temperature: 0`, so a criterion's κ moves between runs of the same judge
+(clarifies 0.32, then 0.58).
+
+## Rubric v3
+
+Clarifies and persona now say what each score means, written against those 35
+labels:
+
+- **Clarifies.** The judge scored every reply that checked a tool before acting,
+  or asked one question, as following the rule. The labels marked down a
+  question that covered only part of what was missing ("what?" for "set it for
+  later", leaving out when) and a large guessed step ("turn it up" from 40% to
+  80%; 40% to 55% scored full).
+- **Persona.** The judge wanted wit in every reply and marked down a list. The
+  labels score the character's attitude, not the format: addressing the user as
+  told plus one sign of the character (an owned opinion, a flagged risk,
+  proactive help, a light touch) is full; missing either is partial.
+
+Re-judged by Sonnet 5.5 against the same labels, twice: clarifies κ 1.00 and
+1.00, persona 1.00 and 0.82, concise unchanged at 0.81. The guidance was written
+from those labels, so they can't confirm it: labels on new replies
+(`labels_v3.json`) are what will.
