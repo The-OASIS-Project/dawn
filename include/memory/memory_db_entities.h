@@ -140,6 +140,31 @@ int memory_db_entity_update_embedding(int64_t entity_id,
                                       float norm);
 
 /**
+ * @brief List entities missing an embedding (or with stale dimensions), for
+ *        the embedding backfill
+ *
+ * In id order after @p after_id (pass the last id seen to page past an
+ * entity that couldn't be embedded).  Names are read as the struct keeps
+ * them (MEMORY_ENTITY_NAME_MAX), as the re-index embeds them.
+ *
+ * @param user_id       Owner
+ * @param expected_dims The dimensions the active engine produces
+ * @param after_id      Only entities with id > after_id (0: from the start)
+ * @param out_ids       Receives their ids (max_count long)
+ * @param out_names     Receives their names (max_count long)
+ * @param max_count     Most to list
+ * @param count_out     Receives how many were listed
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_entity_list_without_embedding(int user_id,
+                                            int expected_dims,
+                                            int64_t after_id,
+                                            int64_t *out_ids,
+                                            char (*out_names)[MEMORY_ENTITY_NAME_MAX],
+                                            int max_count,
+                                            int *count_out);
+
+/**
  * @brief Create a relation between entities
  *
  * @param user_id User ID

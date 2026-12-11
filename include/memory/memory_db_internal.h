@@ -406,11 +406,7 @@ int memory_db_internal_prune_with_history(int user_id,
 #define MEMORY_MERGED_SQL MEMORY_DB_STR(MEMORY_SUPERSEDED_MERGED)
 #define MEMORY_REPLACED_SQL MEMORY_DB_STR(MEMORY_SUPERSEDED_REPLACED)
 
-/* Steps any walk along superseded_by takes.  Chains reach tens of links (a
- * fact merged into one later merged again), so only a cycle (the code before
- * superseding was guarded allowed them) reaches it; a walk that does treats
- * the chain as having no head that stays. */
-#define MEMORY_CHAIN_DEPTH_MAX 256
+/* MEMORY_CHAIN_DEPTH_MAX (memory_db.h) as an SQL literal. */
 #define MEMORY_CHAIN_DEPTH_SQL MEMORY_DB_STR(MEMORY_CHAIN_DEPTH_MAX)
 
 /* A walk's "was any link on the way a replace" (@p acc) with @p alias's link

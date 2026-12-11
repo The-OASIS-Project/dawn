@@ -400,6 +400,13 @@ void memory_db_release_statements_locked(void);
 #define MEMORY_SUPERSEDED_MERGED 0   /* a duplicate merged into the one kept */
 #define MEMORY_SUPERSEDED_REPLACED 1 /* an older value a newer one replaced */
 
+/* Steps any walk along superseded_by takes.  Chains reach tens of links (a
+ * fact merged into one later merged again), so only a cycle (the code before
+ * superseding was guarded allowed them) reaches it; a walk that does treats
+ * the chain as having no head that stays.  An imported history row deeper
+ * than this is refused. */
+#define MEMORY_CHAIN_DEPTH_MAX 256
+
 /** Facts a forget reports bringing back (memory_forget_result_t). */
 #define MEMORY_FORGET_RESTORED_MAX 4
 
@@ -1043,12 +1050,14 @@ int memory_db_summary_search_semantic(int user_id,
 /**
  * @brief List summaries missing an embedding (or with stale dimensions).
  *
- * Used by the recompute worker on model swap.  Returns the row id and
- * summary text — caller embeds the text and stores via
- * memory_db_summary_update_embedding().
+ * The embedding backfill's summary pass: returns the row id and summary
+ * text, in id order after @p after_id (pass the last id seen to page past a
+ * summary that couldn't be embedded); the caller embeds the text
+ * (memory_embeddings_embed_and_store_summary).
  *
  * @param user_id        owning user ID
  * @param expected_dims  the dimensions the active engine produces
+ * @param after_id       only summaries with id > after_id (0: from the start)
  * @param out_ids        output array of summary IDs (caller allocates)
  * @param out_texts      output array of summary text strings;
  *                       caller-allocated `char[max_count][MEMORY_SUMMARY_MAX]`
@@ -1058,6 +1067,7 @@ int memory_db_summary_search_semantic(int user_id,
  */
 int memory_db_summary_list_without_embedding(int user_id,
                                              int expected_dims,
+                                             int64_t after_id,
                                              int64_t *out_ids,
                                              char (*out_texts)[MEMORY_SUMMARY_MAX],
                                              int max_count,

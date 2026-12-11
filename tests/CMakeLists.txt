@@ -3569,9 +3569,33 @@ dawn_add_unit_test(test_memory_import
            ${MEMORY_CONSOLIDATE_TEST_SOURCES}
            ${SRC_ROOT}/src/memory/memory_import.c
            ${SRC_ROOT}/src/memory/memory_import_parse.c
+           ${SRC_ROOT}/src/memory/memory_import_parse_v2.c
+           ${SRC_ROOT}/src/memory/memory_import_plan.c
            ${SRC_ROOT}/src/memory/memory_import_report.c
            ${SRC_ROOT}/src/memory/memory_db_import.c
+           ${SRC_ROOT}/src/memory/memory_db_import_graph.c
            ${SRC_ROOT}/src/memory/memory_export.c
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# A complete (version 2) memory file imported: every kind of row, the same file
+# twice adding nothing, preview equal to commit, history, aliases, the user's
+# own entity, relations, summaries, contacts, the trust switch, foreign ids;
+# the embedding backfill's summary and entity listers; note glosses made again.
+dawn_add_unit_test(test_memory_import_v2
+   SOURCES test_memory_import_v2.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+           ${SRC_ROOT}/src/memory/memory_import.c
+           ${SRC_ROOT}/src/memory/memory_import_parse.c
+           ${SRC_ROOT}/src/memory/memory_import_parse_v2.c
+           ${SRC_ROOT}/src/memory/memory_import_plan.c
+           ${SRC_ROOT}/src/memory/memory_import_report.c
+           ${SRC_ROOT}/src/memory/memory_db_import.c
+           ${SRC_ROOT}/src/memory/memory_db_import_graph.c
+           ${SRC_ROOT}/src/memory/memory_export.c
+           ${SRC_ROOT}/src/memory/memory_note_bridge.c
+           ${SRC_ROOT}/src/tools/document_note_glosses.c
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)
@@ -3780,6 +3804,7 @@ add_dependencies(test_memory_supersede_kinds models_toml_builtin)
 add_dependencies(test_memory_consolidate models_toml_builtin)
 add_dependencies(test_memory_consolidation_db models_toml_builtin)
 add_dependencies(test_memory_import models_toml_builtin)
+add_dependencies(test_memory_import_v2 models_toml_builtin)
 add_dependencies(test_memory_db_insert models_toml_builtin)
 add_dependencies(test_memory_extraction_run models_toml_builtin)
 if(ENABLE_WEBUI)

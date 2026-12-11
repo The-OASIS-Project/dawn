@@ -2013,9 +2013,13 @@ int memory_db_fact_users_needing_backfill(int expected_dims,
     * lifetime. */
    sqlite3_stmt *stmt = NULL;
    int rc = sqlite3_prepare_v2(s_db.db,
-                               "SELECT DISTINCT user_id FROM memory_facts "
+                               "SELECT user_id FROM memory_facts "
                                "WHERE superseded_by IS NULL AND fact_text != '' AND user_id > ?1 "
-                               "AND (embedding IS NULL OR length(embedding)/4 != ?2) "
+                               "AND (embedding IS NULL OR length(embedding)/4 != ?2) UNION "
+                               "SELECT user_id FROM memory_summaries WHERE user_id > ?1 AND "
+                               "summary != '' AND (embedding IS NULL OR length(embedding)/4 != ?2) "
+                               "UNION SELECT user_id FROM memory_entities WHERE user_id > ?1 AND "
+                               "name != '' AND (embedding IS NULL OR length(embedding)/4 != ?2) "
                                "ORDER BY 1 LIMIT ?3",
                                -1, &stmt, NULL);
    if (rc != SQLITE_OK) {
