@@ -234,21 +234,33 @@ static bool body_needs_b64(const char *body) {
    return false;
 }
 
-/* @p body in base64 (its line breaks made CRLF first, the canonical form of
- * text), in lines of B64_LINE_CHARS: a malloc'd string, or NULL. */
-static char *body_b64(const char *body) {
-   size_t len = 0;
+/* @p body with its line breaks made CRLF (the canonical form of text, and
+ * what SMTP and an IMAP APPEND carry): a malloc'd string, its length in *len. */
+static char *body_crlf(const char *body, size_t *len) {
+   size_t n = 0;
    for (const char *p = body; *p; p++)
-      len += (*p == '\n' && (p == body || p[-1] != '\r')) ? 2 : 1;
-   unsigned char *crlf = malloc(len ? len : 1);
-   if (!crlf)
+      n += (*p == '\n' && (p == body || p[-1] != '\r')) ? 2 : 1;
+   char *out = malloc(n + 1);
+   if (!out)
       return NULL;
    size_t c = 0;
    for (const char *p = body; *p; p++) {
       if (*p == '\n' && (p == body || p[-1] != '\r'))
-         crlf[c++] = '\r';
-      crlf[c++] = (unsigned char)*p;
+         out[c++] = '\r';
+      out[c++] = *p;
    }
+   out[c] = '\0';
+   *len = n;
+   return out;
+}
+
+/* @p body in base64 (its line breaks made CRLF first), in lines of
+ * B64_LINE_CHARS: a malloc'd string, or NULL. */
+static char *body_b64(const char *body) {
+   size_t len = 0;
+   unsigned char *crlf = (unsigned char *)body_crlf(body, &len);
+   if (!crlf)
+      return NULL;
    const size_t chars = 4 * ((len + 2) / 3);
    char *out = malloc(chars + 2 * (chars / B64_LINE_CHARS + 1) + 1);
    if (!out) {
@@ -267,6 +279,104 @@ static char *body_b64(const char *body) {
    return out;
 }
 
+/* The multipart/alternative boundary: "=_" never occurs in base64, and both
+ * parts go as base64, so neither can contain it. */
+#define ALT_BOUNDARY "=_dawn_alt"
+
+/* @p body as HTML for the alternative part: &, <, >, " escaped, each line
+ * ended with <br>, a space that starts a line or follows another as &nbsp;,
+ * and a tab as four, so indentation and runs of spaces stay: the lines as
+ * written, never rewrapped.  A malloc'd string. */
+static char *body_html(const char *body) {
+   static const char head[] = "<div dir=\"auto\">";
+   static const char tail[] = "</div>\n";
+   size_t tabs = 0;
+   for (const char *p = body; *p; p++)
+      tabs += *p == '\t';
+   /* 6 bytes a character at most ("&quot;"), a tab 24 */
+   char *out = malloc(strlen(body) * 6 + tabs * 18 + sizeof(head) + sizeof(tail));
+   if (!out)
+      return NULL;
+   char *o = out;
+   o += sprintf(o, "%s", head);
+   bool space_kept = true; /* at a line's start, or after a space */
+   for (const char *p = body; *p; p++) {
+      if (*p == '\t') {
+         o += sprintf(o, "&nbsp;&nbsp;&nbsp;&nbsp;");
+         space_kept = true;
+         continue;
+      }
+      if (*p == ' ') {
+         if (space_kept)
+            o += sprintf(o, "&nbsp;");
+         else
+            *o++ = ' ';
+         space_kept = true;
+         continue;
+      }
+      space_kept = *p == '\n' || (*p == '\r' && space_kept);
+      switch (*p) {
+         case '&':
+            o += sprintf(o, "&amp;");
+            break;
+         case '<':
+            o += sprintf(o, "&lt;");
+            break;
+         case '>':
+            o += sprintf(o, "&gt;");
+            break;
+         case '"':
+            o += sprintf(o, "&quot;");
+            break;
+         case '\r':
+            break;
+         case '\n':
+            o += sprintf(o, "<br>\n");
+            break;
+         default:
+            *o++ = *p;
+      }
+   }
+   sprintf(o, "%s", tail);
+   return out;
+}
+
+/* The message's content: one plain part, or with @p html the plain text and
+ * its HTML as multipart/alternative.  Its Content-Type (and transfer encoding)
+ * header lines go in @p type.  A malloc'd string, or NULL. */
+static char *compose_content(const char *text, bool html, char *type, size_t type_size) {
+   if (!html) {
+      const bool b64 = body_needs_b64(text);
+      size_t len = 0;
+      snprintf(type, type_size, "Content-Type: text/plain; charset=UTF-8\r\n%s",
+               b64 ? "Content-Transfer-Encoding: base64\r\n" : "");
+      return b64 ? body_b64(text) : body_crlf(text, &len);
+   }
+   char *plain = body_b64(text);
+   char *markup = body_html(text);
+   char *hb64 = markup ? body_b64(markup) : NULL;
+   free(markup);
+   char *out = NULL;
+   if (plain && hb64) {
+      static const char part[] = "--" ALT_BOUNDARY "\r\n"
+                                 "Content-Type: text/%s; charset=UTF-8\r\n"
+                                 "Content-Transfer-Encoding: base64\r\n\r\n";
+      const size_t size = strlen(plain) + strlen(hb64) + 2 * sizeof(part) + 64;
+      out = malloc(size);
+      if (out) {
+         int n = snprintf(out, size, part, "plain");
+         n += snprintf(out + n, size - (size_t)n, "%s", plain);
+         n += snprintf(out + n, size - (size_t)n, part, "html");
+         snprintf(out + n, size - (size_t)n, "%s--" ALT_BOUNDARY "--\r\n", hb64);
+      }
+      snprintf(type, type_size,
+               "Content-Type: multipart/alternative; boundary=\"" ALT_BOUNDARY "\"\r\n");
+   }
+   free(plain);
+   free(hb64);
+   return out;
+}
+
 char *email_compose_message(const email_compose_t *m) {
    char in_reply_to[EMAIL_MSGID_MAX];
    char references[EMAIL_REFS_MAX];
@@ -280,14 +390,18 @@ char *email_compose_message(const email_compose_t *m) {
    if (is_ascii(m->subject) || !encode_words(m->subject, subject, sizeof(subject)))
       snprintf(subject, sizeof(subject), "%s", is_ascii(m->subject) ? m->subject : "");
 
-   const bool encode_body = body_needs_b64(m->body);
-   char *b64 = encode_body ? body_b64(m->body) : NULL;
-   if (encode_body && !b64)
+   char type[128];
+   char *b64 = compose_content(m->body, m->html_part, type, sizeof(type));
+   if (!b64)
       return NULL;
-   const char *body = b64 ? b64 : m->body;
+   const char *body = b64;
+
+   char message_id[EMAIL_MSGID_MAX];
+   email_msgid_first(m->message_id, message_id, sizeof(message_id));
 
    const size_t size = strlen(body) + strlen(in_reply_to) + strlen(references) +
-                       COMPOSE_HEADER_SLACK + strlen(m->from) + strlen(m->to) + strlen(subject);
+                       strlen(message_id) + COMPOSE_HEADER_SLACK + strlen(m->from) + strlen(m->to) +
+                       strlen(subject);
    char *msg = malloc(size);
    if (!msg) {
       free(b64);
@@ -300,14 +414,15 @@ char *email_compose_message(const email_compose_t *m) {
             "Subject: %s\r\n"
             "%s%s%s"
             "%s%s%s"
-            "Content-Type: text/plain; charset=UTF-8\r\n"
+            "%s%s%s"
             "%s"
             "MIME-Version: 1.0\r\n"
             "\r\n"
             "%s",
-            m->date, m->from, m->to, subject, in_reply_to[0] ? "In-Reply-To: " : "", in_reply_to,
+            m->date, m->from, m->to, subject, message_id[0] ? "Message-ID: " : "", message_id,
+            message_id[0] ? "\r\n" : "", in_reply_to[0] ? "In-Reply-To: " : "", in_reply_to,
             in_reply_to[0] ? "\r\n" : "", references[0] ? "References: " : "", references,
-            references[0] ? "\r\n" : "", b64 ? "Content-Transfer-Encoding: base64\r\n" : "", body);
+            references[0] ? "\r\n" : "", type, body);
    free(b64);
    return msg;
 }

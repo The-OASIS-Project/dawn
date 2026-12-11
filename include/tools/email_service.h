@@ -201,6 +201,12 @@ static inline int email_confirm_rc(turn_origin_rc_t rc) {
 
 int email_service_init(void);
 void email_service_shutdown(void);
+
+/**
+ * @brief Early in shutdown: cancel what is filing a sent mail's copy and wait for
+ *        it to end; nothing more is started after (email_service_sent.c)
+ */
+void email_service_stop(void);
 bool email_service_available(void);
 
 /**

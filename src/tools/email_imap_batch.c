@@ -94,7 +94,7 @@ static CURLcode command(CURL *curl,
 /* Which of @p uids the selected mailbox holds: UID FETCH (UID), read-only.  A
  * UID MOVE or COPY of a UID that doesn't exist is still OK on the wire, so
  * without this a stale id would report a move that never happened.
- * @return CURLE_OK, or why it failed (*gone: the mailbox itself isn't there) */
+ * @return CURLE_OK, or failed with *why the reason (NOT_FOUND: the mailbox itself isn't there) */
 static CURLcode present_uids(CURL *curl,
                              email_instrument_ctx_t *dctx,
                              const email_conn_t *conn,
@@ -102,20 +102,21 @@ static CURLcode present_uids(CURL *curl,
                              const uint32_t *uids,
                              int n,
                              bool *present,
-                             bool *gone,
+                             email_err_t *why,
                              bool *first) {
    char cmd[MOVE_SET_MAX + 32];
    snprintf(cmd, sizeof(cmd), "UID FETCH %s (UID)", set);
-   const int logins_before = dctx->login_seen;
+   const int selects_before = dctx->select_seen;
    curl_buffer_t buf;
    const CURLcode res = email_imap_run_command(curl, dctx, conn, "move", cmd, *first, &buf);
    *first = res != CURLE_OK;
-   *gone = false;
+   *why = EMAIL_ERR_NONE;
    if (res != CURLE_OK) {
       /* A folder removed or renamed elsewhere, or a mailbox rebuilt since the ids
        * were issued (its pinned SELECT fails): none of these are there. */
-      *gone = res == CURLE_REMOTE_FILE_NOT_FOUND ||
-              email_imap_select_failed(res == CURLE_LOGIN_DENIED, logins_before, dctx->login_seen);
+      *why = res == CURLE_REMOTE_FILE_NOT_FOUND
+                 ? EMAIL_ERR_NOT_FOUND
+                 : email_imap_failure(res, selects_before, dctx, EMAIL_ERR_NOT_FOUND);
    } else {
       for (int i = 0; i < n; i++)
          present[i] = buf.data && email_imap_fetch_has_uid(buf.data, uids[i]);
@@ -196,12 +197,12 @@ static CURLcode move_set(CURL *curl,
       if (res == CURLE_QUOTE_ERROR) {
          /* Refused.  A server that moves message by message may have moved some:
           * whatever is no longer here went. */
-         bool gone = false;
-         const CURLcode r2 = present_uids(curl, dctx, conn, set, uids, n, still, &gone, first);
+         email_err_t why = EMAIL_ERR_NONE;
+         const CURLcode r2 = present_uids(curl, dctx, conn, set, uids, n, still, &why, first);
          if (r2 != CURLE_OK) {
             for (int i = 0; i < n; i++) {
                if (mask[i])
-                  errs[i] = email_err_from_curl(r2);
+                  errs[i] = why;
             }
             return CURLE_OK;
          }
@@ -389,11 +390,11 @@ int email_imap_move_batch(const email_conn_t *conn,
          continue;
       curl_easy_setopt(curl, CURLOPT_URL, url);
       bool present[EMAIL_IMAP_MOVE_MAX] = { false };
-      bool gone = false;
-      const CURLcode res = present_uids(curl, &dctx, conn, set, grp->uids, grp->n, present, &gone,
+      email_err_t why = EMAIL_ERR_NONE;
+      const CURLcode res = present_uids(curl, &dctx, conn, set, grp->uids, grp->n, present, &why,
                                         &first);
       if (res != CURLE_OK) {
-         const email_err_t ge = gone ? EMAIL_ERR_NOT_FOUND : email_err_from_curl(res);
+         const email_err_t ge = why;
          for (int i = 0; i < grp->n; i++)
             grp->errs[i] = ge;
          if (err_covers_account(ge)) {
@@ -516,12 +517,12 @@ int email_imap_move_back(const email_conn_t *conn,
          continue;
       curl_easy_setopt(curl, CURLOPT_URL, url);
       bool present[EMAIL_IMAP_MOVE_MAX] = { false };
-      bool gone = false;
-      const CURLcode res = present_uids(curl, &dctx, conn, set, grp->uids, grp->n, present, &gone,
+      email_err_t why = EMAIL_ERR_NONE;
+      const CURLcode res = present_uids(curl, &dctx, conn, set, grp->uids, grp->n, present, &why,
                                         &first);
       if (res != CURLE_OK) {
          /* The Trash was emptied or rebuilt: nothing to bring back. */
-         const email_err_t ge = gone ? EMAIL_ERR_NOT_FOUND : email_err_from_curl(res);
+         const email_err_t ge = why;
          for (int i = 0; i < grp->n; i++)
             grp->errs[i] = ge;
          if (err_covers_account(ge)) {
@@ -561,8 +562,9 @@ int email_imap_move_back(const email_conn_t *conn,
       }
       int got = 0;
       const bool fetched_ok = nb > 0 &&
-                              email_imap_fetch_summaries(curl, conn, grp->src_folder, back, nb,
-                                                         fetched, EMAIL_IMAP_MOVE_MAX, &got) == 0;
+                              email_imap_fetch_summaries(curl, &dctx, conn, grp->src_folder, back,
+                                                         nb, fetched, EMAIL_IMAP_MOVE_MAX,
+                                                         &got) == 0;
       first |= nb > 0 && !fetched_ok;
       if (fetched_ok) {
          for (int i = 0; i < grp->n; i++) {

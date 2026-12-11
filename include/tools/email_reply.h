@@ -112,7 +112,8 @@ bool email_reply_quote(const char *reply,
  */
 void email_header_mailbox(const char *name, const char *addr, char *dst, size_t dst_len);
 
-/* An outgoing plain-text message.  date, from and to are header-ready (the
+/* An outgoing plain-text message (with html_part, the text and its HTML as
+ * multipart/alternative, both base64).  date, from and to are header-ready (the
  * caller sanitized them; from and to through email_header_mailbox); the subject
  * has CR/LF removed and is encoded here when it isn't ASCII; in_reply_to and
  * references are checked here.  A body with non-ASCII text, or a line longer
@@ -122,15 +123,21 @@ typedef struct {
    const char *from;
    const char *to;
    const char *subject;
+   const char *message_id;  /* "<id@domain>", or NULL / "" for none (the server adds one) */
    const char *in_reply_to; /* NULL or "" for a new message */
    const char *references;  /* NULL or "" for a new message */
    const char *body;
+   /* Also send the text as an HTML part (multipart/alternative): the Gmail API
+    * rewraps plain text near 76 columns, and clients show the HTML part instead. */
+   bool html_part;
 } email_compose_t;
 
 /**
- * @brief The RFC 5322 message: Date, From, To, Subject, In-Reply-To and
- *        References (when given and well-formed), MIME headers, then the body
- * @param m The message (non-NULL; every member but in_reply_to and references non-NULL)
+ * @brief The RFC 5322 message: Date, From, To, Subject, Message-ID, In-Reply-To
+ *        and References (when given and well-formed), MIME headers, then the body,
+ *        every line ending CRLF
+ * @param m The message (non-NULL; every member but message_id, in_reply_to and
+ *          references non-NULL)
  * @return a malloc'd string the caller frees, or NULL when out of memory
  */
 char *email_compose_message(const email_compose_t *m);

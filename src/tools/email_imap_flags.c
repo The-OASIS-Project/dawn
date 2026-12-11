@@ -17,8 +17,9 @@
  * the project author(s).
  *
  * IMAP read state: the INBOX's unread count, marking messages read or unread,
- * a read's FLAGS check and \Seen restore, and \Answered on a message replied
- * to.  No other flag is ever changed.
+ * a read's FLAGS check and \Seen restore; and after an SMTP send, its copy
+ * filed (read) in Sent and \Answered on a message replied to.  No other flag
+ * is ever changed.
  *
  * Every command here is built from a parsed UID (uint32) and a constant; a
  * folder only ever travels in the percent-encoded URL path (its SELECT).
@@ -27,6 +28,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/curl_buffer.h"
 #include "logging.h"
 #include "tools/email_client_internal.h"
 #include "tools/email_imap_state.h"
@@ -35,6 +37,9 @@
 /* A restore's own timeout: short, because the read it follows may already
  * have used the operation's. */
 #define EMAIL_IMAP_RESTORE_TIMEOUT_SEC 10L
+
+/* An APPEND's answer: a tagged line or two (APPENDUID). */
+#define EMAIL_IMAP_APPEND_REPLY_MAX 4096
 
 /* The longest UID set one STORE carries: 50 ten-digit UIDs and commas. */
 #define EMAIL_IMAP_UID_SET_MAX 600
@@ -150,15 +155,13 @@ static void set_seen_folder(CURL *curl,
    char cmd[sizeof(set) + 48];
    snprintf(cmd, sizeof(cmd), "UID STORE %s %sFLAGS (\\Seen)", set, seen ? "+" : "-");
    curl_buffer_t buf;
-   const int logins_before = dctx->login_seen;
+   const int selects_before = dctx->select_seen;
    CURLcode res = email_imap_run_command(curl, dctx, conn, "flags", cmd, false, &buf);
    curl_buffer_free(&buf);
    if (res != CURLE_OK) {
       /* A folder deleted or renamed elsewhere, or a mailbox rebuilt since the
        * ids were issued (the pinned SELECT fails): its messages aren't there. */
-      b->err = email_imap_select_failed(res == CURLE_LOGIN_DENIED, logins_before, dctx->login_seen)
-                   ? EMAIL_ERR_NOT_FOUND
-                   : email_err_from_curl(res);
+      b->err = email_imap_failure(res, selects_before, dctx, EMAIL_ERR_NOT_FOUND);
       return;
    }
    /* What the server now holds, for each UID: a missing one isn't there. */
@@ -232,30 +235,87 @@ int email_imap_set_seen(const email_conn_t *conn,
    return rc;
 }
 
-int email_imap_mark_answered(const email_conn_t *conn,
-                             const char *folder,
-                             uint32_t uid,
-                             uint32_t uidvalidity) {
+/* Files @p message (@p len bytes) in the account's Sent folder, read: an
+ * APPEND by upload, on @p curl's connection.
+ * @return EMAIL_ERR_NONE, or why it wasn't filed */
+static email_err_t file_sent_copy(CURL *curl,
+                                  email_instrument_ctx_t *dctx,
+                                  const email_conn_t *conn,
+                                  const char *message,
+                                  size_t len) {
+   char sent[EMAIL_IMAP_ROLE_FOLDER_MAX];
+   const email_err_t e = email_imap_role_on(curl, dctx, conn, "sent", sent, sizeof(sent));
    char url[EMAIL_IMAP_MAILBOX_URL_MAX];
-   if (!conn || !folder || !folder[0] || uid == 0 ||
-       !email_imap_mailbox_url(conn, folder, uidvalidity, url, sizeof(url)))
-      return 1;
+   if (e != EMAIL_ERR_NONE || !sent[0] ||
+       !email_imap_mailbox_url(conn, sent, 0, url, sizeof(url))) {
+      OLOG_WARNING("email: sent; no copy filed (%s)",
+                   e != EMAIL_ERR_NONE ? email_error_name(e) : "no Sent folder");
+      if (e == EMAIL_ERR_NONE && !sent[0])
+         email_imap_roles_forget(conn); /* the next send looks again (one made since) */
+      return e != EMAIL_ERR_NONE ? e : EMAIL_ERR_FAILED;
+   }
+   email_upload_t upload = { .data = message, .len = len, .offset = 0 };
+   curl_buffer_t buf;
+   curl_buffer_init_with_max(&buf, EMAIL_IMAP_APPEND_REPLY_MAX);
+   curl_easy_setopt(curl, CURLOPT_URL, url);
+   curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, NULL);
+   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_buffer_write_callback);
+   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
+   curl_easy_setopt(curl, CURLOPT_READFUNCTION, email_upload_read_cb);
+   curl_easy_setopt(curl, CURLOPT_READDATA, &upload);
+   curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)len);
+   curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L); /* libcurl: APPEND <folder> (\Seen) {len} */
+   dctx->last_reject[0] = '\0';
+   const CURLcode res = email_instrument_perform(curl, dctx, conn->username, "send");
+   /* Nothing after it may read this frame's upload. */
+   curl_easy_setopt(curl, CURLOPT_UPLOAD, 0L);
+   curl_easy_setopt(curl, CURLOPT_READFUNCTION, NULL);
+   curl_easy_setopt(curl, CURLOPT_READDATA, NULL);
+   curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)-1);
+   curl_buffer_free(&buf);
+   if (res != CURLE_OK) {
+      OLOG_WARNING("email: sent; no copy filed: %s", curl_easy_strerror(res));
+      /* The cached Sent folder is gone: the next send looks again. */
+      if (strstr(dctx->last_reject, "TRYCREATE"))
+         email_imap_roles_forget(conn);
+   }
+   return res == CURLE_OK ? EMAIL_ERR_NONE : email_err_from_curl(res);
+}
+
+int email_imap_after_send(const email_conn_t *conn,
+                          const char *message,
+                          const char *answered_folder,
+                          uint32_t uid,
+                          uint32_t uidvalidity) {
+   const bool mark = answered_folder && answered_folder[0] && uid != 0;
+   if (!conn)
+      return mark ? 1 : 0;
    CURL *curl = email_imap_handle_create(conn);
    if (!curl)
-      return 1;
+      return mark ? 1 : 0;
    email_instrument_ctx_t dctx;
    email_instrument_attach(curl, &dctx);
-   curl_easy_setopt(curl, CURLOPT_URL, url);
-   char cmd[64];
-   snprintf(cmd, sizeof(cmd), "UID STORE %u +FLAGS.SILENT (\\Answered)", uid);
-   curl_buffer_t buf;
-   const CURLcode res = email_imap_run_command(curl, &dctx, conn, "flags", cmd, true, &buf);
-   curl_buffer_free(&buf);
-   email_instrument_op_done(conn->username, "flags", curl, &dctx);
-   curl_easy_cleanup(curl);
-   if (res != CURLE_OK) {
-      OLOG_WARNING("email: couldn't mark UID %u answered: %s", uid, curl_easy_strerror(res));
-      return 1;
+   /* A refused login or a server out of reach holds for the mark too: no second try. */
+   const email_err_t filed = message && message[0]
+                                 ? file_sent_copy(curl, &dctx, conn, message, strlen(message))
+                                 : EMAIL_ERR_NONE;
+   char url[EMAIL_IMAP_MAILBOX_URL_MAX];
+   int rc = mark ? 1 : 0;
+   if (mark && !err_covers_account(filed) &&
+       email_imap_mailbox_url(conn, answered_folder, uidvalidity, url, sizeof(url))) {
+      rc = 0;
+      curl_easy_setopt(curl, CURLOPT_URL, url);
+      char cmd[64];
+      snprintf(cmd, sizeof(cmd), "UID STORE %u +FLAGS.SILENT (\\Answered)", uid);
+      curl_buffer_t buf;
+      const CURLcode res = email_imap_run_command(curl, &dctx, conn, "flags", cmd, true, &buf);
+      curl_buffer_free(&buf);
+      if (res != CURLE_OK) {
+         OLOG_WARNING("email: couldn't mark UID %u answered: %s", uid, curl_easy_strerror(res));
+         rc = 1;
+      }
    }
-   return 0;
+   email_instrument_op_done(conn->username, "send", curl, &dctx);
+   curl_easy_cleanup(curl);
+   return rc;
 }

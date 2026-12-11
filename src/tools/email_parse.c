@@ -505,6 +505,64 @@ static const char *next_fetch_boundary(const char *from) {
    return NULL;
 }
 
+bool email_imap_inline_literals(const char *in, size_t len, char *out, size_t cap) {
+   if (!in || !out || cap == 0)
+      return false;
+   size_t o = 0;
+   bool quoted = false;
+#define PUT(c)              \
+   do {                     \
+      if (o + 1 >= cap)     \
+         return false;      \
+      out[o++] = (char)(c); \
+   } while (0)
+   for (size_t i = 0; i < len; i++) {
+      const char c = in[i];
+      if (quoted) {
+         PUT(c);
+         if (c == '\\' && i + 1 < len)
+            PUT(in[++i]);
+         else if (c == '"')
+            quoted = false;
+         continue;
+      }
+      if (c == '"') {
+         quoted = true;
+         PUT(c);
+         continue;
+      }
+      /* "{N}" CRLF outside a string: a literal of N octets follows. */
+      size_t k = i + 1, n = 0;
+      if (c == '{' && k < len && isdigit((unsigned char)in[k])) {
+         for (; k < len && isdigit((unsigned char)in[k]); k++) {
+            if (n <= len) /* past it, n only stays too big (and can't overflow) */
+               n = n * 10 + (size_t)(in[k] - '0');
+         }
+         if (k + 2 < len && in[k] == '}' && in[k + 1] == '\r' && in[k + 2] == '\n') {
+            if (n > len - (k + 3))
+               return false;
+            const char *lit = in + k + 3;
+            PUT('"');
+            /* Past the limit, only this string shows blank. */
+            for (size_t m = 0; n <= EMAIL_IMAP_LITERAL_MAX && m < n; m++) {
+               if (lit[m] == '\r' || lit[m] == '\n' || lit[m] == '\0')
+                  continue;
+               if (lit[m] == '"' || lit[m] == '\\')
+                  PUT('\\');
+               PUT(lit[m]);
+            }
+            PUT('"');
+            i = k + 2 + n; /* the loop's i++ steps past the literal */
+            continue;
+         }
+      }
+      PUT(c);
+   }
+#undef PUT
+   out[o] = '\0';
+   return true;
+}
+
 const char *email_imap_next_fetch(const char *p,
                                   const char **out_seg,
                                   size_t *out_seg_len,

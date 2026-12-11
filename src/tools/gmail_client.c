@@ -863,7 +863,8 @@ int gmail_send(const char *token,
                                      .subject = safe_subject,
                                      .in_reply_to = in_reply_to,
                                      .references = references,
-                                     .body = body };
+                                     .body = body,
+                                     .html_part = true };
    char *message = email_compose_message(&compose);
    if (!message)
       return 1;

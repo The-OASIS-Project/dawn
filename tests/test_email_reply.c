@@ -256,8 +256,32 @@ static void test_compose_new(void) {
                             "Content-Type: text/plain; charset=UTF-8\r\n"
                             "MIME-Version: 1.0\r\n"
                             "\r\n"
-                            "Body\n",
+                            "Body\r\n",
                             msg);
+   free(msg);
+}
+
+/* Our Message-ID goes in after the subject; one that isn't a well-formed
+ * msg-id is left out, never sent to end a header line.  Every line ends CRLF. */
+static void test_compose_message_id_and_crlf(void) {
+   email_compose_t c = { .date = "D",
+                         .from = "me@example.com",
+                         .to = "ann@example.com",
+                         .subject = "Hi",
+                         .message_id = "<abc123@example.com>",
+                         .body = "one\ntwo\r\nthree" };
+   char *msg = email_compose_message(&c);
+   TEST_ASSERT_NOT_NULL(strstr(msg, "Subject: Hi\r\nMessage-ID: <abc123@example.com>\r\n"));
+   TEST_ASSERT_NOT_NULL(strstr(msg, "\r\n\r\none\r\ntwo\r\nthree"));
+   for (const char *p = msg; *p; p++) {
+      if (*p == '\n')
+         TEST_ASSERT_TRUE(p > msg && p[-1] == '\r');
+   }
+   free(msg);
+   c.message_id = "<bad\r\nBcc: x@evil>";
+   msg = email_compose_message(&c);
+   TEST_ASSERT_NULL(strstr(msg, "Message-ID"));
+   TEST_ASSERT_NULL(strstr(msg, "Bcc"));
    free(msg);
 }
 
@@ -372,6 +396,35 @@ static void test_compose_sanitizes(void) {
    free(msg);
 }
 
+/* The Gmail API's message: plain text and its HTML (escaped, a <br> per line,
+ * leading and repeated spaces kept as &nbsp;, a tab as four), both base64, as
+ * multipart/alternative. */
+static void test_compose_html_part(void) {
+   const email_compose_t c = { .date = "D",
+                               .from = "me@example.com",
+                               .to = "ann@example.com",
+                               .subject = "Hi",
+                               .body = "a<b\n  c &  \"d\"\n\tt",
+                               .html_part = true };
+   char *msg = email_compose_message(&c);
+   TEST_ASSERT_NOT_NULL(msg);
+   TEST_ASSERT_NOT_NULL(strstr(
+       msg, "Content-Type: multipart/alternative; boundary=\"=_dawn_alt\"\r\n"
+            "MIME-Version: 1.0\r\n\r\n--=_dawn_alt\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n"
+            "Content-Transfer-Encoding: base64\r\n\r\n"
+            "YTxiDQogIGMgJiAgImQiDQoJdA==\r\n"
+            "--=_dawn_alt\r\n"
+            "Content-Type: text/html; charset=UTF-8\r\n"
+            "Content-Transfer-Encoding: base64\r\n\r\n"
+            "PGRpdiBkaXI9ImF1dG8iPmEmbHQ7Yjxicj4NCiZuYnNwOyZuYnNwO2MgJmFtcDsgJm5ic3A7JnF1\r\n"
+            "b3Q7ZCZxdW90Ozxicj4NCiZuYnNwOyZuYnNwOyZuYnNwOyZuYnNwO3Q8L2Rpdj4NCg==\r\n"
+            "--=_dawn_alt--\r\n"));
+   /* One Content-Type in the header block, none of the old single-part one. */
+   TEST_ASSERT_NULL(strstr(msg, "Subject: Hi\r\nContent-Type: text/plain"));
+   free(msg);
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_msgid_first);
@@ -384,6 +437,8 @@ int main(void) {
    RUN_TEST(test_quote);
    RUN_TEST(test_quote_cut);
    RUN_TEST(test_compose_new);
+   RUN_TEST(test_compose_html_part);
+   RUN_TEST(test_compose_message_id_and_crlf);
    RUN_TEST(test_header_mailbox);
    RUN_TEST(test_compose_non_ascii);
    RUN_TEST(test_compose_reply);

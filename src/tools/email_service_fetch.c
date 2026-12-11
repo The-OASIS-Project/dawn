@@ -41,11 +41,6 @@
 #include "tools/gmail_client.h"
 #include "tools/oauth_client.h"
 
-/** IMAP server is Gmail (regardless of auth type) */
-static bool is_gmail_imap_server(const email_account_t *acct) {
-   return strcasestr(acct->imap_server, "gmail.com") != NULL;
-}
-
 /* The folder-name check (email_service.c), under a shorter local name. */
 #define validate_folder_name email_service_validate_folder_name
 
@@ -53,7 +48,13 @@ static bool is_gmail_imap_server(const email_account_t *acct) {
 typedef struct {
    char gmail_query[256]; /* Gmail search fragment (e.g. "in:sent", "label:\"Receipts\"") */
    char imap_folder[128]; /* IMAP folder name (e.g. "INBOX", "[Gmail]/Sent Mail") */
-   bool imap_all;         /* "all" on a generic IMAP server: the folder it marks \All, if any */
+   /* On a generic IMAP server, the role the name stands for ("sent", "spam", "all",
+    * ...; NULL = none): the listing selects the server's own folder for it,
+    * imap_folder being the fallback. */
+   const char *role;
+   /* On Gmail's IMAP, search keys the folder needs (its own X-GM-RAW search):
+    * "" for none. */
+   const char *imap_criteria;
 } folder_norm_t;
 
 /** Normalization map entry */
@@ -62,17 +63,23 @@ typedef struct {
    const char *gmail_query;
    const char *imap_gmail;   /* IMAP folder on Gmail servers */
    const char *imap_generic; /* IMAP folder on non-Gmail servers (NULL = unsupported) */
+   const char *role;         /* its folder role on a generic server (NULL = none) */
+   const char *gmail_raw;    /* Gmail IMAP: X-GM-RAW keys the folder needs (NULL = none) */
 } folder_map_entry_t;
 
 static const folder_map_entry_t folder_map[] = {
-   { "inbox", "in:inbox", "INBOX", "INBOX" },
-   { "sent", "in:sent", "[Gmail]/Sent Mail", "Sent" },
-   { "trash", "in:trash", "[Gmail]/Trash", "Trash" },
-   { "spam", "in:spam", "[Gmail]/Spam", "Spam" },
-   { "drafts", "in:drafts", "[Gmail]/Drafts", "Drafts" },
-   { "starred", "is:starred", "[Gmail]/Starred", NULL },
-   { "important", "is:important", "[Gmail]/Important", NULL },
-   { "all", "in:all", "[Gmail]/All Mail", NULL },
+   { "inbox", "in:inbox", "INBOX", "INBOX", NULL, NULL },
+   { "sent", "in:sent", "[Gmail]/Sent Mail", "Sent", "sent", NULL },
+   { "trash", "in:trash", "[Gmail]/Trash", "Trash", "trash", NULL },
+   { "spam", "in:spam", "[Gmail]/Spam", "Spam", "spam", NULL },
+   { "drafts", "in:drafts", "[Gmail]/Drafts", "Drafts", "drafts", NULL },
+   /* Archived: out of the inbox, not sent or drafted (in:all leaves out spam
+    * and trash).  Gmail over IMAP: All Mail, searched with the same exclusions. */
+   { "archive", "in:all -in:inbox -in:sent -in:drafts", "[Gmail]/All Mail", "Archive", "archive",
+     " X-GM-RAW \"-in:inbox -in:sent -in:drafts\"" },
+   { "starred", "is:starred", "[Gmail]/Starred", NULL, NULL, NULL },
+   { "important", "is:important", "[Gmail]/Important", NULL, NULL, NULL },
+   { "all", "in:all", "[Gmail]/All Mail", NULL, "all", NULL },
 };
 #define FOLDER_MAP_COUNT (sizeof(folder_map) / sizeof(folder_map[0]))
 
@@ -88,6 +95,7 @@ static void strip_folder_quotes(const char *src, char *dst, size_t dst_len) {
 
 static void normalize_folder(const char *folder, const email_account_t *acct, folder_norm_t *out) {
    memset(out, 0, sizeof(*out));
+   out->imap_criteria = "";
 
    /* Empty/NULL = default inbox */
    if (!folder || !folder[0]) {
@@ -100,16 +108,17 @@ static void normalize_folder(const char *folder, const email_account_t *acct, fo
    for (size_t i = 0; i < FOLDER_MAP_COUNT; i++) {
       if (strcasecmp(folder, folder_map[i].user_name) == 0) {
          snprintf(out->gmail_query, sizeof(out->gmail_query), "%s", folder_map[i].gmail_query);
-         if (is_gmail_imap_server(acct)) {
+         if (email_svc_is_gmail_imap(acct)) {
             snprintf(out->imap_folder, sizeof(out->imap_folder), "%s", folder_map[i].imap_gmail);
-         } else if (folder_map[i].imap_generic) {
-            snprintf(out->imap_folder, sizeof(out->imap_folder), "%s", folder_map[i].imap_generic);
-         } else {
-            /* Not named on generic IMAP: INBOX, unless (for "all") the server
-             * marks a folder \All, looked up once connected (imap_all_folder). */
-            snprintf(out->imap_folder, sizeof(out->imap_folder), "INBOX");
-            out->imap_all = strcasecmp(folder_map[i].user_name, "all") == 0;
+            if (folder_map[i].gmail_raw)
+               out->imap_criteria = folder_map[i].gmail_raw;
+            return;
          }
+         /* A generic server names these as it likes (cPanel: INBOX.Sent,
+          * INBOX.spam): the usual name, or INBOX, until its own is looked up. */
+         snprintf(out->imap_folder, sizeof(out->imap_folder), "%s",
+                  folder_map[i].imap_generic ? folder_map[i].imap_generic : "INBOX");
+         out->role = folder_map[i].role;
          return;
       }
    }
@@ -120,16 +129,6 @@ static void normalize_folder(const char *folder, const email_account_t *acct, fo
    strip_folder_quotes(folder, safe, sizeof(safe));
    snprintf(out->gmail_query, sizeof(out->gmail_query), "label:\"%s\"", safe);
    snprintf(out->imap_folder, sizeof(out->imap_folder), "%s", folder);
-}
-
-/* "all" on a generic IMAP server: the folder it marks \All (RFC 6154), when it
- * marks one; else INBOX stays. */
-static void imap_all_folder(const email_conn_t *conn, folder_norm_t *norm) {
-   if (!norm->imap_all)
-      return;
-   char all[sizeof(norm->imap_folder)];
-   if (email_imap_all_mail_folder(conn, all, sizeof(all)) && validate_folder_name(all))
-      snprintf(norm->imap_folder, sizeof(norm->imap_folder), "%s", all);
 }
 
 /* =============================================================================
@@ -314,9 +313,9 @@ static int recent_on_account(const email_account_t *acct,
       *err = email_svc_conn_err(rc);
       rc = 1;
    } else {
-      imap_all_folder(&conn, &norm);
-      rc = email_fetch_recent(&conn, norm.imap_folder, count, unread_only, &page, out, max,
-                              out_count, want_unread ? inbox_unread : NULL, err);
+      rc = email_fetch_recent(&conn, norm.imap_folder, sizeof(norm.imap_folder), norm.role,
+                              norm.imap_criteria, count, unread_only, &page, out, max, out_count,
+                              want_unread ? inbox_unread : NULL, err);
       /* The panel's first inbox page learns what the account can move to, while
        * the lease is held (cached roles cost nothing; else one probe an hour). */
       if (rc == 0 && want_unread && email_svc_caps_probe_due(acct->id)) {
@@ -436,8 +435,8 @@ static int search_single_account(email_account_t *acct,
       *err = email_svc_conn_err(rc);
       rc = 1;
    } else {
-      imap_all_folder(&conn, &norm);
-      rc = email_search(&conn, norm.imap_folder, params, &page, out, max, out_count, err);
+      rc = email_search(&conn, norm.imap_folder, sizeof(norm.imap_folder), norm.role,
+                        norm.imap_criteria, params, &page, out, max, out_count, err);
    }
    email_svc_lease_end(&lease);
    sodium_memzero(&conn, sizeof(conn));
@@ -477,6 +476,8 @@ static const char *search_failure_reason(email_err_t err) {
          return "can't search non-ASCII text";
       case EMAIL_ERR_BUSY:
          return "busy with another request";
+      case EMAIL_ERR_FOLDER_MISSING:
+         return "no such folder";
       default:
          return "unreachable";
    }

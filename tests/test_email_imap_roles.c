@@ -95,6 +95,28 @@ static void test_unmarked_by_name(void) {
    TEST_ASSERT_EQUAL_STRING("Trash", r.trash);
 }
 
+/* Sent, drafts and junk: a marked folder, else the usual names, cPanel's
+ * lower-case "INBOX.spam" included. */
+static void test_sent_drafts_junk(void) {
+   email_imap_roles_t r;
+   memset(&r, 0, sizeof(r));
+   email_imap_roles_from_list("* LIST (\\HasNoChildren) \".\" \"INBOX.Sent\"\r\n"
+                              "* LIST (\\HasNoChildren) \".\" \"INBOX.Drafts\"\r\n"
+                              "* LIST (\\HasNoChildren) \".\" \"INBOX.spam\"\r\n",
+                              NULL, &r);
+   TEST_ASSERT_EQUAL_STRING("INBOX.Sent", r.sent);
+   TEST_ASSERT_EQUAL_STRING("INBOX.Drafts", r.drafts);
+   TEST_ASSERT_EQUAL_STRING("INBOX.spam", r.junk);
+   /* A marked folder wins over a usual name. */
+   email_imap_roles_from_list("* LIST () \"/\" Sent\r\n"
+                              "* LIST (\\Sent) \"/\" \"Sent Items\"\r\n"
+                              "* LIST (\\Junk) \"/\" \"Junk E-mail\"\r\n",
+                              NULL, &r);
+   TEST_ASSERT_EQUAL_STRING("Sent Items", r.sent);
+   TEST_ASSERT_EQUAL_STRING("Junk E-mail", r.junk);
+   TEST_ASSERT_EQUAL_STRING("", r.drafts);
+}
+
 static void test_none_means_none(void) {
    email_imap_roles_t r;
    memset(&r, 0, sizeof(r));
@@ -248,6 +270,7 @@ int main(void) {
    RUN_TEST(test_gmail);
    RUN_TEST(test_outlook_marked);
    RUN_TEST(test_unmarked_by_name);
+   RUN_TEST(test_sent_drafts_junk);
    RUN_TEST(test_none_means_none);
    RUN_TEST(test_quoted_names_and_nil_delimiter);
    RUN_TEST(test_quote_folder);
