@@ -651,6 +651,10 @@
    function showPreview(payload, body) {
       importState.previewData = payload;
       importState.previewBody = body;
+      /* The switches as the preview applied them (the daemon may withhold
+       * trust): the next preview again starts from what is shown. */
+      importState.asInFile = !!payload.as_in_file;
+      importState.includeForgotten = !!payload.include_forgotten;
       renderImportReport(payload, false);
       showReportView();
       setButton('memory-import-preview-btn', { hidden: true });

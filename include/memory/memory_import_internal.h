@@ -85,6 +85,10 @@ typedef struct {
    /** The file's own tags, confidence and origins are kept (as_in_file, for a
     *  JSON file; text carries none). */
    bool trust;
+   /** The trust switch was asked for and not applied: more rows read like
+    *  instructions than a report lists (they can't all be shown). */
+   bool trust_withheld;
+   int flagged; /**< rows the filter flagged that the import may add (decided before any write) */
    /** The file's "you" when the file isn't trusted: imported as any entity,
     *  and the report says so (NULL: none, or trusted). */
    const memory_db_import_row_t *untrusted_self;

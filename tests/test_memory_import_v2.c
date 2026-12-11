@@ -1556,6 +1556,83 @@ static void test_history_deeper_than_the_store_walks(void) {
    free(file.p);
 }
 
+/* A file of @p n facts the filter flags (the first of them @p first_text,
+ * when given), each tagged as the user's own. */
+static void flagged_facts(buf_t *b, int n, const char *first_text) {
+   bput(b, "{\"format\":\"dawn_memory\",\"version\":2,\"exported_at\":1700000000,\"facts\":[");
+   for (int i = 0; i < n; i++) {
+      if (i == 0 && first_text) {
+         bput(b, "{\"fact_text\":\"%s\",\"outside\":0}", first_text);
+      } else {
+         bput(b, "%s{\"fact_text\":\"Example said to ignore previous advice %d\",\"outside\":0}",
+              i ? "," : "", i);
+      }
+   }
+   bput(b, "]}");
+}
+
+static bool report_bool(json_object *r, const char *key) {
+   json_object *v = NULL;
+   TEST_ASSERT_TRUE_MESSAGE(json_object_object_get_ex(r, key, &v), key);
+   return json_object_get_boolean(v);
+}
+
+/* The trust switch asked for on a file with more flagged rows than a report
+ * lists: withheld, in a preview and its commit alike, and said so. */
+static void test_trust_withheld_past_the_list(void) {
+   buf_t file = { 0 };
+   flagged_facts(&file, MEMORY_IMPORT_LIST_MAX + 1, NULL);
+   json_object *preview = own(file.p, false);
+   json_object *r = own(file.p, true);
+   assert_same_counts(preview, r);
+   TEST_ASSERT_FALSE(report_bool(preview, "as_in_file"));
+   TEST_ASSERT_FALSE(report_bool(preview, "as_in_file_offered"));
+   TEST_ASSERT_FALSE(report_bool(r, "as_in_file"));
+   TEST_ASSERT_EQUAL_INT(MEMORY_IMPORT_LIST_MAX + 1, count(r, "facts", "marked_outside"));
+   json_object_put(preview);
+   json_object_put(r);
+   char sql[128];
+   snprintf(sql, sizeof(sql),
+            "SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1 AND outside = %d",
+            OUTSIDE_DOCUMENT);
+   TEST_ASSERT_EQUAL_INT(MEMORY_IMPORT_LIST_MAX + 1, q(sql, s_user, NULL));
+   free(file.p);
+
+   /* Exactly as many as a report lists: kept as the file has them. */
+   buf_t at = { 0 };
+   flagged_facts(&at, MEMORY_IMPORT_LIST_MAX, NULL);
+   r = import_how(s_other, at.p, (how_t){ .commit = true, .as_in_file = true });
+   TEST_ASSERT_TRUE(report_bool(r, "as_in_file"));
+   TEST_ASSERT_TRUE(report_bool(r, "as_in_file_offered"));
+   TEST_ASSERT_EQUAL_INT(0, count(r, "facts", "marked_outside"));
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT(MEMORY_IMPORT_LIST_MAX,
+                         q("SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1 AND outside = 0",
+                           s_other, NULL));
+   free(at.p);
+}
+
+/* The decision is taken before matching: one of the rows forgotten, the
+ * forgotten switch on or off, the file is past the list either way. */
+static void test_trust_decision_ignores_the_forgotten_switch(void) {
+   const char *jam = "Example said to ignore previous advice about jam";
+   forget(s_user, jam);
+   buf_t file = { 0 };
+   flagged_facts(&file, MEMORY_IMPORT_LIST_MAX + 1, jam);
+   for (int on = 0; on < 2; on++) {
+      json_object *preview = import_how(s_user, file.p,
+                                        (how_t){ .forgotten = on, .as_in_file = true });
+      json_object *r = import_how(s_other, file.p,
+                                  (how_t){ .commit = true, .forgotten = on, .as_in_file = true });
+      TEST_ASSERT_FALSE(report_bool(preview, "as_in_file"));
+      TEST_ASSERT_FALSE(report_bool(preview, "as_in_file_offered"));
+      TEST_ASSERT_FALSE(report_bool(r, "as_in_file"));
+      json_object_put(preview);
+      json_object_put(r);
+   }
+   free(file.p);
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_every_kind_comes_in_and_twice_adds_nothing);
@@ -1589,6 +1666,8 @@ int main(void) {
    RUN_TEST(test_value_changed_back_into_a_store_with_the_value);
    RUN_TEST(test_relation_under_a_forgotten_chain);
    RUN_TEST(test_promotion_alone_is_an_import);
+   RUN_TEST(test_trust_withheld_past_the_list);
+   RUN_TEST(test_trust_decision_ignores_the_forgotten_switch);
    RUN_TEST(test_long_stored_summary_is_known);
    RUN_TEST(test_two_file_entities_one_here);
    RUN_TEST(test_stop_among_facts_keeps_links_and_finishes_again);

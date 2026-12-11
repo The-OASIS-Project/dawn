@@ -362,7 +362,8 @@ json_object *memory_import_build_report(memory_import_state_t *imp,
                                                                   : "text"));
    json_object_object_add(r, "include_forgotten",
                           json_object_new_boolean(imp->opts->include_forgotten));
-   json_object_object_add(r, "as_in_file", json_object_new_boolean(imp->opts->as_in_file));
+   /* The switch as the run applied it (withheld past the list, or for text). */
+   json_object_object_add(r, "as_in_file", json_object_new_boolean(imp->trust));
    if (imp->error) {
       json_object_object_add(r, "success", json_object_new_boolean(0));
       json_object_object_add(r, "error", json_object_new_string(imp->error));
@@ -381,9 +382,10 @@ json_object *memory_import_build_report(memory_import_state_t *imp,
    }
    if (imp->json) {
       add_file(r, imp);
-      /* The switch is offered only when every row it would vouch for is shown. */
+      /* The switch applies only when every row it would vouch for can be shown
+       * (parse_file decides, before any write). */
       json_object_object_add(r, "as_in_file_offered",
-                             json_object_new_boolean(l.total[L_FLAGGED] <= MEMORY_IMPORT_LIST_MAX));
+                             json_object_new_boolean(imp->flagged <= MEMORY_IMPORT_LIST_MAX));
    }
    /* Facts and preferences always; the rest of the kinds when the file has
     * them (version 2). */

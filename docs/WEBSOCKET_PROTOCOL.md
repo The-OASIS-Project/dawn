@@ -2492,9 +2492,11 @@ Cookie: <the login cookie>
   row whose file tag is already outside text stays so either way. A version 2 file's `mention_count`
   and `reinforcement_count` are kept only with it (else a new row starts at 1), and its "you"
   (`is_user_self`) is honoured only with it. It changes nothing for pasted text, which carries none
-  of these. Send the import with the value its preview had (the report echoes it). A daemon that
-  doesn't know the argument ignores it and its report has no `as_in_file`: treat that as not
-  kept.
+  of these. It is applied only when every row the memory filter flags can be listed: a file with
+  more flagged rows than a list holds (100, counted before anything is matched, so whatever
+  `forgotten` is) is read without it, preview and import alike, and those rows are stored as
+  outside text. Send the import with the value its preview echoed. A daemon that doesn't know
+  the argument ignores it and its report has no `as_in_file`: treat that as not kept.
 - Auth is the login cookie, as the other uploads; a browser's request must be same-origin
   (`403 {"success":false,"error":"forbidden"}`), and one without a login gets `401`.
 
@@ -2696,9 +2698,10 @@ arrive before the 202 reply is read).
   `not_applied`: the import wasn't `as_in_file`). A `promoted` entity is a change to the store
   even when nothing is added: importing the same file makes it, and the frame says so. `totals`
   covers every list.
-- `as_in_file_offered` (a JSON file): false when more rows are `flagged` than a list holds (100),
-  so a client doesn't offer `as_in_file` for rows it can't show.
-- `as_in_file`: the argument.
+- `as_in_file_offered` (a JSON file): false when the file has more flagged rows than a list
+  holds (100); `as_in_file` is then not applied, and a client says why and offers no switch.
+- `as_in_file`: the switch as the run applied it: the argument, unless the file has too many
+  flagged rows (above) or isn't JSON.
 - `sample`: up to 50 new facts, as they will be stored (`outside`: stored as outside text).
 - `version`, `exported_at` and `not_imported`: a JSON file only; `exported_at` only when the file
   has one before now; `not_imported` only when the file has entities or relations.

@@ -480,6 +480,35 @@ static void run(memory_import_state_t *imp, bool *held) {
    }
 }
 
+/* Rows the filter flagged that are still to be decided (any the import may add). */
+static int flagged_rows(const memory_import_state_t *imp) {
+   int n = 0;
+   for (int i = 0; i < imp->n; i++) {
+      n += imp->extra[i].flagged && imp->rows[i].outcome == MEMORY_IMPORT_PENDING;
+   }
+   return n;
+}
+
+/* A JSON file, trusted as asked only when every row it would vouch for can be
+ * listed for the user to see: otherwise it is read again untrusted, before
+ * anything is decided, so a preview and its commit agree.  The count is taken
+ * before matching, so it doesn't depend on the forgotten switch. */
+static void parse_file(memory_import_state_t *imp, const char *body, size_t len) {
+   memory_import_parse_json(imp, body, len);
+   imp->flagged = flagged_rows(imp);
+   if (imp->error || !imp->trust || imp->flagged <= MEMORY_IMPORT_LIST_MAX) {
+      return;
+   }
+   import_free(imp);
+   *imp = (memory_import_state_t){
+      .opts = imp->opts,
+      .json = true,
+      .trust_withheld = true,
+   };
+   memory_import_parse_json(imp, body, len);
+   imp->flagged = flagged_rows(imp);
+}
+
 json_object *memory_import_run(const memory_import_opts_t *opts,
                                const char *body,
                                size_t len,
@@ -510,7 +539,7 @@ json_object *memory_import_run(const memory_import_opts_t *opts,
    } else if (len > MEMORY_IMPORT_MAX_BYTES) {
       memory_import_fail(&imp, "too large", "File too large");
    } else if (imp.json) {
-      memory_import_parse_json(&imp, body, len);
+      parse_file(&imp, body, len);
    } else {
       memory_import_parse_text(&imp, body, len);
    }

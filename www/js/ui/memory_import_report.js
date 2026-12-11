@@ -286,9 +286,9 @@
             el(
                'p',
                'memory-import-note',
-               `${p.attention?.totals?.flagged || 0} items read like instructions, too many to ` +
-                  "show, so this file can't be kept as saved: import it without that, or " +
-                  'split it.'
+               'Too many items read like instructions to list them all, so this file ' +
+                  "isn't kept as saved: they are imported as outside text. Split the file to " +
+                  'keep it as saved.'
             )
          );
          return wrap;
