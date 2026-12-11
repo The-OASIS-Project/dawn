@@ -667,6 +667,20 @@ int memory_db_prune_low_confidence(int user_id, float threshold, int *count_out)
  */
 int memory_db_prune_old_summaries(int user_id, int retention_days, int *count_out);
 
+/** Days a memory_citation_audit row is kept.  Read only by benchmark scripts
+ *  (benchmarks/citation_audit_summary.py, benchmarks/dawn_ab/run_ab.py), never
+ *  by the daemon. */
+#define MEMORY_CITATION_AUDIT_RETENTION_DAYS 90
+
+/**
+ * @brief Delete citation audit rows (every user's) older than @p retention_days
+ *
+ * @param retention_days Delete rows older than this
+ * @param count_out Output: number of rows deleted (may be NULL)
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_prune_citation_audit(int retention_days, int *count_out);
+
 /**
  * @brief Get all user IDs that have memory data (facts, preferences or
  *        entities: one left only orphan entities still needs the sweep)

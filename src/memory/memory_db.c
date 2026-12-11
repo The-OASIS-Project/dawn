@@ -520,6 +520,36 @@ int memory_db_prune_old_summaries(int user_id, int retention_days, int *count_ou
    return MEMORY_DB_SUCCESS;
 }
 
+int memory_db_prune_citation_audit(int retention_days, int *count_out) {
+   if (count_out)
+      *count_out = 0;
+
+   AUTH_DB_LOCK_OR_FAIL();
+   const time_t cutoff = time(NULL) - ((time_t)retention_days * 24 * 60 * 60);
+   sqlite3_stmt *stmt = NULL;
+   int rc = sqlite3_prepare_v2(s_db.db, "DELETE FROM memory_citation_audit WHERE ts < ?", -1, &stmt,
+                               NULL);
+   if (rc != SQLITE_OK) {
+      OLOG_ERROR("memory_db: prune_citation_audit prepare failed: %s", sqlite3_errmsg(s_db.db));
+      AUTH_DB_UNLOCK();
+      return MEMORY_DB_FAILURE;
+   }
+   sqlite3_bind_int64(stmt, 1, (int64_t)cutoff);
+   rc = sqlite3_step(stmt);
+   const int deleted = sqlite3_changes(s_db.db);
+   sqlite3_finalize(stmt);
+   if (rc != SQLITE_DONE) {
+      OLOG_ERROR("memory_db: prune_citation_audit failed: %s", sqlite3_errmsg(s_db.db));
+      AUTH_DB_UNLOCK();
+      return MEMORY_DB_FAILURE;
+   }
+   AUTH_DB_UNLOCK();
+
+   if (count_out)
+      *count_out = deleted;
+   return MEMORY_DB_SUCCESS;
+}
+
 int memory_db_get_all_user_ids(int *out_ids, int max_ids, int *count_out) {
    if (count_out)
       *count_out = 0;

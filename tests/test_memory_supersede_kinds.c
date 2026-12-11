@@ -334,6 +334,20 @@ void test_prune_low_confidence_takes_history(void) {
    assert_all_gone(head, dup, old);
 }
 
+/* The citation audit keeps its recent rows, every user's, and drops the old. */
+void test_prune_citation_audit_keeps_recent_rows(void) {
+   const time_t now = time(NULL);
+   const int64_t ages_days[] = { 0, 89, 91, 400 };
+   for (int i = 0; i < 4; i++) {
+      exec("INSERT INTO memory_citation_audit (user_id, ts) VALUES (1, ?)",
+           (int64_t)now - ages_days[i] * 86400);
+   }
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_prune_citation_audit(90, &n));
+   TEST_ASSERT_EQUAL_INT(2, n);
+   TEST_ASSERT_EQUAL_INT64(2, q("SELECT COUNT(*) FROM memory_citation_audit WHERE user_id = ?", 1));
+}
+
 void test_prune_stale_takes_history(void) {
    int64_t head, dup, old;
    make_history(&head, &dup, &old);
@@ -586,5 +600,6 @@ int main(void) {
    RUN_TEST(test_restored_fact_drops_its_merge_mark);
    RUN_TEST(test_forget_preview_matches_the_forget);
    RUN_TEST(test_gloss_is_never_kept);
+   RUN_TEST(test_prune_citation_audit_keeps_recent_rows);
    return UNITY_END();
 }

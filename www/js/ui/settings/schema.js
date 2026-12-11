@@ -1110,7 +1110,7 @@
             citation_enabled: {
                type: 'checkbox',
                label: 'Memory Citation Signal',
-               hint: 'Tag surfaced memories [M#] and record which the assistant cites (audit-only)',
+               hint: 'Number the memories shown to the assistant [M#] and have it tag the ones it used; the Context panel highlights them',
                advanced: true,
             },
             citation_reinforcement_boost: {

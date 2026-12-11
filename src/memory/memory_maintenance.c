@@ -132,6 +132,13 @@ void memory_run_nightly_decay(void) {
    int told_count = 0;
    memory_db_get_all_user_ids(told_ids, MAX_USERS, &told_count);
    prune_consolidation_record(now);
+   /* Telemetry, not memory: pruned whatever the decay settings. */
+   int audit_rows = 0;
+   memory_db_prune_citation_audit(MEMORY_CITATION_AUDIT_RETENTION_DAYS, &audit_rows);
+   if (audit_rows > 0) {
+      OLOG_INFO("memory_decay: %d citation audit rows past %d days removed", audit_rows,
+                MEMORY_CITATION_AUDIT_RETENTION_DAYS);
+   }
    if (g_config.memory.enabled) {
       sweep_orphan_entities(now);
    }

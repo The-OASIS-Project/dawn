@@ -579,7 +579,8 @@ static const char *SCHEMA_SQL =
     /* Memory citation audit (v77).  One row per assistant turn that surfaced
      * numbered [M#] memories AND had the citation signal enabled: which item_ids
      * were injected vs which the model cited, for measuring injection precision.
-     * Log-only telemetry — retention-prunable; no FK cascade needed. */
+     * Log-only telemetry, pruned nightly past MEMORY_CITATION_AUDIT_RETENTION_DAYS
+     * (memory_maintenance.c); no FK cascade needed. */
     "CREATE TABLE IF NOT EXISTS memory_citation_audit ("
     "   id INTEGER PRIMARY KEY AUTOINCREMENT,"
     "   conversation_id INTEGER DEFAULT 0,"
