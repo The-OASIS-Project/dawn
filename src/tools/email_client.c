@@ -66,6 +66,9 @@
 /* A listing row's raw envelope subject or name, before decoding: a long folded
  * subject of encoded words, never cut mid-word (the decoded text is shorter). */
 #define EMAIL_ENVELOPE_RAW_MAX 1024
+/* A listing's own search keys: " UNSEEN" and a folder's fixed keys (Gmail's
+ * archive: an X-GM-RAW query). */
+#define EMAIL_IMAP_FOLDER_KEYS_MAX 128
 
 /* IMAP per-op timeout budget (TOTAL transfer time: connect + TLS + LOGIN + the
  * command).  The default covers the cheap ops (SEARCH ALL/UNSEEN, ENVELOPE
@@ -960,6 +963,7 @@ int email_fetch_recent(const email_conn_t *conn,
                        char *folder,
                        size_t folder_size,
                        const char *role,
+                       const char *criteria,
                        int count,
                        bool unread_only,
                        email_imap_page_t *page,
@@ -1032,9 +1036,17 @@ int email_fetch_recent(const email_conn_t *conn,
    uint32_t rev_uids[EMAIL_MAX_FETCH_RESULTS];
    int rev_count = 0;
    CURLcode res = CURLE_OK;
+   char keys[EMAIL_IMAP_FOLDER_KEYS_MAX];
+   const int klen = snprintf(keys, sizeof(keys), "%s%s", unread_only ? " UNSEEN" : "",
+                             criteria ? criteria : "");
+   if (klen < 0 || (size_t)klen >= sizeof(keys)) { /* never a cut query */
+      email_instrument_op_done(conn->username, "recent", curl, &dctx);
+      curl_easy_cleanup(curl);
+      return 1;
+   }
    const int selects_before = dctx.select_seen;
-   if (imap_windowed_search(curl, &dctx, conn, "recent", unread_only ? " UNSEEN" : "", page, count,
-                            EMAIL_IMAP_TIMEOUT_SEC, rev_uids, &rev_count, &res) != 0) {
+   if (imap_windowed_search(curl, &dctx, conn, "recent", keys, page, count, EMAIL_IMAP_TIMEOUT_SEC,
+                            rev_uids, &rev_count, &res) != 0) {
       if (res != CURLE_OK)
          *err = listing_failure(conn, from_role, res, selects_before, &dctx);
       email_instrument_op_done(conn->username, "recent", curl, &dctx);
@@ -1064,6 +1076,7 @@ int email_search(const email_conn_t *conn,
                  char *folder,
                  size_t folder_size,
                  const char *role,
+                 const char *criteria,
                  const email_search_params_t *params,
                  email_imap_page_t *page,
                  email_summary_t *out,
@@ -1112,6 +1125,8 @@ int email_search(const email_conn_t *conn,
    if (params->unread_only) {
       BUF_PRINTF(search_cmd, spos, srem, " UNSEEN");
    }
+   if (criteria && criteria[0])
+      BUF_PRINTF(search_cmd, spos, srem, "%s", criteria);
    email_imap_append_search_key(search_cmd, &spos, &srem, "FROM", params->from);
    email_imap_append_search_key(search_cmd, &spos, &srem, "SUBJECT", params->subject);
    email_imap_append_search_key(search_cmd, &spos, &srem, "TEXT", params->text);

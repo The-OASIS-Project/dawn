@@ -102,6 +102,9 @@ void email_svc_after_send(const email_account_t *acct,
                           char *message,
                           const char *reply_id);
 
+/** Whether @p host is one of Gmail's (gmail.com or googlemail.com). */
+bool email_svc_host_is_gmail(const char *host);
+
 /** Whether the account's IMAP server is Gmail's, whatever the login (it files sent mail itself). */
 bool email_svc_is_gmail_imap(const email_account_t *acct);
 

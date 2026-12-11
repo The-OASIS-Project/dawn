@@ -66,6 +66,9 @@ typedef struct {
  *                     "trash", "archive", "all"): the folder the server marks or names
  *                     for it, learned on this listing's login when not cached; else
  *                     @p folder stays
+ * @param criteria     NULL, or search keys the folder itself needs, with a leading
+ *                     space (Gmail's archive: an X-GM-RAW query over All Mail);
+ *                     fixed text, never the user's
  * @param unread_only  If true, only fetch unread (UNSEEN) emails
  * @param page         Optional paging cursor (NULL = first page, no cursor out)
  * @param inbox_unseen Optional: the INBOX's unread count, asked on the same
@@ -78,6 +81,7 @@ int email_fetch_recent(const email_conn_t *conn,
                        char *folder,
                        size_t folder_size,
                        const char *role,
+                       const char *criteria,
                        int count,
                        bool unread_only,
                        email_imap_page_t *page,
@@ -112,7 +116,8 @@ int email_read_message(const email_conn_t *conn,
 
 /**
  * @brief Search emails by criteria in an IMAP folder.
- * @param folder  IMAP folder name, @p folder_size bytes; @p role as for email_fetch_recent
+ * @param folder  IMAP folder name, @p folder_size bytes; @p role and @p criteria as for
+ *                email_fetch_recent
  * @param err     Why it failed (may be NULL): EMAIL_ERR_AUTH_FAILED for a refused
  *                login, EMAIL_ERR_TIMEOUT for a search that ran out of time
  *                (typically a large mailbox with no server-side full-text index,
@@ -123,6 +128,7 @@ int email_search(const email_conn_t *conn,
                  char *folder,
                  size_t folder_size,
                  const char *role,
+                 const char *criteria,
                  const email_search_params_t *params,
                  email_imap_page_t *page,
                  email_summary_t *out,

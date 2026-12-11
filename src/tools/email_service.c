@@ -356,7 +356,14 @@ bool email_svc_is_gmail_api(const email_account_t *acct) {
           strcasestr(acct->imap_server, "gmail.com") != NULL;
 }
 
+bool email_svc_host_is_gmail(const char *host) {
+   /* googlemail.com: Google's other name for the same servers. */
+   return host && (strcasestr(host, "gmail.com") || strcasestr(host, "googlemail.com"));
+}
+
 bool email_svc_is_gmail_imap(const email_account_t *acct) {
+   /* gmail.com only: a googlemail.com account may name its folders
+    * "[Google Mail]/...", which the role lookup finds on the generic path. */
    return strcasestr(acct->imap_server, "gmail.com") != NULL;
 }
 

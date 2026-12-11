@@ -294,7 +294,9 @@ roles (with `\Sent`, `\Drafts`, `\Junk`) give a listing's folder names on a gene
 IMAP server: "sent", "spam", "drafts", "trash", "archive" and "all" list the server's
 own folder for them (cPanel's `INBOX.Sent`, `INBOX.spam`), the usual name as fallback,
 looked up on the listing's own login when not cached (`email_imap_role_on`) and again
-after one turns out gone.
+after one turns out gone. Gmail has no archive folder: over its API "archive" is the
+query `in:all -in:inbox -in:sent -in:drafts`, and over its IMAP All Mail searched with
+the same exclusions through Gmail's `X-GM-RAW` key.
 
 - **IMAP ids are pinned.** An id is `folder:uid.v`, `v` the mailbox's UIDVALIDITY,
   and every SELECT for it carries `;UIDVALIDITY=v`: a mailbox rebuilt since the id
