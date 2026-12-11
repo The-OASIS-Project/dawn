@@ -23,8 +23,6 @@
  * these (cancelling their transfers).
  */
 
-#define _GNU_SOURCE /* strcasestr */
-
 #include <pthread.h>
 #include <sodium.h>
 #include <stdatomic.h>
@@ -97,7 +95,7 @@ void email_svc_after_send(const email_account_t *acct,
    job->conn = *conn;
    /* Gmail's SMTP files what it sends in the mailbox's Sent itself; another
     * relay doesn't, whatever the IMAP server. */
-   if (strcasestr(acct->smtp_server, "gmail.com"))
+   if (email_svc_host_is_gmail(acct->smtp_server))
       free(message);
    else
       job->message = message;
