@@ -953,8 +953,8 @@ int email_service_describe_draft(int user_id,
          str_excerpt_line(d->reply.shown, 100, replying, sizeof(replying));
          str_excerpt_line(d->reply.redirected_from, 64, redirected, sizeof(redirected));
          /* The address first: a display name is the model's to choose. */
-         char as[96];
-         str_excerpt_line(d->reply.send_as, 64, as, sizeof(as));
+         char as[300]; /* the whole alias, as the recipient address is shown whole */
+         str_excerpt_line(d->reply.send_as, 256, as, sizeof(as));
          const int n = snprintf(out, out_len,
                                 "send email to %s%s%s%s from %s%s%s, subject \"%s\"%s%s%s%s%s: "
                                 "\"%s\"",
