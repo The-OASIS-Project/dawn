@@ -96,8 +96,8 @@ read, as replying in a mail client does.
   `\Answered`, on a thread of its own (`email_service_sent.c`), so "sent" comes back as soon
   as SMTP took the mail. Best effort, logged on failure: it waits for the account's lease as
   other email operations do; the email tool's stop cancels and waits for it.
-  Gmail (its API, or its IMAP with SMTP) files its own copy and shows a reply from the
-  thread. Servers whose SMTP also files a copy (Office 365, Outlook.com) get two.
+  Gmail files its own copy (its API, or its SMTP server; a Gmail mailbox sending
+  through another relay gets the APPEND) and shows a reply from the thread. Servers whose SMTP also files a copy (Office 365, Outlook.com) get two.
 - **Composer.** Every outgoing message, reply or not, is built by `email_compose_message`
   (`email_reply.c`), for SMTP and the Gmail API alike, every line ending CRLF. An SMTP send
   carries a Message-ID of its own (`<random@account-domain>`), so the Sent copy and the

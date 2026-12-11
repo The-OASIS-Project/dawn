@@ -91,8 +91,8 @@ void email_svc_lease_end(email_svc_lease_t *lease);
 bool email_svc_is_gmail_api(const email_account_t *acct);
 
 /**
- * @brief After an SMTP send: file @p message in the account's Sent folder (not on
- *        Gmail, which files its own) and mark the original of @p reply_id (an
+ * @brief After an SMTP send: file @p message in the account's Sent folder (not
+ *        through Gmail's SMTP, which files its own) and mark the original of @p reply_id (an
  *        IMAP id, or NULL / "") \Answered, on a thread of its own, so the caller
  *        returns at once; best effort, logged (email_service_sent.c)
  * @param message The message as sent (malloc'd; taken, freed here); NULL for none
