@@ -136,7 +136,7 @@ static bool match_pass(import_stmts_t *st,
          m->gloss = gloss;
       } else if (same && m->keeper_id == 0) {
          m->keeper_id = sqlite3_column_int64(st->match, 2);
-      } else if (ok && !gloss && !superseded && m->near_id == 0 && row->near_check) {
+      } else if (ok && !gloss && !superseded && m->near_id == 0 && row->fact.near_check) {
          m->near_id = id;
          ok = set_current(row, sqlite3_column_text(st->match, 1));
       }
@@ -156,10 +156,10 @@ static bool match_cut(import_stmts_t *st,
    if (!st->prefix && sqlite3_prepare_v2(s_db.db, PREFIX_SQL, -1, &st->prefix, NULL) != SQLITE_OK) {
       return false;
    }
-   const size_t len = memory_import_cut_prefix_len(row->text);
+   const size_t len = memory_import_cut_prefix_len(row->fact.text);
    sqlite3_reset(st->prefix);
    sqlite3_bind_int(st->prefix, 1, user_id);
-   sqlite3_bind_text(st->prefix, 2, row->text, (int)len, SQLITE_STATIC);
+   sqlite3_bind_text(st->prefix, 2, row->fact.text, (int)len, SQLITE_STATIC);
    sqlite3_bind_int64(st->prefix, 3, (int64_t)len);
    sqlite3_bind_int(st->prefix, 4, MEMORY_FACT_TEXT_MAX - 1);
    if (sqlite3_step(st->prefix) == SQLITE_ROW) {
@@ -182,11 +182,11 @@ static bool match_fact(import_stmts_t *st,
                        memory_db_import_row_t *row,
                        fact_match_t *m) {
    memset(m, 0, sizeof(*m));
-   bool ok = match_pass(st, user_id, row, row->hash, row->fold, m);
-   if (ok && m->current_id == 0 && m->keeper_id == 0 && row->fold_full) {
-      ok = match_pass(st, user_id, row, row->hash_full, row->fold_full, m);
+   bool ok = match_pass(st, user_id, row, row->fact.hash, row->fact.fold, m);
+   if (ok && m->current_id == 0 && m->keeper_id == 0 && row->fact.fold_full) {
+      ok = match_pass(st, user_id, row, row->fact.hash_full, row->fact.fold_full, m);
    }
-   if (ok && m->current_id == 0 && m->keeper_id == 0 && row->old_cut) {
+   if (ok && m->current_id == 0 && m->keeper_id == 0 && row->fact.old_cut) {
       ok = match_cut(st, user_id, row, m);
    }
    return ok;
@@ -199,10 +199,10 @@ static bool near_duplicate(int user_id, memory_db_import_row_t *row, int64_t *ne
    memory_fact_t similar[IMPORT_SIMILAR_CANDIDATES];
    int n = 0;
    *near_id = 0;
-   memory_db_internal_fact_find_similar_locked(user_id, row->text, similar,
+   memory_db_internal_fact_find_similar_locked(user_id, row->fact.text, similar,
                                                IMPORT_SIMILAR_CANDIDATES, &n);
    for (int i = 0; i < n; i++) {
-      if (memory_is_duplicate(row->text, similar[i].fact_text, MEMORY_SIMILARITY_THRESHOLD)) {
+      if (memory_is_duplicate(row->fact.text, similar[i].fact_text, MEMORY_SIMILARITY_THRESHOLD)) {
          *near_id = similar[i].id;
          return set_current(row, (const unsigned char *)similar[i].fact_text);
       }
@@ -231,7 +231,7 @@ static void decide_fact(import_stmts_t *st,
    if (current_id > 0) {
       free(row->current); /* a hash-only candidate seen before the exact one */
       row->current = NULL;
-      if (commit && row->near_check && !m.gloss) {
+      if (commit && row->fact.near_check && !m.gloss) {
          /* The user is stating it now, whichever conversation also did.  An
           * exact match only: a near one is listed, never changed. */
          (void)memory_db_internal_exec_locked(MARK_UNSOURCED_SQL, user_id, current_id, 0);
@@ -239,26 +239,26 @@ static void decide_fact(import_stmts_t *st,
       row->outcome = MEMORY_IMPORT_KNOWN;
       return;
    }
-   if (near_id == 0 && row->first_near && row->first->outcome == MEMORY_IMPORT_ADDED) {
+   if (near_id == 0 && row->fact.first_near && row->first->outcome == MEMORY_IMPORT_ADDED) {
       /* A near-duplicate of an earlier line of the paste that was added:
        * known, as it is in a commit once that one is stored, and in a
        * preview, which stored nothing. */
-      row->near = true;
-      row->outcome = set_current(row, (const unsigned char *)row->first->text)
+      row->fact.near = true;
+      row->outcome = set_current(row, (const unsigned char *)row->first->fact.text)
                          ? MEMORY_IMPORT_KNOWN
                          : MEMORY_IMPORT_FAILED;
       return;
    }
-   if (row->near_check && near_id == 0 && !near_duplicate(user_id, row, &near_id)) {
+   if (row->fact.near_check && near_id == 0 && !near_duplicate(user_id, row, &near_id)) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
    if (near_id > 0) {
-      row->near = true;
+      row->fact.near = true;
       row->outcome = MEMORY_IMPORT_KNOWN;
       return;
    }
-   if (row->n_forget_ids > 0 && !restore_forgotten) {
+   if (row->fact.n_forget_ids > 0 && !restore_forgotten) {
       row->outcome = MEMORY_IMPORT_FORGOTTEN;
       return;
    }
@@ -270,39 +270,39 @@ static void decide_fact(import_stmts_t *st,
    /* The user's own word, whoever wrote the file. */
    const memory_provenance_t imported = { .origin = MEMORY_ORIGIN_IMPORT, .outside = row->outside };
    const memory_db_fact_insert_t insert = {
-      .text = row->text,
+      .text = row->fact.text,
       .confidence = row->confidence,
       .source = row->source,
       .created_at = row->created_at,
-      .expires_at = row->expires_at,
+      .expires_at = row->fact.expires_at,
       .prov = &imported,
-      .stems = row->stems,
+      .stems = row->fact.stems,
    };
    if (memory_db_internal_fact_insert_locked(user_id, &insert, NULL) != MEMORY_DB_SUCCESS) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
    row->outcome = MEMORY_IMPORT_ADDED;
-   for (int i = 0; i < row->n_forget_ids; i++) {
-      (void)memory_db_internal_exec_locked(FORGET_DELETE_SQL, user_id, row->forget_ids[i], 0);
+   for (int i = 0; i < row->fact.n_forget_ids; i++) {
+      (void)memory_db_internal_exec_locked(FORGET_DELETE_SQL, user_id, row->fact.forget_ids[i], 0);
    }
 }
 
 static void decide_preference(int user_id, bool commit, memory_db_import_row_t *row) {
    const unsigned char *current = NULL;
    if (row->first && row->first->outcome == MEMORY_IMPORT_ADDED) {
-      current = (const unsigned char *)row->first->text; /* what the file's first one set */
+      current = (const unsigned char *)row->first->pref.value; /* what the file's first one set */
    }
    sqlite3_stmt *cur = s_db.stmt_memory_pref_current;
    sqlite3_reset(cur);
    sqlite3_bind_int(cur, 1, user_id);
-   sqlite3_bind_text(cur, 2, row->category, -1, SQLITE_STATIC);
+   sqlite3_bind_text(cur, 2, row->pref.category, -1, SQLITE_STATIC);
    if (!current && sqlite3_step(cur) == SQLITE_ROW) {
       current = sqlite3_column_text(cur, 1);
       current = current ? current : (const unsigned char *)"";
    }
    if (current) {
-      const bool same = strcmp((const char *)current, row->text) == 0;
+      const bool same = strcmp((const char *)current, row->pref.value) == 0;
       row->outcome = same                        ? MEMORY_IMPORT_KNOWN
                      : set_current(row, current) ? MEMORY_IMPORT_KEPT_CURRENT
                                                  : MEMORY_IMPORT_FAILED;
@@ -315,9 +315,17 @@ static void decide_preference(int user_id, bool commit, memory_db_import_row_t *
       return;
    }
    bool conflict = false;
-   const int rc = memory_db_internal_pref_insert_locked(user_id, row->category, row->text,
-                                                        row->confidence, row->source,
-                                                        row->created_at, row->outside, &conflict);
+   const memory_db_pref_insert_t insert = {
+      .category = row->pref.category,
+      .value = row->pref.value,
+      .confidence = row->confidence,
+      .source = row->source,
+      .created_at = row->created_at,
+      .updated_at = row->created_at,
+      .reinforcement_count = 1,
+      .outside = row->outside,
+   };
+   const int rc = memory_db_internal_pref_insert_locked(user_id, &insert, &conflict);
    row->outcome = rc != MEMORY_DB_SUCCESS ? MEMORY_IMPORT_FAILED
                   : conflict              ? MEMORY_IMPORT_KNOWN
                                           : MEMORY_IMPORT_ADDED;
@@ -331,7 +339,7 @@ static bool decide_repeat(memory_db_import_row_t *row) {
        row->first->outcome == MEMORY_IMPORT_PENDING) {
       return false;
    }
-   if (row->first_near) {
+   if (row->fact.first_near) {
       return false; /* matched itself first (decide_fact) */
    }
    row->repeat = true;
@@ -347,13 +355,13 @@ static void finalize_stmts(import_stmts_t *st) {
 }
 
 int memory_db_import_rows(int user_id,
-                          bool commit,
-                          bool restore_forgotten,
+                          const memory_db_import_opts_t *opts,
                           memory_db_import_row_t *rows,
                           int n) {
-   if (user_id <= 0 || !rows || n < 0) {
+   if (user_id <= 0 || !opts || !rows || n < 0) {
       return MEMORY_DB_FAILURE;
    }
+   const bool commit = opts->commit;
    AUTH_DB_LOCK_OR_FAIL();
    import_stmts_t st = { 0 };
    if (sqlite3_prepare_v2(s_db.db, MATCH_SQL, -1, &st.match, NULL) != SQLITE_OK ||
@@ -371,7 +379,7 @@ int memory_db_import_rows(int user_id,
          continue;
       }
       if (row->kind == MEMORY_IMPORT_ROW_FACT) {
-         decide_fact(&st, user_id, commit, restore_forgotten, row);
+         decide_fact(&st, user_id, commit, opts->restore_forgotten, row);
       } else {
          decide_preference(user_id, commit, row);
       }
@@ -395,7 +403,9 @@ int memory_db_import_rows(int user_id,
          }
          rows[i].outcome = MEMORY_IMPORT_PENDING;
          rows[i].repeat = false;
-         rows[i].near = false;
+         if (rows[i].kind == MEMORY_IMPORT_ROW_FACT) {
+            rows[i].fact.near = false;
+         }
          free(rows[i].current);
          rows[i].current = NULL;
       }

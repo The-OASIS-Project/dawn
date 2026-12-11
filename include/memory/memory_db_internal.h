@@ -53,40 +53,223 @@ void memory_db_internal_bind_provenance(struct sqlite3_stmt *stmt,
  * overflow.  Pure helper — no locks involved. */
 void memory_db_internal_build_like_pattern(const char *keywords, char *out_pattern, size_t max_len);
 
-/* One fact as memory_db_fact_create_at writes it. */
+/** One fact as memory_db_fact_create_at writes it, and what a restored row
+ *  also carries (0: none). */
 typedef struct {
    const char *text;
    float confidence;
    const char *source;
-   int64_t created_at;              /* epoch s */
-   int64_t expires_at;              /* epoch s; 0: durable */
-   const memory_provenance_t *prov; /* NULL: unsourced, conversation origin, not outside */
-   const char *stems;               /* memory_stem_string(text), made with no lock held */
+   int64_t created_at;              /**< epoch s */
+   int64_t expires_at;              /**< epoch s; 0: durable */
+   const memory_provenance_t *prov; /**< NULL: unsourced, conversation origin, not outside */
+   const char *stems;               /**< memory_stem_string(text), made with no lock held */
+   int64_t subject_entity_id;       /**< the entity it is about */
+   int64_t superseded_by;           /**< history: the fact that replaced it */
+   int superseded_kind;             /**< MEMORY_SUPERSEDED_* (with superseded_by) */
+   int64_t superseded_at;           /**< epoch s (with superseded_by) */
 } memory_db_fact_insert_t;
 
-/* Insert one fact with its normalized hash, its keyword-index entry and its
- * source, in a savepoint of its own (inside the caller's transaction, or
- * alone).  MEMORY_DB_SUCCESS with the new id in *id_out (may be NULL), or
- * MEMORY_DB_FAILURE with nothing written (memory_facts has no unique index,
- * so a refusal is a constraint, trigger or database error).  Caller holds the
- * lock. */
+/**
+ * @brief Insert one fact with its normalized hash, its keyword-index entry and
+ *        its source, in a savepoint of its own (inside the caller's
+ *        transaction, or alone)
+ *
+ * The ids @p row gives (subject_entity_id, superseded_by) must be rows of
+ * @p user_id: the helper does not check.  memory_facts has no unique index, so
+ * a refusal is a constraint, trigger or database error.  Caller holds the lock.
+ *
+ * @param user_id Owner
+ * @param row     The fact (non-NULL)
+ * @param id_out  Receives the new id (may be NULL)
+ * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE with nothing written
+ */
 int memory_db_internal_fact_insert_locked(int user_id,
                                           const memory_db_fact_insert_t *row,
                                           int64_t *id_out);
 
-/* Add preference @p category = @p value for @p user_id unless the user has one
- * under that category already (*conflict_out true, nothing written): the file's
- * confidence, source and time (created and updated), unsourced, @p outside.
- * Never reinforces or replaces, unlike memory_db_pref_upsert.
- * MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE.  Caller holds the lock. */
+/** One preference as memory_db_internal_pref_insert_locked writes it. */
+typedef struct {
+   const char *category;
+   const char *value;
+   float confidence;
+   const char *source;
+   int64_t created_at; /**< epoch s */
+   int64_t updated_at; /**< epoch s */
+   int reinforcement_count;
+   int outside; /**< outside_kind_t */
+} memory_db_pref_insert_t;
+
+/**
+ * @brief Add a preference unless the user has one under its category already
+ *
+ * Its confidence, source, times and reinforcement count, unsourced.  Never
+ * reinforces or replaces, unlike memory_db_pref_upsert.  Caller holds the lock.
+ *
+ * @param user_id      Owner
+ * @param row          The preference (non-NULL)
+ * @param conflict_out Receives true when the category was there (nothing
+ *                     written) (non-NULL)
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
 int memory_db_internal_pref_insert_locked(int user_id,
-                                          const char *category,
-                                          const char *value,
-                                          float confidence,
-                                          const char *source,
-                                          int64_t created_at,
-                                          int outside,
+                                          const memory_db_pref_insert_t *row,
                                           bool *conflict_out);
+
+/** One summary as memory_db_summary_create_at writes it. */
+typedef struct {
+   const char *session_id;
+   const char *summary;
+   const char *topics;    /**< NULL: "" */
+   const char *sentiment; /**< NULL: "neutral" */
+   int64_t created_at;    /**< epoch s */
+   int message_count;
+   int duration_seconds;
+   bool consolidated;
+   const memory_provenance_t *prov; /**< NULL: no source, not outside */
+} memory_db_summary_insert_t;
+
+/**
+ * @brief Insert one summary.  Caller holds the lock.
+ *
+ * @param user_id Owner
+ * @param row     The summary (non-NULL; session_id and summary non-NULL)
+ * @param id_out  Receives the new id (may be NULL)
+ * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE with nothing written
+ */
+int memory_db_internal_summary_insert_locked(int user_id,
+                                             const memory_db_summary_insert_t *row,
+                                             int64_t *id_out);
+
+/** One entity as memory_db_internal_entity_insert_locked writes it. */
+typedef struct {
+   const char *name;
+   const char *entity_type;
+   const char *canonical_name; /**< memory_make_canonical_name(name), made by the caller */
+   int64_t first_seen;         /**< epoch s */
+   int64_t last_seen;          /**< epoch s */
+   int mention_count;
+   bool is_user_self;
+} memory_db_entity_insert_t;
+
+/**
+ * @brief Add an entity unless the user has one with its canonical name
+ *
+ * Its own counts and times: never a count bump or a name change, unlike
+ * memory_db_entity_upsert.  Caller holds the lock.
+ *
+ * @param user_id      Owner
+ * @param row          The entity (non-NULL)
+ * @param id_out       Receives the new id, 0 on a conflict (may be NULL)
+ * @param conflict_out Receives true when the name was there (nothing written)
+ *                     (non-NULL)
+ * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE (a second self, a missing
+ *         field, or the database)
+ */
+int memory_db_internal_entity_insert_locked(int user_id,
+                                            const memory_db_entity_insert_t *row,
+                                            int64_t *id_out,
+                                            bool *conflict_out);
+
+/** One relation as memory_db_internal_relation_insert_locked writes it (0 and
+ *  NULL: none). */
+typedef struct {
+   int64_t subject_entity_id;
+   const char *relation;
+   int64_t object_entity_id;
+   const char *object_value;
+   int64_t fact_id;
+   float confidence;
+   int64_t created_at; /**< epoch s */
+   int64_t valid_from; /**< epoch s */
+   int64_t valid_to;   /**< epoch s; 0: open */
+   int mention_count;
+   int64_t closed_by_fact_id;
+   int64_t merged_from_fact_id;
+   int outside; /**< outside_kind_t */
+} memory_db_relation_insert_t;
+
+/**
+ * @brief Add a relation, unsourced, with its own counts and times
+ *
+ * An open row (valid_to 0) the user already has open (same subject, relation
+ * and object) is not written: never a count bump, unlike
+ * memory_db_relation_create.  A closed row is always written: open rows alone
+ * are unique.  The ids @p row gives (subject, object, fact, closed_by,
+ * merged_from) must be rows of @p user_id: the helper does not check.  Caller
+ * holds the lock.
+ *
+ * @param user_id      Owner
+ * @param row          The relation (non-NULL)
+ * @param id_out       Receives the new id, 0 on a conflict (may be NULL)
+ * @param conflict_out Receives true when the open row was there (nothing
+ *                     written) (non-NULL)
+ * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE (a missing entity or fact,
+ *         or the database)
+ */
+int memory_db_internal_relation_insert_locked(int user_id,
+                                              const memory_db_relation_insert_t *row,
+                                              int64_t *id_out,
+                                              bool *conflict_out);
+
+/**
+ * @brief contacts_add with the lock held and the contact's own creation time
+ *
+ * @param user_id    Owner
+ * @param entity_id  The entity it belongs to (must be the user's)
+ * @param field_type "email", "phone", "address"
+ * @param value      The contact value (non-empty)
+ * @param label      Optional label (NULL: "")
+ * @param created_at Epoch s
+ * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND (the entity isn't the user's:
+ *         nothing written) or MEMORY_DB_FAILURE
+ */
+int contacts_add_locked(int user_id,
+                        int64_t entity_id,
+                        const char *field_type,
+                        const char *value,
+                        const char *label,
+                        int64_t created_at);
+
+/**
+ * @brief memory_db_entity_alias_link inside the caller's transaction, for a
+ *        soft link
+ *
+ * Entity @p source_id becomes an alias of @p target_id (of the entity it
+ * names, when @p target_id is itself an alias), and the link's audit row
+ * records both canonical names.  Refused when the source has aliases of its
+ * own.  In a savepoint of its own, so a refusal writes nothing.  The caller
+ * invalidates the entity cache after unlocking.  Caller holds the lock.
+ *
+ * @param user_id         Owner of both entities
+ * @param source_id       The entity that becomes an alias
+ * @param target_id       The entity it is linked to
+ * @param reason          Why, for the audit row (non-NULL)
+ * @param composite_score The merge score (negative: none)
+ * @param evidence_json   The merge evidence (NULL: none)
+ * @param link_id_out     Receives the audit row's id (may be NULL)
+ * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND (either entity not the
+ *         user's) or MEMORY_DB_FAILURE
+ */
+int memory_db_internal_alias_link_locked(int user_id,
+                                         int64_t source_id,
+                                         int64_t target_id,
+                                         const char *reason,
+                                         float composite_score,
+                                         const char *evidence_json,
+                                         int64_t *link_id_out);
+
+/**
+ * @brief Make an entity the user's own (is_user_self)
+ *
+ * Only a row that isn't already and isn't an alias, and only while the user
+ * has no other (the unique index refuses a second).  Caller holds the lock.
+ *
+ * @param user_id   Owner
+ * @param entity_id The entity
+ * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND (no such row of the user,
+ *         already self, or an alias) or MEMORY_DB_FAILURE
+ */
+int memory_db_internal_entity_promote_self_locked(int user_id, int64_t entity_id);
 
 /* memory_db_fact_find_similar with the lock held. */
 int memory_db_internal_fact_find_similar_locked(int user_id,
