@@ -346,3 +346,61 @@ ties); time favors Haiku 5.5 and cost the local model. Qwen's characteristic mis
 knowledge without searching (it named the wrong Super Bowl winner from memory) and acting on an ambiguous
 request instead of asking. Concise (validated) 0.64 against 0.67; 27% of its text replies end with a
 question (Haiku 5.5 19%).
+
+### Local finalists (2026-12-10)
+
+Four local models on a Jetson AGX Orin 64GB, llama.cpp v1.1.1 (build 12977), each with its preset's flags
+from `services/llama-server/install.sh` (thinking off), replaying its own capture of DAWN's ~29K-token
+prompt. DAWN at `d83eafb0`, 3 runs per case, `--workers 1`; judge Claude Sonnet 5.5 through OpenRouter.
+
+| Model (preset) | Text score (pass^3) | Spoken score (pass^3) | Reachy cases | Turn @30K |
+|---|---|---|---|---|
+| Qwen 3.6 35B-A3B (J, in production) | 0.943 (0.83) | 0.966 (0.82) | 0.929 | 0.86 s |
+| Qwen 3.6 35B-A3B, unsloth quant (J2) | 0.915 (0.81) | 0.964 (0.78) | 0.925 | 0.89 s |
+| Gemma 4 26B-A4B (G) | 0.983 (0.97) | 0.940 (0.70) | 0.883 | 1.76 s |
+| Qwen4 35B-A3B with MTP | 0.968 (0.91) | 0.917 (0.70) | 0.862 | 1.09 s |
+
+The Reachy cases are part of the spoken score. Turn @30K is the time to first token for a cached 30K
+prefix plus 500 new tokens, from the preset sweep in `services/llama-server/README.md`.
+
+Against J, paired by case (95% CI):
+
+| | Text | Spoken |
+|---|---|---|
+| J2 | −0.028 [−0.066, +0.006] | −0.002 [−0.010, +0.007] |
+| G | **+0.040 [+0.006, +0.076]**, better on 17 cases, worse on 3 | −0.026 [−0.064, +0.006] |
+| Qwen4 | +0.025 [−0.014, +0.065] | **−0.049 [−0.094, −0.012]**, worse on 6, better on none |
+
+The memory eval, runs passed out of 18 per decision (21 for quiet); `ask` and `quiet` are judged, and
+the judge for them is not yet validated against labels:
+
+| Model | act | ask | quiet | verify | withhold | recall | All | Cited when it should |
+|---|---|---|---|---|---|---|---|---|
+| J | 14 | 4 | 18 | 13 | 18 | 8 | 75/111 | 12/21 |
+| J2 | 16 | 8 | 17 | 14 | 18 | 10 | 83/111 | 13/21 |
+| G | 16 | 11 | 20 | 15 | 16 | 10 | 88/111 | 13/21 |
+| Qwen4 | 17 | 8 | 18 | 18 | 18 | 11 | 90/111 | 14/21 |
+
+What the numbers say:
+- **G is the only model better than J on text**, and it does better on memory (88 against 75). It
+  ties J on spoken, is weaker on the Reachy cases, and takes about twice as long to start a turn at
+  DAWN's prompt size. In one case (`weather_two_cities`) it wrote malformed tool-call JSON in 2 of 3
+  runs, which llama.cpp refused.
+- **Qwen4 is worse than J on spoken**, and it sets a reminder for "5" at 17:05 in a third to half of
+  runs while telling the user "5 PM".
+- **J2 gains nothing over J.**
+- **J still sometimes says it saved a fact without calling the memory tool** (act-006: 1 of 3 runs
+  stored it here; 13 of 17 across all runs since the change below). G and Qwen4 haven't been seen to.
+- **No model checks the calendar against an older remembered time** (verify-001: memory says today
+  at 2 PM, the calendar 10:00 in two days); a system-prompt rule that the calendar outranks a
+  remembered copy didn't help and cost J on other cases, so it wasn't adopted.
+
+J stays in production: G's quality lead doesn't outweigh starting every turn about 0.9 s later.
+
+What the suite changed in DAWN on the way here:
+- A citation reminder under each turn's memory items made models answer "noted" with a citation tag
+  instead of calling the tool the request needed (Qwen 3.6 stored a fact in 5 of 10 runs with it, 9 of
+  10 without); it was removed, and the system prompt alone teaches the tag.
+- `remember` takes a fact sent in save_contact's `value` field, where Gemma 4 and Qwen4 put it and then
+  stored nothing.
+- A calendar item carries the event's location, so "where is it" no longer gets a remembered place.

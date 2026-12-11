@@ -40,7 +40,8 @@ The columns:
   - It checks that a model calls DAWN's tools correctly, and nothing more.
   - Four presets score a perfect 122, so it no longer separates the top models.
   - The pick between finalists is made with `llm_testing/quality` and `llm_testing/memory_eval`, on a
-    real captured prompt.
+    real captured prompt. The latest results are in
+    [LLM_QUALITY_SUITE_DESIGN.md](../../docs/LLM_QUALITY_SUITE_DESIGN.md#local-finalists-2026-12-10).
 
 | Preset | Model | Size | Vision | Turn @30K | Cold @30K | Gen @2K / @30K | Smoke t0 | Smoke t0.7 |
 |---|---|---|---|---|---|---|---|---|
