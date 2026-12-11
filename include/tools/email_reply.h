@@ -112,7 +112,8 @@ bool email_reply_quote(const char *reply,
  */
 void email_header_mailbox(const char *name, const char *addr, char *dst, size_t dst_len);
 
-/* An outgoing plain-text message.  date, from and to are header-ready (the
+/* An outgoing plain-text message (with html_part, the text and its HTML as
+ * multipart/alternative, both base64).  date, from and to are header-ready (the
  * caller sanitized them; from and to through email_header_mailbox); the subject
  * has CR/LF removed and is encoded here when it isn't ASCII; in_reply_to and
  * references are checked here.  A body with non-ASCII text, or a line longer
@@ -126,6 +127,9 @@ typedef struct {
    const char *in_reply_to; /* NULL or "" for a new message */
    const char *references;  /* NULL or "" for a new message */
    const char *body;
+   /* Also send the text as an HTML part (multipart/alternative): the Gmail API
+    * rewraps plain text near 76 columns, and clients show the HTML part instead. */
+   bool html_part;
 } email_compose_t;
 
 /**
