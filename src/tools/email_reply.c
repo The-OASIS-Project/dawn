@@ -284,21 +284,29 @@ static char *body_b64(const char *body) {
 #define ALT_BOUNDARY "=_dawn_alt"
 
 /* @p body as HTML for the alternative part: &, <, >, " escaped, each line
- * ended with <br>, and a space that starts a line or follows another (a tab
- * too) as &nbsp;, so indentation and runs of spaces stay: the lines as written,
- * never rewrapped.  A malloc'd string. */
+ * ended with <br>, a space that starts a line or follows another as &nbsp;,
+ * and a tab as four, so indentation and runs of spaces stay: the lines as
+ * written, never rewrapped.  A malloc'd string. */
 static char *body_html(const char *body) {
    static const char head[] = "<div dir=\"auto\">";
    static const char tail[] = "</div>\n";
-   char *out = malloc(strlen(body) * 6 + sizeof(head) + sizeof(tail));
+   size_t tabs = 0;
+   for (const char *p = body; *p; p++)
+      tabs += *p == '\t';
+   /* 6 bytes a character at most ("&quot;"), a tab 24 */
+   char *out = malloc(strlen(body) * 6 + tabs * 18 + sizeof(head) + sizeof(tail));
    if (!out)
       return NULL;
    char *o = out;
    o += sprintf(o, "%s", head);
    bool space_kept = true; /* at a line's start, or after a space */
    for (const char *p = body; *p; p++) {
-      const bool space = *p == ' ' || *p == '\t';
-      if (space) {
+      if (*p == '\t') {
+         o += sprintf(o, "&nbsp;&nbsp;&nbsp;&nbsp;");
+         space_kept = true;
+         continue;
+      }
+      if (*p == ' ') {
          if (space_kept)
             o += sprintf(o, "&nbsp;");
          else

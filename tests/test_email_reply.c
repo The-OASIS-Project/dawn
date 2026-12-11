@@ -397,14 +397,14 @@ static void test_compose_sanitizes(void) {
 }
 
 /* The Gmail API's message: plain text and its HTML (escaped, a <br> per line,
- * leading and repeated spaces kept as &nbsp;), both base64, as
+ * leading and repeated spaces kept as &nbsp;, a tab as four), both base64, as
  * multipart/alternative. */
 static void test_compose_html_part(void) {
    const email_compose_t c = { .date = "D",
                                .from = "me@example.com",
                                .to = "ann@example.com",
                                .subject = "Hi",
-                               .body = "a<b\n  c &  \"d\"",
+                               .body = "a<b\n  c &  \"d\"\n\tt",
                                .html_part = true };
    char *msg = email_compose_message(&c);
    TEST_ASSERT_NOT_NULL(msg);
@@ -413,12 +413,12 @@ static void test_compose_html_part(void) {
             "MIME-Version: 1.0\r\n\r\n--=_dawn_alt\r\n"
             "Content-Type: text/plain; charset=UTF-8\r\n"
             "Content-Transfer-Encoding: base64\r\n\r\n"
-            "YTxiDQogIGMgJiAgImQi\r\n"
+            "YTxiDQogIGMgJiAgImQiDQoJdA==\r\n"
             "--=_dawn_alt\r\n"
             "Content-Type: text/html; charset=UTF-8\r\n"
             "Content-Transfer-Encoding: base64\r\n\r\n"
             "PGRpdiBkaXI9ImF1dG8iPmEmbHQ7Yjxicj4NCiZuYnNwOyZuYnNwO2MgJmFtcDsgJm5ic3A7JnF1\r\n"
-            "b3Q7ZCZxdW90OzwvZGl2Pg0K\r\n"
+            "b3Q7ZCZxdW90Ozxicj4NCiZuYnNwOyZuYnNwOyZuYnNwOyZuYnNwO3Q8L2Rpdj4NCg==\r\n"
             "--=_dawn_alt--\r\n"));
    /* One Content-Type in the header block, none of the old single-part one. */
    TEST_ASSERT_NULL(strstr(msg, "Subject: Hi\r\nContent-Type: text/plain"));
