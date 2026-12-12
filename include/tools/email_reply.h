@@ -116,15 +116,17 @@ bool email_reply_quote(const char *reply,
 void email_header_mailbox(const char *name, const char *addr, char *dst, size_t dst_len);
 
 /* An outgoing plain-text message (with html_part, the text and its HTML as
- * multipart/alternative, both base64).  date, from and to are header-ready (the
- * caller sanitized them; from and to through email_header_mailbox); the subject
- * has CR/LF removed and is encoded here when it isn't ASCII; in_reply_to and
- * references are checked here.  A body with non-ASCII text, or a line longer
- * than SMTP carries, goes base64. */
+ * multipart/alternative, both base64).  date and from are header-ready (the
+ * caller sanitized them; from through email_header_mailbox); the To and Cc
+ * lines are built here from rcpts, each recipient sanitized, folded between
+ * addresses; the subject has CR/LF removed and is encoded here when it isn't
+ * ASCII; in_reply_to and references are checked here.  A body with non-ASCII
+ * text, or a line longer than SMTP carries, goes base64. */
 typedef struct {
    const char *date;
    const char *from;
-   const char *to;
+   const email_rcpt_t *rcpts; /* its recipients, at least one To */
+   int rcpt_count;
    const char *subject;
    const char *message_id;  /* "<id@domain>", or NULL / "" for none (the server adds one) */
    const char *in_reply_to; /* NULL or "" for a new message */
@@ -136,12 +138,31 @@ typedef struct {
 } email_compose_t;
 
 /**
- * @brief The RFC 5322 message: Date, From, To, Subject, Message-ID, In-Reply-To
+ * @brief Add a recipient to @p list (@p *n of EMAIL_MAX_RECIPIENTS), unless its
+ *        address is already on it (either line; case ignored) or it is empty
+ * @return false when the list is full (it isn't added)
+ */
+bool email_rcpt_add(email_rcpt_t *list, int *n, const char *addr, const char *name, bool cc);
+
+/**
+ * @brief The recipients on one line for a read-back or a confirm: each address
+ *        (with @p names, then its name in parentheses when it has one), comma
+ *        separated, the Cc ones after "cc: "; CR/LF removed
+ * @return false when they don't all fit @p size (none is ever cut)
+ */
+bool email_rcpt_list_shown(const email_rcpt_t *rcpts, int n, bool names, char *out, size_t size);
+
+/* Room for email_rcpt_list_shown of EMAIL_MAX_RECIPIENTS recipients, with names. */
+#define EMAIL_RCPT_SHOWN_MAX (EMAIL_MAX_RECIPIENTS * 340)
+
+/**
+ * @brief The RFC 5322 message: Date, From, To, Cc, Subject, Message-ID, In-Reply-To
  *        and References (when given and well-formed), MIME headers, then the body,
  *        every line ending CRLF
  * @param m The message (non-NULL; every member but message_id, in_reply_to and
  *          references non-NULL)
- * @return a malloc'd string the caller frees, or NULL when out of memory
+ * @return a malloc'd string the caller frees, or NULL when out of memory or the
+ *         recipients have no To
  */
 char *email_compose_message(const email_compose_t *m);
 

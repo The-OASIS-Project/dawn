@@ -124,8 +124,8 @@ bool gmail_send_as_verified(const char *token, const char *alias);
  * @param token        Bearer access token
  * @param from_addr    Sender email address
  * @param display_name Sender display name (may be empty)
- * @param to_addr      Recipient email address
- * @param to_name      Recipient display name (may be NULL)
+ * @param rcpts        Its recipients (To and Cc), 1 to EMAIL_MAX_RECIPIENTS, at least one To
+ * @param rcpt_count   How many
  * @param subject      Email subject
  * @param body         Email body text
  * @param date         The Date header, on the sender's clock (email_service_confirm_send)
@@ -137,8 +137,8 @@ bool gmail_send_as_verified(const char *token, const char *alias);
 int gmail_send(const char *token,
                const char *from_addr,
                const char *display_name,
-               const char *to_addr,
-               const char *to_name,
+               const email_rcpt_t *rcpts,
+               int rcpt_count,
                const char *subject,
                const char *body,
                const char *date,
