@@ -943,9 +943,9 @@ static void expire_pending_trash_locked(void);
 /* What str_excerpt_line adds past the bytes it keeps (its "more" note). */
 #define EMAIL_EXCERPT_NOTE_MAX 40
 /* Why a draft has no text a reply code can show: its recipients wouldn't fit. */
-#define EMAIL_DESCRIBE_TOO_MANY                                                    \
-   "too many recipients to list in a text message; confirm this email in the app " \
-   "or by voice"
+#define EMAIL_DESCRIBE_TOO_MANY                                                      \
+   "too many recipients to list in a text message; ask for this email again in the " \
+   "app or by voice (a draft is confirmed where it was made)"
 
 
 int email_service_describe_draft(int user_id,
