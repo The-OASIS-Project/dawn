@@ -159,6 +159,9 @@ int email_list_folders(const email_conn_t *conn, char *out, size_t out_len);
  * Only submits it: the caller files the Sent copy from @p message_out
  * (email_imap_after_send).
  *
+ * @param rcpts       Its recipients (To and Cc), 1 to EMAIL_MAX_RECIPIENTS, at least one
+ *                    To; each gets the message, each line folded between addresses
+ * @param rcpt_count  How many
  * @param date        The Date header, on the sender's clock (email_service_confirm_send)
  * @param in_reply_to A reply: the original's Message-ID (NULL or "" for a new message)
  * @param references  A reply: its References value (NULL or "" for a new message)
@@ -167,8 +170,8 @@ int email_list_folders(const email_conn_t *conn, char *out, size_t out_len);
  * @return 0 on success, 1 on failure
  */
 int email_send(const email_conn_t *conn,
-               const char *to_addr,
-               const char *to_name,
+               const email_rcpt_t *rcpts,
+               int rcpt_count,
                const char *subject,
                const char *body,
                const char *date,

@@ -1211,8 +1211,8 @@ static void new_message_id(const char *username, char *out, size_t size) {
 }
 
 int email_send(const email_conn_t *conn,
-               const char *to_addr,
-               const char *to_name,
+               const email_rcpt_t *rcpts,
+               int rcpt_count,
                const char *subject,
                const char *body,
                const char *date,
@@ -1221,15 +1221,14 @@ int email_send(const email_conn_t *conn,
                char **message_out) {
    if (message_out)
       *message_out = NULL;
-   if (!to_addr || !to_addr[0] || !subject || !body || !date)
+   if (!rcpts || rcpt_count <= 0 || rcpt_count > EMAIL_MAX_RECIPIENTS || !subject || !body || !date)
       return 1;
 
-   /* Sanitize all header-injectable fields (CR/LF strip — shared helper). */
-   char safe_subject[256], safe_to_name[64], safe_display_name[64], safe_to_addr[256];
+   /* Sanitize all header-injectable fields (CR/LF strip — shared helper); compose
+    * builds the To and Cc lines, sanitizing each recipient. */
+   char safe_subject[256], safe_display_name[64];
    email_sanitize_header_value(subject, safe_subject, sizeof(safe_subject));
-   email_sanitize_header_value(to_name ? to_name : "", safe_to_name, sizeof(safe_to_name));
    email_sanitize_header_value(conn->display_name, safe_display_name, sizeof(safe_display_name));
-   email_sanitize_header_value(to_addr, safe_to_addr, sizeof(safe_to_addr));
 
    CURL *curl = create_smtp_handle(conn);
    if (!curl)
@@ -1242,14 +1241,20 @@ int email_send(const email_conn_t *conn,
    email_header_mailbox(safe_display_name, conn->username, from_addr, sizeof(from_addr));
    curl_easy_setopt(curl, CURLOPT_MAIL_FROM, conn->username);
 
-   /* Recipients */
+   /* Recipients: every To and Cc address gets the message. */
    struct curl_slist *recipients = NULL;
-   recipients = curl_slist_append(recipients, safe_to_addr);
+   for (int i = 0; i < rcpt_count; i++) {
+      char addr[sizeof(rcpts[i].mbox.addr)];
+      email_sanitize_header_value(rcpts[i].mbox.addr, addr, sizeof(addr));
+      struct curl_slist *next = curl_slist_append(recipients, addr);
+      if (!next) {
+         curl_slist_free_all(recipients);
+         curl_easy_cleanup(curl);
+         return 1;
+      }
+      recipients = next;
+   }
    curl_easy_setopt(curl, CURLOPT_MAIL_RCPT, recipients);
-
-   /* Build RFC 2822 message */
-   char to_header[512];
-   email_header_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
 
    /* Ours, so the copy filed in Sent and the one the recipient gets are one
     * message (a reply to it threads with the copy). */
@@ -1257,7 +1262,8 @@ int email_send(const email_conn_t *conn,
    new_message_id(conn->username, message_id, sizeof(message_id));
    const email_compose_t compose = { .date = date,
                                      .from = from_addr,
-                                     .to = to_header,
+                                     .rcpts = rcpts,
+                                     .rcpt_count = rcpt_count,
                                      .subject = safe_subject,
                                      .message_id = message_id,
                                      .in_reply_to = in_reply_to,
@@ -1286,7 +1292,8 @@ int email_send(const email_conn_t *conn,
       return 1;
    }
 
-   OLOG_INFO("email: sent to %s", safe_to_addr); /* no subject: a sender's text */
+   /* no subject: a sender's text */
+   OLOG_INFO("email: sent to %s%s", rcpts[0].mbox.addr, rcpt_count > 1 ? " and others" : "");
    if (message_out)
       *message_out = message;
    else

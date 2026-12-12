@@ -861,38 +861,36 @@ bool gmail_send_as_verified(const char *token, const char *alias) {
 int gmail_send(const char *token,
                const char *from_addr,
                const char *display_name,
-               const char *to_addr,
-               const char *to_name,
+               const email_rcpt_t *rcpts,
+               int rcpt_count,
                const char *subject,
                const char *body,
                const char *date,
                const char *in_reply_to,
                const char *references,
                const char *thread_id) {
-   if (!token || !token[0] || !from_addr || !to_addr || !subject || !body || !date)
+   if (!token || !token[0] || !from_addr || !rcpts || rcpt_count <= 0 ||
+       rcpt_count > EMAIL_MAX_RECIPIENTS || !subject || !body || !date)
       return 1;
 
-   /* Sanitize all header-injectable fields (including from_addr for consistency) */
+   /* Sanitize all header-injectable fields (including from_addr for consistency);
+    * compose builds the To and Cc lines, sanitizing each recipient. */
    char safe_from_addr[256];
-   char safe_subject[256], safe_to_name[64], safe_display_name[64], safe_to_addr[256];
+   char safe_subject[256], safe_display_name[64];
    email_sanitize_header_value(from_addr, safe_from_addr, sizeof(safe_from_addr));
    email_sanitize_header_value(subject, safe_subject, sizeof(safe_subject));
-   email_sanitize_header_value(to_name ? to_name : "", safe_to_name, sizeof(safe_to_name));
    email_sanitize_header_value(display_name ? display_name : "", safe_display_name,
                                sizeof(safe_display_name));
-   email_sanitize_header_value(to_addr, safe_to_addr, sizeof(safe_to_addr));
 
    /* Build From header */
    char from_header[512];
    email_header_mailbox(safe_display_name, safe_from_addr, from_header, sizeof(from_header));
 
-   /* Build To header */
-   char to_header[512];
-   email_header_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
 
    const email_compose_t compose = { .date = date,
                                      .from = from_header,
-                                     .to = to_header,
+                                     .rcpts = rcpts, /* Gmail sends to every To and Cc */
+                                     .rcpt_count = rcpt_count,
                                      .subject = safe_subject,
                                      .in_reply_to = in_reply_to,
                                      .references = references,
@@ -945,7 +943,8 @@ int gmail_send(const char *token,
       return 1;
    }
 
-   OLOG_INFO("gmail: message sent to %s", safe_to_addr);
+   OLOG_INFO("gmail: message sent to %s%s", rcpts[0].mbox.addr,
+             rcpt_count > 1 ? " and others" : "");
    return 0;
 }
 

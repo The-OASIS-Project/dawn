@@ -377,7 +377,94 @@ static char *compose_content(const char *text, bool html, char *type, size_t typ
    return out;
 }
 
+/* Room for a To or Cc header of up to EMAIL_MAX_RECIPIENTS recipients. */
+#define RCPT_HEADER_MAX (EMAIL_MAX_RECIPIENTS * 600)
+
+/* The To (or with @p cc, the Cc) header value: each recipient as
+ * email_header_mailbox writes it (CR/LF removed here), comma separated and
+ * folded onto a line each.  False when they don't fit (none is ever cut). */
+static bool header_mailbox_list(const email_rcpt_t *rcpts, int n, bool cc, char *out, size_t size) {
+   if (!out || size == 0)
+      return false;
+   out[0] = '\0';
+   size_t o = 0;
+   for (int i = 0; i < n; i++) {
+      if (rcpts[i].cc != cc)
+         continue;
+      char name[sizeof(rcpts[i].mbox.name)], addr[sizeof(rcpts[i].mbox.addr)];
+      email_sanitize_header_value(rcpts[i].mbox.name, name, sizeof(name));
+      email_sanitize_header_value(rcpts[i].mbox.addr, addr, sizeof(addr));
+      char one[EW_TEXT_MAX + 300];
+      email_header_mailbox(name, addr, one, sizeof(one));
+      const int w = snprintf(out + o, size - o, "%s%s", o ? ",\r\n " : "", one);
+      if (w < 0 || (size_t)w >= size - o) {
+         out[0] = '\0';
+         return false;
+      }
+      o += (size_t)w;
+   }
+   return true;
+}
+
+bool email_rcpt_add(email_rcpt_t *list, int *n, const char *addr, const char *name, bool cc) {
+   if (!addr || !addr[0])
+      return true;
+   for (int i = 0; i < *n; i++) {
+      if (strcasecmp(list[i].mbox.addr, addr) == 0)
+         return true;
+   }
+   if (*n >= EMAIL_MAX_RECIPIENTS)
+      return false;
+   email_rcpt_t *r = &list[(*n)++];
+   memset(r, 0, sizeof(*r));
+   snprintf(r->mbox.addr, sizeof(r->mbox.addr), "%s", addr);
+   snprintf(r->mbox.name, sizeof(r->mbox.name), "%s", name ? name : "");
+   r->cc = cc;
+   return true;
+}
+
+bool email_rcpt_list_shown(const email_rcpt_t *rcpts, int n, bool names, char *out, size_t size) {
+   if (!out || size == 0)
+      return false;
+   out[0] = '\0';
+   size_t o = 0;
+   bool cc_started = false;
+   for (int pass = 0; pass < 2; pass++) { /* To, then Cc */
+      for (int i = 0; i < n; i++) {
+         if (rcpts[i].cc != (pass == 1))
+            continue;
+         char name[sizeof(rcpts[i].mbox.name)], addr[sizeof(rcpts[i].mbox.addr)];
+         email_sanitize_header_value(names ? rcpts[i].mbox.name : "", name, sizeof(name));
+         email_sanitize_header_value(rcpts[i].mbox.addr, addr, sizeof(addr));
+         const char *sep = ", ";
+         if (pass == 1 && !cc_started)
+            sep = o == 0 ? "cc: " : "; cc: ";
+         else if (o == 0)
+            sep = "";
+         cc_started = cc_started || pass == 1;
+         const int w = snprintf(out + o, size - o, "%s%s%s%s%s", sep, addr, name[0] ? " (" : "",
+                                name, name[0] ? ")" : "");
+         if (w < 0 || (size_t)w >= size - o) {
+            out[0] = '\0';
+            return false;
+         }
+         o += (size_t)w;
+      }
+   }
+   return true;
+}
+
 char *email_compose_message(const email_compose_t *m) {
+   /* The To and Cc lines, from the recipients: at least one To. */
+   char *to = malloc(RCPT_HEADER_MAX);
+   char *cc = malloc(RCPT_HEADER_MAX);
+   if (!to || !cc || !m->rcpts || m->rcpt_count <= 0 ||
+       !header_mailbox_list(m->rcpts, m->rcpt_count, false, to, RCPT_HEADER_MAX) ||
+       !header_mailbox_list(m->rcpts, m->rcpt_count, true, cc, RCPT_HEADER_MAX) || !to[0]) {
+      free(to);
+      free(cc);
+      return NULL;
+   }
    char in_reply_to[EMAIL_MSGID_MAX];
    char references[EMAIL_REFS_MAX];
    email_msgid_first(m->in_reply_to, in_reply_to, sizeof(in_reply_to));
@@ -392,25 +479,31 @@ char *email_compose_message(const email_compose_t *m) {
 
    char type[128];
    char *b64 = compose_content(m->body, m->html_part, type, sizeof(type));
-   if (!b64)
+   if (!b64) {
+      free(to);
+      free(cc);
       return NULL;
+   }
    const char *body = b64;
 
    char message_id[EMAIL_MSGID_MAX];
    email_msgid_first(m->message_id, message_id, sizeof(message_id));
 
    const size_t size = strlen(body) + strlen(in_reply_to) + strlen(references) +
-                       strlen(message_id) + COMPOSE_HEADER_SLACK + strlen(m->from) + strlen(m->to) +
-                       strlen(subject);
+                       strlen(message_id) + COMPOSE_HEADER_SLACK + strlen(m->from) + strlen(to) +
+                       strlen(cc) + strlen(subject);
    char *msg = malloc(size);
    if (!msg) {
       free(b64);
+      free(to);
+      free(cc);
       return NULL;
    }
    snprintf(msg, size,
             "Date: %s\r\n"
             "From: %s\r\n"
             "To: %s\r\n"
+            "%s%s%s"
             "Subject: %s\r\n"
             "%s%s%s"
             "%s%s%s"
@@ -419,10 +512,13 @@ char *email_compose_message(const email_compose_t *m) {
             "MIME-Version: 1.0\r\n"
             "\r\n"
             "%s",
-            m->date, m->from, m->to, subject, message_id[0] ? "Message-ID: " : "", message_id,
-            message_id[0] ? "\r\n" : "", in_reply_to[0] ? "In-Reply-To: " : "", in_reply_to,
-            in_reply_to[0] ? "\r\n" : "", references[0] ? "References: " : "", references,
-            references[0] ? "\r\n" : "", type, body);
+            m->date, m->from, to, cc[0] ? "Cc: " : "", cc, cc[0] ? "\r\n" : "", subject,
+            message_id[0] ? "Message-ID: " : "", message_id, message_id[0] ? "\r\n" : "",
+            in_reply_to[0] ? "In-Reply-To: " : "", in_reply_to, in_reply_to[0] ? "\r\n" : "",
+            references[0] ? "References: " : "", references, references[0] ? "\r\n" : "", type,
+            body);
    free(b64);
+   free(to);
+   free(cc);
    return msg;
 }

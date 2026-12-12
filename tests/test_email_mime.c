@@ -311,12 +311,15 @@ static void test_compose_round_trip(void) {
    for (int i = 0; i < 8; i++)
       strcat(subject, "\xE4\xBC\x9A\xE8\xAE\xAE\xE6\x97\xB6\xE9\x97\xB4");
    const char *body = "\xE4\xBD\xA0\xE5\xA5\xBD\nsecond line\n";
-   char from[512], to[512];
+   char from[512];
    email_header_mailbox(name, "me@example.com", from, sizeof(from));
-   email_header_mailbox(name, "zw@example.com", to, sizeof(to));
+   email_rcpt_t to = { .cc = false };
+   snprintf(to.mbox.name, sizeof(to.mbox.name), "%s", name);
+   snprintf(to.mbox.addr, sizeof(to.mbox.addr), "zw@example.com");
    const email_compose_t c = { .date = "Thu, 1 Oct 2026 10:00:00 +0000",
                                .from = from,
-                               .to = to,
+                               .rcpts = &to,
+                               .rcpt_count = 1,
                                .subject = subject,
                                .body = body };
    char *msg = email_compose_message(&c);
