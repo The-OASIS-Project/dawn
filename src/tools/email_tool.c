@@ -726,8 +726,11 @@ static char *resolve_rcpts(int user_id,
                     "Error: 'to' and 'cc' take an email address or contact name, or a list "
                     "of them.");
    const size_t count = one ? 1 : json_object_array_length(v);
-   if (count > (size_t)(EMAIL_MAX_RECIPIENTS - *n))
-      return strdup(EMAIL_TOO_MANY_RCPTS); /* before any lookup */
+   /* A list longer than the cap on its own is refused before any lookup; the
+    * cap on To and Cc together is the list's own (email_rcpt_add), after an
+    * address given twice counts once. */
+   if (count > EMAIL_MAX_RECIPIENTS)
+      return strdup(EMAIL_TOO_MANY_RCPTS);
    for (size_t i = 0; i < count; i++) {
       struct json_object *item = one ? v : json_object_array_get_idx(v, i);
       const char *who = json_object_is_type(item, json_type_string) ? json_object_get_string(item)
