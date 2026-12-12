@@ -991,6 +991,7 @@ list(APPEND DAWN_SOURCES
     src/tools/document_chunker.c
     src/tools/document_extract.c
     src/tools/document_index_pipeline.c
+    src/tools/document_note_glosses.c
 )
 
 # Context sources for per-turn injection and recall: document chunks (through
@@ -1140,8 +1141,11 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_similarity.c
     src/memory/memory_import.c
     src/memory/memory_import_parse.c
+    src/memory/memory_import_parse_v2.c
+    src/memory/memory_import_plan.c
     src/memory/memory_import_report.c
     src/memory/memory_db_import.c
+    src/memory/memory_db_import_graph.c
     src/memory/memory_export.c
     src/memory/memory_forget.c
     src/core/memory_filter.c

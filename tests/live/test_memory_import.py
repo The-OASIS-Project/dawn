@@ -19,7 +19,7 @@
 # A memory import is an upload: POST /api/memory/import, answered 202 with an
 # id, the result a memory_import frame.  The cap, an empty body, another job of
 # the user's running, a preview that writes nothing, a commit, and the same
-# file again adding nothing.
+# file again adding nothing; a complete (version 2) file likewise.
 
 import http.client
 import json
@@ -42,6 +42,24 @@ V1_FILE = json.dumps({
 })
 
 
+# A complete file: the user, an org and an alias of it, a fact with history, a
+# preference, a relation, a contact.
+V2_FILE = json.dumps({
+    "version": 2, "format": "dawn_memory", "exported_at": 1700000000,
+    "entities": [{"id": 7, "name": "Example Owner", "entity_type": "person",
+                  "is_user_self": True},
+                 {"id": 9, "name": "Example Corp", "entity_type": "org"},
+                 {"id": 10, "name": "ExampleCo", "entity_type": "org", "alias_of": 9}],
+    "facts": [{"id": 101, "fact_text": "Example Owner works at Example Corp",
+               "confidence": 0.95, "subject": 7},
+              {"id": 88, "fact_text": "Example Owner worked at Acme", "subject": 7,
+               "superseded_by": 101, "superseded_kind": 1}],
+    "preferences": [{"category": "seat", "value": "window", "reinforcement_count": 3}],
+    "relations": [{"subject": 7, "relation": "works_at", "object": 9, "fact": 101}],
+    "contacts": [{"entity": 10, "field_type": "phone", "value": "555-0100"}],
+})
+
+
 class TestMemoryImport(LiveTestCase):
     @classmethod
     def setUpClass(cls):
@@ -54,17 +72,18 @@ class TestMemoryImport(LiveTestCase):
             fakes=[cls.local])
         cls.user_id = cls.inst.db("SELECT id FROM users WHERE username = ?", (ADMIN_USER,))[0][0]
 
-    def post(self, body, commit, fmt=None):
+    def post(self, body, commit, fmt=None, extra=None):
         params = {"commit": "1" if commit else "0"}
         if fmt:
             params["format"] = fmt
+        params.update(extra or {})
         with requests.Session() as s:
             s.trust_env = False  # no proxy or netrc from the caller's environment
             return s.post(f"{self.client.base}/api/memory/import", params=params, data=body,
                           headers={"Cookie": self.client.cookie}, timeout=30)
 
-    def run_import(self, body, commit, fmt=None, timeout=30):
-        r = self.post(body, commit, fmt)
+    def run_import(self, body, commit, fmt=None, timeout=30, extra=None):
+        r = self.post(body, commit, fmt, extra)
         self.assertEqual(202, r.status_code, r.text)
         reply = r.json()
         self.assertEqual(MAX_BYTES, reply["max_bytes"])
@@ -130,3 +149,42 @@ class TestMemoryImport(LiveTestCase):
         self.assertEqual(30002, self.count("memory_facts"))
         # The slot is free again once the frame is out.
         self.assertTrue(self.run_import("- Example Person likes jam", False, "text")["success"])
+
+    def test_5_complete_file_then_again_adds_nothing(self):
+        kinds = ("facts", "preferences", "entities", "relations", "summaries", "contacts")
+        tables = ("memory_facts", "memory_preferences", "memory_entities", "memory_relations",
+                  "contacts")
+        before = {t: self.count(t) for t in tables}
+        trust = {"as_in_file": "1"}
+        preview = self.run_import(V2_FILE, False, extra=trust)
+        self.assertTrue(preview["success"], preview)
+        self.assertTrue(preview["as_in_file"])
+        self.assertEqual(before, {t: self.count(t) for t in tables})
+
+        frame = self.run_import(V2_FILE, True, extra=trust)
+        self.assertTrue(frame["success"], frame)
+        for kind in kinds:
+            self.assertEqual(preview[kind], frame[kind], kind)
+        self.assertEqual(2, frame["facts"]["added"])
+        self.assertEqual(3, frame["entities"]["added"])
+        self.assertEqual(1, frame["relations"]["added"])
+        self.assertEqual(1, frame["contacts"]["added"])
+        self.assertEqual(1, len(frame["attention"]["new_contacts"]))
+        self.assertEqual(before["memory_entities"] + 3, self.count("memory_entities"))
+        self.assertEqual(before["memory_relations"] + 1, self.count("memory_relations"))
+        self.assertEqual(before["contacts"] + 1, self.count("contacts"))
+        # The file's confidence, kept as written; the alias linked with its record.
+        self.assertEqual([(95,)], self.inst.db(
+            "SELECT CAST(ROUND(confidence * 100) AS INTEGER) FROM memory_facts "
+            "WHERE user_id = ? AND fact_text = 'Example Owner works at Example Corp'",
+            (self.user_id,)))
+        self.assertEqual([(1,)], self.inst.db(
+            "SELECT COUNT(*) FROM memory_entity_aliases WHERE user_id = ? AND reason = 'import'",
+            (self.user_id,)))
+
+        again = self.run_import(V2_FILE, True, extra=trust)
+        self.assertTrue(again["success"], again)
+        for kind in kinds:
+            self.assertEqual(0, again[kind]["added"], kind)
+        self.assertEqual(before["memory_facts"] + 2, self.count("memory_facts"))
+        self.assertEqual(before["memory_entities"] + 3, self.count("memory_entities"))

@@ -886,9 +886,9 @@ static const auth_db_stmt_def_t s_stmts[] = {
      &s_db.stmt_memory_summary_scan_embeddings },
    { "memory_summary_list_without_embedding",
      "SELECT id, summary FROM memory_summaries "
-     "WHERE user_id = ? "
+     "WHERE user_id = ? AND id > ? AND summary != '' "
      "AND (embedding IS NULL OR length(embedding)/4 != ?) "
-     "ORDER BY created_at ASC LIMIT ?",
+     "ORDER BY id ASC LIMIT ?",
      &s_db.stmt_memory_summary_list_without_embedding },
 
    /* Entity graph statements.  Three timestamp slots (?5 ?6 ?7) bound by
