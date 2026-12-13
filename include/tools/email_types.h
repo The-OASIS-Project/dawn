@@ -203,6 +203,15 @@ typedef struct {
    char addr[256];
 } email_addr_t;
 
+/* The most recipients (To and Cc together) one message is sent to. */
+#define EMAIL_MAX_RECIPIENTS 10
+
+/* One recipient of a message DAWN sends. */
+typedef struct {
+   email_addr_t mbox; /* the address, and the name to show with it ("" for none) */
+   bool cc;           /* on the Cc line, else the To line */
+} email_rcpt_t;
+
 /* One attachment of a read message.  The text is the sender's, display-
  * sanitized (email_display.h). */
 typedef struct {

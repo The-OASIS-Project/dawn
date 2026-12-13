@@ -688,64 +688,146 @@ static char *load_reply(int user_id,
    return NULL;
 }
 
-/* Drafts it and returns the read-back.  @p to is resolved through contacts;
- * NULL takes a reply's own recipient (email_service_prepare_reply: the original's
- * Reply-To, else From; the account's own message, its first To).
- * @p body is what the model wrote; a reply sends reply->body. */
-static char *send_draft(int user_id,
-                        const char *account,
-                        const char *to,
-                        const char *subject,
-                        const char *body,
-                        const email_reply_prep_t *reply,
-                        const turn_origin_t *origin) {
-   /* Who it goes to, without guessing (contact_resolve.h): one address, or a
-    * contact certain enough to draft to.  One to confirm is still drafted,
-    * since a draft is itself a question to the user: its preview says why. */
-   char resolved_addr[256] = "";
-   char resolved_name[64] = "";
-   char confirm_note[512] = "";
-   if (to && to[0]) {
-      char *words = tool_user_words_dup();
+/* A recipient argument ('to' or 'cc') was given: anything but absent, null, ""
+ * or [] (a wrong type is then refused by resolve_rcpts, never ignored). */
+static bool rcpt_arg_given(struct json_object *v) {
+   if (!v)
+      return false;
+   if (json_object_is_type(v, json_type_string))
+      return json_object_get_string_len(v) > 0;
+   if (json_object_is_type(v, json_type_array))
+      return json_object_array_length(v) > 0;
+   return true;
+}
+
+#define EMAIL_STR_(x) #x
+#define EMAIL_STR(x) EMAIL_STR_(x)
+#define EMAIL_TOO_MANY_RCPTS                                            \
+   TOOL_RESULT_ERROR_MARK                                               \
+   "Error: at most " EMAIL_STR(EMAIL_MAX_RECIPIENTS) " recipients (To " \
+                                                     "and Cc together) on one email."
+
+/* Resolves each entry of @p v (a string or a list of them) through contacts,
+ * without guessing (contact_resolve.h): an address, or a contact certain
+ * enough to draft to, added to @p list.  One to confirm is still drafted, since
+ * a draft is itself a question to the user: its preview says why (@p notes).
+ * NULL, or the error or question for the model. */
+static char *resolve_rcpts(int user_id,
+                           struct json_object *v,
+                           bool cc,
+                           const char *words,
+                           email_rcpt_t *list,
+                           int *n,
+                           char *notes,
+                           size_t notes_size) {
+   const bool one = json_object_is_type(v, json_type_string);
+   if (!one && !json_object_is_type(v, json_type_array))
+      return strdup(TOOL_RESULT_ERROR_MARK
+                    "Error: 'to' and 'cc' take an email address or contact name, or a list "
+                    "of them.");
+   const size_t count = one ? 1 : json_object_array_length(v);
+   /* A list longer than the cap on its own is refused before any lookup; the
+    * cap on To and Cc together is the list's own (email_rcpt_add), after an
+    * address given twice counts once. */
+   if (count > EMAIL_MAX_RECIPIENTS)
+      return strdup(EMAIL_TOO_MANY_RCPTS);
+   for (size_t i = 0; i < count; i++) {
+      struct json_object *item = one ? v : json_object_array_get_idx(v, i);
+      const char *who = json_object_is_type(item, json_type_string) ? json_object_get_string(item)
+                                                                    : NULL;
+      if (!who || !who[0])
+         return strdup(TOOL_RESULT_ERROR_MARK
+                       "Error: each recipient in 'to' and 'cc' is one email address or "
+                       "contact name.");
       const contact_resolve_opts_t ropts = {
          .field = CONTACT_FIELD_EMAIL,
          .spoken = tool_turn_spoken(),
          .user_words = words,
       };
       contact_resolve_t r;
-      contact_resolve(user_id, to, &ropts, &r);
-      free(words);
+      contact_resolve(user_id, who, &ropts, &r);
       if (r.kind != CONTACT_RESOLVE_LITERAL && r.kind != CONTACT_RESOLVE_UNIQUE &&
           r.kind != CONTACT_RESOLVE_CONFIRM) {
          char question[1024];
-         contact_resolve_question(to, CONTACT_FIELD_EMAIL, &r, question, sizeof(question));
+         contact_resolve_question(who, CONTACT_FIELD_EMAIL, &r, question, sizeof(question));
          return strdup(question);
       }
       if (r.kind == CONTACT_RESOLVE_CONFIRM) {
-         contact_resolve_question(to, CONTACT_FIELD_EMAIL, &r, confirm_note, sizeof(confirm_note));
+         char q[512];
+         contact_resolve_question(who, CONTACT_FIELD_EMAIL, &r, q, sizeof(q));
+         const size_t used = strlen(notes);
+         snprintf(notes + used, notes_size - used, "%s%s", used ? " " : "", q);
       }
-      snprintf(resolved_addr, sizeof(resolved_addr), "%s", r.value);
-      snprintf(resolved_name, sizeof(resolved_name), "%s", r.name);
-   } else if (reply && reply->to_addr[0]) {
-      snprintf(resolved_addr, sizeof(resolved_addr), "%s", reply->to_addr);
-      snprintf(resolved_name, sizeof(resolved_name), "%s", reply->to_name);
+      if (!email_rcpt_add(list, n, r.value, r.name, cc))
+         return strdup(EMAIL_TOO_MANY_RCPTS);
+   }
+   return NULL;
+}
+
+/* Drafts it and returns the read-back.  @p to and @p cc (each NULL, a string or
+ * a list) are resolved through contacts; a reply given no 'to' takes its own
+ * recipients (email_service_prepare_reply: the original's Reply-To, else From;
+ * the account's own message, its To).  @p body is what the model wrote; a
+ * reply sends reply->body. */
+static char *send_draft(int user_id,
+                        const char *account,
+                        struct json_object *to,
+                        struct json_object *cc,
+                        const char *subject,
+                        const char *body,
+                        const email_reply_prep_t *reply,
+                        const turn_origin_t *origin) {
+   email_rcpt_t rcpts[EMAIL_MAX_RECIPIENTS];
+   int rcpt_count = 0;
+   char confirm_note[EMAIL_MAX_RECIPIENTS * 512] = "";
+   const bool to_given = rcpt_arg_given(to);
+   char *words = tool_user_words_dup();
+   char *err = NULL;
+   if (to_given) {
+      err = resolve_rcpts(user_id, to, false, words, rcpts, &rcpt_count, confirm_note,
+                          sizeof(confirm_note));
+   } else if (reply && reply->rcpts_over) {
+      free(words);
+      return strdup(TOOL_RESULT_ERROR_MARK
+                    "Error: the message being answered went to more people than one email "
+                    "here can (at most " EMAIL_STR(
+                        EMAIL_MAX_RECIPIENTS) "). Give 'to' (and "
+                                              "'cc') with the ones it should go to.");
+   } else if (reply && reply->rcpt_count > 0) {
+      for (int i = 0; i < reply->rcpt_count; i++)
+         email_rcpt_add(rcpts, &rcpt_count, reply->rcpts[i].mbox.addr, reply->rcpts[i].mbox.name,
+                        false);
    } else {
+      free(words);
       return strdup(TOOL_RESULT_ERROR_MARK
                     "Error: couldn't tell who the reply goes to (the message has no sender "
-                    "address, or it is the account's own message with no To). Give 'to'.");
+                    "address, or it is the account's own message with no other To). Give "
+                    "'to'.");
    }
+   if (!err && rcpt_arg_given(cc))
+      err = resolve_rcpts(user_id, cc, true, words, rcpts, &rcpt_count, confirm_note,
+                          sizeof(confirm_note));
+   free(words);
+   if (err)
+      return err;
+   /* The recipients as shown: with names in the draft, addresses alone in the
+    * line said as written (a name is the sender's or the model's to choose). */
+   char shown[EMAIL_RCPT_SHOWN_MAX], shown_addrs[EMAIL_RCPT_SHOWN_MAX];
+   if (!email_rcpt_list_shown(rcpts, rcpt_count, true, shown, sizeof(shown)) ||
+       !email_rcpt_list_shown(rcpts, rcpt_count, false, shown_addrs, sizeof(shown_addrs)))
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: couldn't show the recipients; nothing drafted.");
    /* What the draft carries: a Reply-To note only when the reply goes to it. */
    email_reply_ref_t ref = { 0 };
    if (reply) {
       ref = reply->ref;
-      if (to && to[0])
+      if (to_given)
          ref.redirected_from[0] = '\0';
    }
 
    /* Create draft (two-step send) */
    char draft_id[16];
    char from_account[128] = "";
-   int rc = email_service_create_draft(user_id, account, resolved_addr, resolved_name, subject,
+   int rc = email_service_create_draft(user_id, account, rcpts, rcpt_count, subject,
                                        reply ? reply->body : body, reply ? &ref : NULL, draft_id,
                                        sizeof(draft_id), from_account, sizeof(from_account),
                                        origin);
@@ -767,10 +849,11 @@ static char *send_draft(int user_id,
 
    /* The line the model says as written: one line, nothing in it that could
     * read as another line or an instruction. */
-   char say_to[256];
+   char draft_to[EMAIL_RCPT_SHOWN_MAX], say_to[EMAIL_RCPT_SHOWN_MAX];
    char say_subject[256];
    char say_reply[EMAIL_REPLY_SHOWN_MAX] = "";
-   email_display_sanitize(resolved_addr, strlen(resolved_addr), say_to, sizeof(say_to), 0);
+   email_display_sanitize(shown, strlen(shown), draft_to, sizeof(draft_to), 0);
+   email_display_sanitize(shown_addrs, strlen(shown_addrs), say_to, sizeof(say_to), 0);
    email_display_sanitize(subject, strlen(subject), say_subject, sizeof(say_subject), 0);
    char say_from[256] = "";
    char say_as[256] = "";
@@ -787,7 +870,7 @@ static char *send_draft(int user_id,
             "Draft email prepared:\n"
             "  From account: %s%s%s\n"
             "%s%s%s"
-            "  To: %s%s%s%s\n"
+            "  To: %s\n"
             "  Subject: %s\n"
             "  Body: %s\n"
             "%s\n"
@@ -799,10 +882,9 @@ static char *send_draft(int user_id,
             "user's very next message says yes; a confirm in this turn, or any later one, "
             "is refused.",
             from_account, say_as[0] ? " as " : "", say_as, reply ? "  Replying to: " : "",
-            say_reply, reply ? "\n" : "", resolved_name[0] ? resolved_name : "",
-            resolved_name[0] ? " <" : "", resolved_addr, resolved_name[0] ? ">" : "", say_subject,
-            body, (reply && reply->quoted) ? "  (the original message is quoted below it)\n" : "",
-            confirm_note[0] ? "First check the recipient: " : "", confirm_note,
+            say_reply, reply ? "\n" : "", draft_to, say_subject, body,
+            (reply && reply->quoted) ? "  (the original message is quoted below it)\n" : "",
+            confirm_note[0] ? "First check the recipients: " : "", confirm_note,
             confirm_note[0] ? "\n" : "", say_to, from_account, say_as[0] ? " as " : "", say_as,
             say_subject, reply ? ", replying to " : "", say_reply,
             say_from[0] ? " (not to its sender, " : "", say_from, say_from[0] ? ")" : "",
@@ -813,7 +895,9 @@ static char *send_draft(int user_id,
 
 static char *handle_send(struct json_object *details, int user_id, const turn_origin_t *origin) {
    const char *account = json_get_str(details, "account");
-   const char *to = json_get_str(details, "to");
+   struct json_object *to = NULL, *cc = NULL;
+   json_object_object_get_ex(details, "to", &to);
+   json_object_object_get_ex(details, "cc", &cc);
    const char *subject = json_get_str(details, "subject");
    const char *body = json_get_str(details, "body");
    const char *reply_id = json_get_str(details, "in_reply_to");
@@ -824,9 +908,9 @@ static char *handle_send(struct json_object *details, int user_id, const turn_or
                     "Error: 'account' is required — specify which configured account to send "
                     "FROM (the sender). Call action='accounts' to list them, and never invent "
                     "one. When replying, use the account the original message arrived on.");
-   if (!replying && (!to || !to[0]))
+   if (!replying && !rcpt_arg_given(to))
       return strdup(TOOL_RESULT_ERROR_MARK
-                    "Error: 'to' is required (email address or contact name)");
+                    "Error: 'to' is required (an email address or contact name, or a list)");
    if (!replying && (!subject || !subject[0]))
       return strdup(TOOL_RESULT_ERROR_MARK "Error: 'subject' is required");
    if (!body || !body[0])
@@ -858,7 +942,7 @@ static char *handle_send(struct json_object *details, int user_id, const turn_or
       if (!subject || !subject[0])
          subject = reply->subject;
    }
-   char *result = send_draft(user_id, account, to, subject, body, reply, origin);
+   char *result = send_draft(user_id, account, to, cc, subject, body, reply, origin);
    free(reply);
    return result;
 }
@@ -1471,11 +1555,13 @@ static const treg_param_t email_params[] = {
            "digest {window? ('24h' default, or '2d'/'7d'), unread_only?, max? (default 50)} "
            "(a briefing-style summary of recent inbox mail across ALL accounts, grouped by "
            "importance/category with an [E-NN] label per message; act on one via its [ID]), "
-           "send {account, to, subject, body, in_reply_to?, quote?} (account: REQUIRED — the "
-           "configured account to send FROM; to: email or contact name; in_reply_to: the "
+           "send {account, to, cc?, subject, body, in_reply_to?, quote?} (account: REQUIRED — the "
+           "configured account to send FROM; to, cc: an email or contact name, or a list of "
+           "them, 10 recipients at most; in_reply_to: the "
            "message_id of the email being answered, from recent/search/read — pass it for "
            "EVERY reply so it threads with the original; to and subject then default to the "
-           "original's sender and 'Re: <its subject>' (leave subject out on a reply, or it "
+           "original's sender (its Reply-To, else From; for the account's own sent mail, its To "
+           "recipients) and 'Re: <its subject>' (leave subject out on a reply, or it "
            "may not thread); quote: true to quote the original "
            "below the reply, only when the user asks), "
            "confirm_send {draft_id}, "
@@ -1544,9 +1630,12 @@ static const tool_metadata_t email_metadata = {
                   "(no confirmation needed). "
                   "send, trash and archive work only in a live conversation with the user, "
                   "not from a background job. "
-                  "For 'send', the 'to' field can be a contact name (resolved via contacts; "
-                  "pass the name as the user said it, never a guess; for a relationship such as "
-                  "'my wife', the name of the person you know it means) or one email address.",
+                  "For 'send', each recipient in 'to' and 'cc' can be a contact name (resolved via "
+                  "contacts; pass the name as the user said it, never a guess; for a "
+                  "relationship such as 'my wife', the name of the person you know it means) or "
+                  "an email address; give several as a list. If the user's answer to a draft "
+                  "changes anything (a recipient, the wording), call 'send' again with the change "
+                  "instead of confirming: that answer is a new request, not a yes.",
    .params = email_params,
    .param_count = TOOL_PARAM_COUNT(email_params),
 

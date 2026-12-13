@@ -63,22 +63,33 @@ Part of the [D.A.W.N. architecture](../../../ARCHITECTURE.md) — see the main d
 
 ## Recipients
 
-A `to` that names a person is resolved by the same rules as a phone call or text
+`to` and `cc` each take an address or contact name, or a list of them: up to 10 recipients
+in all (`EMAIL_MAX_RECIPIENTS`), an address given twice kept once. Each entry that names a
+person is resolved by the same rules as a phone call or text
 (`contact_resolve.c`; see [PHONE_SMS_DESIGN.md](../../PHONE_SMS_DESIGN.md#who-a-call-or-text-goes-to-contact-resolution)):
 a partial name, a near-miss or a name the user never said still makes a draft, but the draft
-says to check the recipient first. A literal `to` is exactly one address (a list is refused).
-Display names are quoted in the To and From headers (`email_format_mailbox`).
+says to check those recipients first. The draft keeps the list (`email_rcpt_t`); the read-back
+names every recipient, the Cc ones after "cc:" (`email_rcpt_list_shown`), with their names in
+the draft and addresses alone in the line the model says as written. The confirm text an SMS
+reply code shows names every address before anything it may cut, and is refused when the
+addresses wouldn't fit it whole. Compose writes the To and Cc headers from the list, folded
+between addresses, display names quoted or encoded; SMTP adds one RCPT per recipient, and
+Gmail sends to every address on those lines. An answer to the read-back that changes a
+recipient or the wording is a new `send`, not a yes.
 
 A reply (`send` with `in_reply_to`) given no `to` goes to the original's Reply-To, else its
 From, with no contact lookup: the sender chose that address. A message the account sent
-itself goes to its first To instead: on Gmail one in Sent (the `SENT` label, whatever
+itself goes to its To recipients instead, as a mail client's reply does (all but the account
+itself, unless no one else is on it; one that went to more than 10 is refused, the model then
+naming who it goes to): on Gmail one in Sent (the `SENT` label, whatever
 send-as alias it went from), on IMAP one from the account's own address. A Gmail reply to
 mail sent from an alias goes from that alias too (`email_reply_ref_t.send_as`), named in
 the read-back and the confirm, when Gmail reports it a verified send-as address of the
 account (`gmail_send_as_verified`, `settings/sendAs`); otherwise the reply goes from the
 account's own address, so the read-back names what Gmail will send. Whenever the reply goes
 anywhere but the From (a Reply-To, or that To, which a message forging the user's own address
-also gets), the read-back and the confirm text name the From it isn't going to.
+also gets), the read-back and the confirm text name the From it isn't going to; not for mail
+in Gmail's Sent, whose sender is the user.
 
 ## Replies
 

@@ -96,8 +96,8 @@ typedef struct {
    char draft_id[16]; /* hex-encoded randombytes_buf() */
    int user_id;
    char from_account[128]; /* canonical sending-account name, resolved at draft time */
-   char to_address[256];
-   char to_name[64];
+   email_rcpt_t rcpts[EMAIL_MAX_RECIPIENTS]; /* To and Cc, at least one To */
+   int rcpt_count;
    char subject[256];
    char body[4096];
    email_reply_ref_t reply; /* what it answers; reply.message_id "" for a new message */
@@ -379,9 +379,11 @@ int email_service_read(int user_id,
 
 /* A reply drafted from the message it answers (email_service_prepare_reply). */
 typedef struct {
-   email_reply_ref_t ref;                   /* threading, and what the read-backs name */
-   char to_addr[256];                       /* its default recipient; "" when it has none */
-   char to_name[64];                        /* that recipient's name, as the message gave it */
+   email_reply_ref_t ref; /* threading, and what the read-backs name */
+   email_rcpt_t
+       rcpts[EMAIL_MAX_RECIPIENTS]; /* its default recipients (To); none when it has none */
+   int rcpt_count;
+   bool rcpts_over; /* the account's own message went to more than one email can carry */
    char subject[EMAIL_MAX_SUBJECT_LEN + 1]; /* "Re: " + the original's */
    char body[EMAIL_MAX_SEND_BODY_LEN + 1];  /* the reply, with the original quoted when asked */
    bool quoted;                             /* body holds the quoted original */
@@ -497,6 +499,9 @@ int email_service_search(int user_id,
  *                      must name the sender so a reply can never go out from the
  *                      wrong mailbox. The resolved account is bound to the draft and
  *                      used verbatim at confirm time.
+ * @param rcpts         Its recipients (To and Cc), 1 to EMAIL_MAX_RECIPIENTS, at least
+ *                      one To, already resolved (the caller's contact lookups)
+ * @param rcpt_count    How many
  * @param reply         The message it answers (email_reply_ref_fill, from a read on
  *                      this account), or NULL for a new message.  Its In-Reply-To,
  *                      References and Gmail thread go out with the send, and an IMAP
@@ -516,8 +521,8 @@ int email_service_search(int user_id,
  */
 int email_service_create_draft(int user_id,
                                const char *account_name,
-                               const char *to_addr,
-                               const char *to_name,
+                               const email_rcpt_t *rcpts,
+                               int rcpt_count,
                                const char *subject,
                                const char *body,
                                const email_reply_ref_t *reply,

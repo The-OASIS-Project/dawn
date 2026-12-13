@@ -237,6 +237,13 @@ static void test_quote_cut(void) {
    TEST_ASSERT_FALSE(email_reply_quote("Too long a reply", "D", "Ann", original, out, 5));
 }
 
+/* One-recipient lists for compose. */
+static const email_rcpt_t ANN[] = { { .mbox = { "", "ann@example.com" } } };
+static const email_rcpt_t AX[] = { { .mbox = { "", "a@x" } } };
+static const email_rcpt_t ZW[] = { { .mbox = { "\xE5\xBC\xA0\xE4\xBC\x9F", "zw@example.com" } } };
+static const email_rcpt_t ANN_CC_BOB[] = { { .mbox = { "", "ann@example.com" } },
+                                           { .mbox = { "", "bob@example.com" }, .cc = true } };
+
 /* ============================================================================
  * email_compose_message
  * ============================================================================ */
@@ -244,7 +251,8 @@ static void test_quote_cut(void) {
 static void test_compose_new(void) {
    const email_compose_t c = { .date = "Thu, 1 Oct 2026 10:00:00 +0000",
                                .from = "\"Me\" <me@example.com>",
-                               .to = "ann@example.com",
+                               .rcpts = ANN,
+                               .rcpt_count = 1,
                                .subject = "Hi",
                                .body = "Body\n" };
    char *msg = email_compose_message(&c);
@@ -266,7 +274,8 @@ static void test_compose_new(void) {
 static void test_compose_message_id_and_crlf(void) {
    email_compose_t c = { .date = "D",
                          .from = "me@example.com",
-                         .to = "ann@example.com",
+                         .rcpts = ANN,
+                         .rcpt_count = 1,
                          .subject = "Hi",
                          .message_id = "<abc123@example.com>",
                          .body = "one\ntwo\r\nthree" };
@@ -333,7 +342,8 @@ static void test_compose_non_ascii(void) {
       strcat(subject, ZH_WORDS);
    const email_compose_t c = { .date = "D",
                                .from = "me@example.com",
-                               .to = "=?UTF-8?B?5byg5Lyf?= <zw@example.com>",
+                               .rcpts = ZW,
+                               .rcpt_count = 1,
                                .subject = subject,
                                .body = ZH_WORDS "\nok\n" };
    char *msg = email_compose_message(&c);
@@ -353,7 +363,8 @@ static void test_compose_non_ascii(void) {
    body[1199] = '\0';
    const email_compose_t l = { .date = "D",
                                .from = "me@x",
-                               .to = "a@x",
+                               .rcpts = AX,
+                               .rcpt_count = 1,
                                .subject = "Hi",
                                .body = body };
    msg = email_compose_message(&l);
@@ -366,7 +377,8 @@ static void test_compose_non_ascii(void) {
 static void test_compose_reply(void) {
    const email_compose_t c = { .date = "D",
                                .from = "me@example.com",
-                               .to = "ann@example.com",
+                               .rcpts = ANN,
+                               .rcpt_count = 1,
                                .subject = "Re: Hi",
                                .in_reply_to = "<3@x>",
                                .references = "<1@x> <3@x>",
@@ -383,7 +395,8 @@ static void test_compose_reply(void) {
 static void test_compose_sanitizes(void) {
    const email_compose_t c = { .date = "D",
                                .from = "me@example.com",
-                               .to = "ann@example.com",
+                               .rcpts = ANN,
+                               .rcpt_count = 1,
                                .subject = "Re: Hi",
                                .in_reply_to = "<a@b\r\nBcc: victim@example.com>",
                                .references = "<1@x>\r\nBcc: victim@example.com <2@x>",
@@ -402,7 +415,8 @@ static void test_compose_sanitizes(void) {
 static void test_compose_html_part(void) {
    const email_compose_t c = { .date = "D",
                                .from = "me@example.com",
-                               .to = "ann@example.com",
+                               .rcpts = ANN,
+                               .rcpt_count = 1,
                                .subject = "Hi",
                                .body = "a<b\n  c &  \"d\"\n\tt",
                                .html_part = true };
@@ -425,6 +439,85 @@ static void test_compose_html_part(void) {
    free(msg);
 }
 
+/* ============================================================================
+ * Several recipients: the list, the To/Cc headers, the read-back line
+ * ============================================================================ */
+
+static void test_rcpt_add_dedupes_and_caps(void) {
+   email_rcpt_t list[EMAIL_MAX_RECIPIENTS];
+   int n = 0;
+   TEST_ASSERT_TRUE(email_rcpt_add(list, &n, "ann@example.com", "Ann", false));
+   TEST_ASSERT_TRUE(email_rcpt_add(list, &n, "ANN@example.com", "Ann again", true)); /* same */
+   TEST_ASSERT_TRUE(email_rcpt_add(list, &n, "", "nobody", false));                  /* empty */
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_FALSE(list[0].cc);
+   char addr[32];
+   for (int i = 1; i < EMAIL_MAX_RECIPIENTS; i++) {
+      snprintf(addr, sizeof(addr), "p%d@example.com", i);
+      TEST_ASSERT_TRUE(email_rcpt_add(list, &n, addr, NULL, false));
+   }
+   TEST_ASSERT_EQUAL_INT(EMAIL_MAX_RECIPIENTS, n);
+   TEST_ASSERT_FALSE(email_rcpt_add(list, &n, "one-more@example.com", NULL, false));
+   TEST_ASSERT_TRUE(email_rcpt_add(list, &n, "p3@example.com", NULL, true)); /* already on */
+   TEST_ASSERT_EQUAL_INT(EMAIL_MAX_RECIPIENTS, n);
+}
+
+static void test_rcpt_headers_and_shown(void) {
+   email_rcpt_t list[EMAIL_MAX_RECIPIENTS];
+   int n = 0;
+   email_rcpt_add(list, &n, "ann@example.com", "Ann", false);
+   email_rcpt_add(list, &n, "bob@example.com", "", false);
+   email_rcpt_add(list, &n, "cy@example.com", "Cy\r\nBcc: x@evil", true);
+   const email_compose_t c = { .date = "D",
+                               .from = "me@x",
+                               .rcpts = list,
+                               .rcpt_count = n,
+                               .subject = "Hi",
+                               .body = "x" };
+   char *msg = email_compose_message(&c);
+   TEST_ASSERT_NOT_NULL(msg);
+   /* Folded between addresses; a name's CR/LF removed, never a header of its own. */
+   TEST_ASSERT_NOT_NULL(strstr(msg, "To: \"Ann\" <ann@example.com>,\r\n bob@example.com\r\nCc: "));
+   TEST_ASSERT_NULL(strstr(msg, "\r\nBcc"));
+   TEST_ASSERT_NOT_NULL(strstr(msg, "cy@example.com"));
+   free(msg);
+   char line[1024];
+   TEST_ASSERT_TRUE(email_rcpt_list_shown(list, n, true, line, sizeof(line)));
+   TEST_ASSERT_EQUAL_INT(0, strncmp(line, "ann@example.com (Ann), bob@example.com; cc: cy@", 47));
+   TEST_ASSERT_NULL(strchr(line, '\n'));
+   TEST_ASSERT_TRUE(email_rcpt_list_shown(list, n, false, line, sizeof(line)));
+   TEST_ASSERT_EQUAL_STRING("ann@example.com, bob@example.com; cc: cy@example.com", line);
+   /* Too small: nothing cut, just refused. */
+   char small[24];
+   TEST_ASSERT_FALSE(email_rcpt_list_shown(list, n, true, small, sizeof(small)));
+   TEST_ASSERT_EQUAL_STRING("", small);
+   /* Only Cc: the line starts with it, and compose refuses a message with no To. */
+   email_rcpt_t only_cc[1];
+   int m = 0;
+   email_rcpt_add(only_cc, &m, "dee@example.com", NULL, true);
+   TEST_ASSERT_TRUE(email_rcpt_list_shown(only_cc, m, true, line, sizeof(line)));
+   TEST_ASSERT_EQUAL_STRING("cc: dee@example.com", line);
+   const email_compose_t no_to = { .date = "D",
+                                   .from = "me@x",
+                                   .rcpts = only_cc,
+                                   .rcpt_count = m,
+                                   .subject = "Hi",
+                                   .body = "x" };
+   TEST_ASSERT_NULL(email_compose_message(&no_to));
+}
+
+static void test_compose_cc(void) {
+   const email_compose_t c = { .date = "D",
+                               .from = "me@example.com",
+                               .rcpts = ANN_CC_BOB,
+                               .rcpt_count = 2,
+                               .subject = "Hi",
+                               .body = "x" };
+   char *msg = email_compose_message(&c);
+   TEST_ASSERT_NOT_NULL(strstr(msg, "To: ann@example.com\r\nCc: bob@example.com\r\nSubject: Hi"));
+   free(msg);
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_msgid_first);
@@ -437,6 +530,9 @@ int main(void) {
    RUN_TEST(test_quote);
    RUN_TEST(test_quote_cut);
    RUN_TEST(test_compose_new);
+   RUN_TEST(test_rcpt_add_dedupes_and_caps);
+   RUN_TEST(test_rcpt_headers_and_shown);
+   RUN_TEST(test_compose_cc);
    RUN_TEST(test_compose_html_part);
    RUN_TEST(test_compose_message_id_and_crlf);
    RUN_TEST(test_header_mailbox);
