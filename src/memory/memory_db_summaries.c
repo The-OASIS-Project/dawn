@@ -608,6 +608,7 @@ int memory_db_summary_search_semantic(int user_id,
 
 int memory_db_summary_list_without_embedding(int user_id,
                                              int expected_dims,
+                                             int64_t after_id,
                                              int64_t *out_ids,
                                              char (*out_texts)[MEMORY_SUMMARY_MAX],
                                              int max_count,
@@ -621,8 +622,9 @@ int memory_db_summary_list_without_embedding(int user_id,
 
    sqlite3_reset(s_db.stmt_memory_summary_list_without_embedding);
    sqlite3_bind_int(s_db.stmt_memory_summary_list_without_embedding, 1, user_id);
-   sqlite3_bind_int(s_db.stmt_memory_summary_list_without_embedding, 2, expected_dims);
-   sqlite3_bind_int(s_db.stmt_memory_summary_list_without_embedding, 3, max_count);
+   sqlite3_bind_int64(s_db.stmt_memory_summary_list_without_embedding, 2, after_id);
+   sqlite3_bind_int(s_db.stmt_memory_summary_list_without_embedding, 3, expected_dims);
+   sqlite3_bind_int(s_db.stmt_memory_summary_list_without_embedding, 4, max_count);
 
    int n = 0;
    while (n < max_count &&

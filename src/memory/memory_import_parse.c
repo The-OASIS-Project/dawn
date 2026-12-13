@@ -17,7 +17,8 @@
  * the project author(s).
  *
  * Memory import: a DAWN memory file (JSON) or pasted text read into rows,
- * each bounded to the field limits and filtered as it is read.
+ * each bounded to the field limits and filtered as it is read.  A version 2
+ * file's own lists: memory_import_parse_v2.c.
  */
 
 #define MEMORY_IMPORT_INTERNAL_ALLOWED
@@ -37,8 +38,10 @@
 #include "memory/memory_similarity.h"
 #include "utils/string_utils.h"
 
-/* The export format this build reads; a newer one is refused. */
+/* The oldest export format, and the newest this build reads (a newer one is
+ * refused). */
 #define IMPORT_FILE_VERSION 1
+#define IMPORT_FILE_VERSION_MAX 2
 /* A pasted line shorter than this is noise, not a memory. */
 #define IMPORT_TEXT_MIN_LEN 3
 /* Rows the first allocation holds (the list doubles as it fills). */
@@ -56,14 +59,14 @@
 
 /* A file's confidence for a new row: in [0, the import default].  A file can
  * lower a row's confidence, never claim more than an import is given (a
- * foreign file must not pass for the user's own "remember", 1.0). */
-static float clamp_confidence(double raw) {
+ * foreign file must not pass for the user's own "remember", 1.0).  The user's
+ * own backup (@p trust): in [0, 1], as written. */
+static float clamp_confidence(double raw, bool trust) {
+   const double most = trust ? 1.0 : MEMORY_IMPORT_DEFAULT_CONFIDENCE;
    if (!isfinite(raw)) {
       return MEMORY_IMPORT_DEFAULT_CONFIDENCE;
    }
-   return raw < 0.0 ? 0.0f
-                    : (raw > MEMORY_IMPORT_DEFAULT_CONFIDENCE ? MEMORY_IMPORT_DEFAULT_CONFIDENCE
-                                                              : (float)raw);
+   return raw < 0.0 ? 0.0f : (raw > most ? (float)most : (float)raw);
 }
 
 /* Refuse the import with @p error (to the user) of kind @p reason (to the log). */
@@ -80,9 +83,7 @@ void memory_import_set_error_count(memory_import_state_t *imp,
    memory_import_fail(imp, reason, imp->error_buf);
 }
 
-/* @p src bounded to @p size bytes (with the NUL) on a character boundary and
- * made valid UTF-8 (heap); *shortened when it was cut. */
-static char *bounded_copy(const char *src, size_t size, bool *shortened) {
+char *memory_import_bounded_copy(const char *src, size_t size, bool *shortened) {
    const size_t len = strlen(src);
    const size_t keep = len < size ? len : size - 1;
    char *out = malloc(keep + 1);
@@ -99,9 +100,9 @@ static char *bounded_copy(const char *src, size_t size, bool *shortened) {
    return out;
 }
 
-/* A new row, zeroed, its index into *index_out; false when out of memory.
- * The arrays move as they grow: a row keeps no pointer into them. */
-static bool add_row(memory_import_state_t *imp, memory_import_row_kind_t kind, int *index_out) {
+bool memory_import_add_row(memory_import_state_t *imp,
+                           memory_import_row_kind_t kind,
+                           int *index_out) {
    if (imp->n == imp->cap) {
       const int grown = imp->cap ? imp->cap * 2 : IMPORT_ROWS_INITIAL;
       memory_db_import_row_t *rows = realloc(imp->rows, (size_t)grown * sizeof(*rows));
@@ -123,14 +124,20 @@ static bool add_row(memory_import_state_t *imp, memory_import_row_kind_t kind, i
    imp->rows[i].created_at = (int64_t)time(NULL);
    imp->rows[i].confidence = MEMORY_IMPORT_DEFAULT_CONFIDENCE;
    imp->rows[i].outside = OUTSIDE_UNKNOWN; /* the file isn't DAWN's to vouch for */
+   imp->extra[i].file_outside = OUTSIDE_UNKNOWN;
    *index_out = i;
    return true;
 }
 
 /* The injection filter's verdict on @p text: a hit is kept, stored as outside
- * text so it can't replace clean rows or reach the user-memory block. */
-static void filter_row(memory_import_state_t *imp, int i, const char *text) {
+ * text so it can't replace clean rows or reach the user-memory block; in the
+ * user's own backup (trust) it is listed and keeps the file's tag. */
+void memory_import_filter_row(memory_import_state_t *imp, int i, const char *text) {
    if (memory_filter_match(text)) {
+      imp->extra[i].flagged = true;
+      if (imp->trust) {
+         return;
+      }
       imp->extra[i].marked = true;
       if (!outside_is_tainted(imp->rows[i].outside)) {
          imp->rows[i].outside = OUTSIDE_DOCUMENT;
@@ -138,11 +145,11 @@ static void filter_row(memory_import_state_t *imp, int i, const char *text) {
    }
 }
 
-/* Fact @p text into row @p i, bounded to @p size. */
-static void set_fact_text(memory_import_state_t *imp, int i, const char *text, size_t size) {
+void memory_import_set_fact_text(memory_import_state_t *imp, int i, const char *text, size_t size) {
    memory_import_row_extra_t *x = &imp->extra[i];
    memory_db_import_row_t *row = &imp->rows[i];
-   x->text = bounded_copy(text, size, &x->shortened);
+   row->fact.origin = MEMORY_ORIGIN_IMPORT; /* the user's own word, whoever wrote the file */
+   x->text = memory_import_bounded_copy(text, size, &x->shortened);
    x->fold = x->text ? memory_text_fold(x->text) : NULL;
    if (!x->text || !x->fold || !x->fold[0]) {
       row->outcome = MEMORY_IMPORT_INVALID;
@@ -162,37 +169,35 @@ static void set_fact_text(memory_import_state_t *imp, int i, const char *text, s
       row->fact.hash_full = memory_normalize_and_hash(text);
    }
    row->source = "explicit"; /* a literal: the row arrays move as they grow */
-   filter_row(imp, i, x->text);
+   memory_import_filter_row(imp, i, x->text);
 }
 
 /* =============================================================================
  * Parsing
  * ============================================================================= */
 
-static int64_t json_int64(json_object *obj, const char *key) {
+int64_t memory_import_json_int64(json_object *obj, const char *key) {
    json_object *v = NULL;
    return json_object_object_get_ex(obj, key, &v) && json_object_is_type(v, json_type_int)
               ? json_object_get_int64(v)
               : 0;
 }
 
-static const char *json_str(json_object *obj, const char *key) {
+const char *memory_import_json_str(json_object *obj, const char *key) {
    json_object *v = NULL;
    return json_object_object_get_ex(obj, key, &v) && json_object_is_type(v, json_type_string)
               ? json_object_get_string(v)
               : NULL;
 }
 
-/* The fields every row of a file may give: confidence, created_at (a time
- * before now), outside (a known kind). */
-static void parse_common(memory_import_state_t *imp, int i, json_object *item, int64_t now) {
+void memory_import_parse_common(memory_import_state_t *imp, int i, json_object *item, int64_t now) {
    memory_db_import_row_t *row = &imp->rows[i];
    json_object *v = NULL;
    if (json_object_object_get_ex(item, "confidence", &v) &&
        (json_object_is_type(v, json_type_double) || json_object_is_type(v, json_type_int))) {
-      row->confidence = clamp_confidence(json_object_get_double(v));
+      row->confidence = clamp_confidence(json_object_get_double(v), imp->trust);
    }
-   const int64_t created = json_int64(item, "created_at");
+   const int64_t created = memory_import_json_int64(item, "created_at");
    if (created > 0 && created <= now) {
       row->created_at = created;
    }
@@ -202,29 +207,44 @@ static void parse_common(memory_import_state_t *imp, int i, json_object *item, i
          row->outside = (int)outside;
       }
    }
+   imp->extra[i].file_outside = row->outside;
 }
 
-static bool parse_fact(memory_import_state_t *imp, json_object *item, int64_t now) {
+bool memory_import_parse_fact(memory_import_state_t *imp,
+                              json_object *item,
+                              int64_t now,
+                              int *index_out) {
    int i = 0;
-   if (!add_row(imp, MEMORY_IMPORT_ROW_FACT, &i)) {
+   if (!memory_import_add_row(imp, MEMORY_IMPORT_ROW_FACT, &i)) {
       return false;
    }
-   const char *text = json_object_is_type(item, json_type_object) ? json_str(item, "fact_text")
-                                                                  : NULL;
+   *index_out = i;
+   const char *text = json_object_is_type(item, json_type_object)
+                          ? memory_import_json_str(item, "fact_text")
+                          : NULL;
    if (!text || !text[0]) {
       imp->rows[i].outcome = MEMORY_IMPORT_INVALID;
       return true;
    }
-   parse_common(imp, i, item, now);
-   set_fact_text(imp, i, text, MEMORY_IMPORT_FILE_FACT_MAX);
+   memory_import_parse_common(imp, i, item, now);
+   memory_import_set_fact_text(imp, i, text, MEMORY_IMPORT_FILE_FACT_MAX);
+   json_object *v = NULL;
+   if (imp->trust && json_object_object_get_ex(item, "origin", &v) &&
+       json_object_is_type(v, json_type_int)) {
+      /* A note's gloss is made by its note, which the file doesn't carry. */
+      const int64_t origin = json_object_get_int64(v);
+      if (origin >= MEMORY_ORIGIN_CONVERSATION && origin < MEMORY_ORIGIN_NOTE) {
+         imp->rows[i].fact.origin = (int)origin;
+      }
+   }
    /* Exports before whole texts cut every fact to memory_fact_t's
     * MEMORY_FACT_TEXT_MAX - 1 bytes. */
    imp->rows[i].fact.old_cut = strlen(text) == MEMORY_FACT_TEXT_MAX - 1;
-   const char *source = json_str(item, "source");
+   const char *source = memory_import_json_str(item, "source");
    if (source && strcmp(source, "inferred") == 0) {
       imp->rows[i].source = "inferred";
    }
-   const int64_t expires = json_int64(item, "expires_at");
+   const int64_t expires = memory_import_json_int64(item, "expires_at");
    if (expires > 0 && imp->rows[i].outcome == MEMORY_IMPORT_PENDING) {
       imp->rows[i].fact.expires_at = expires;
       /* Passed by the store's own rule: with expiry switched off a fact past
@@ -236,12 +256,10 @@ static bool parse_fact(memory_import_state_t *imp, json_object *item, int64_t no
    return true;
 }
 
-/* Preference @p category = @p value into row @p i, bounded to the field
- * limits and filtered; invalid when either is empty. */
-static void set_preference(memory_import_state_t *imp,
-                           int i,
-                           const char *category,
-                           const char *value) {
+void memory_import_set_preference(memory_import_state_t *imp,
+                                  int i,
+                                  const char *category,
+                                  const char *value) {
    memory_db_import_row_t *row = &imp->rows[i];
    memory_import_row_extra_t *x = &imp->extra[i];
    row->source = "import";
@@ -249,30 +267,34 @@ static void set_preference(memory_import_state_t *imp,
       row->outcome = MEMORY_IMPORT_INVALID;
       return;
    }
-   x->category = bounded_copy(category, MEMORY_CATEGORY_MAX, &x->shortened);
-   x->text = bounded_copy(value, MEMORY_PREF_VALUE_MAX, &x->shortened);
+   x->category = memory_import_bounded_copy(category, MEMORY_CATEGORY_MAX, &x->shortened);
+   x->text = memory_import_bounded_copy(value, MEMORY_PREF_VALUE_MAX, &x->shortened);
    if (!x->category || !x->text || !x->category[0] || !x->text[0]) {
       row->outcome = MEMORY_IMPORT_INVALID;
       return;
    }
    row->pref.category = x->category;
    row->pref.value = x->text;
-   filter_row(imp, i, x->category);
-   filter_row(imp, i, x->text);
+   memory_import_filter_row(imp, i, x->category);
+   memory_import_filter_row(imp, i, x->text);
 }
 
-static bool parse_preference(memory_import_state_t *imp, json_object *item, int64_t now) {
+bool memory_import_parse_preference(memory_import_state_t *imp,
+                                    json_object *item,
+                                    int64_t now,
+                                    int *index_out) {
    int i = 0;
-   if (!add_row(imp, MEMORY_IMPORT_ROW_PREFERENCE, &i)) {
+   if (!memory_import_add_row(imp, MEMORY_IMPORT_ROW_PREFERENCE, &i)) {
       return false;
    }
+   *index_out = i;
    const bool is_obj = json_object_is_type(item, json_type_object);
    if (is_obj) {
-      parse_common(imp, i, item, now);
+      memory_import_parse_common(imp, i, item, now);
    }
-   set_preference(imp, i, is_obj ? json_str(item, "category") : NULL,
-                  is_obj ? json_str(item, "value") : NULL);
-   const char *source = is_obj ? json_str(item, "source") : NULL;
+   memory_import_set_preference(imp, i, is_obj ? memory_import_json_str(item, "category") : NULL,
+                                is_obj ? memory_import_json_str(item, "value") : NULL);
+   const char *source = is_obj ? memory_import_json_str(item, "source") : NULL;
    if (source && strcmp(source, "explicit") == 0) {
       imp->rows[i].source = "explicit";
    } else if (source && strcmp(source, "inferred") == 0) {
@@ -301,8 +323,7 @@ static void count_graph(memory_import_state_t *imp, json_object *root) {
    }
 }
 
-/* @p key's array of @p root (NULL when absent); *bad when it isn't one. */
-static json_object *json_list(json_object *root, const char *key, bool *bad) {
+json_object *memory_import_json_list(json_object *root, const char *key, bool *bad) {
    json_object *v = NULL;
    if (!json_object_object_get_ex(root, key, &v) || json_object_is_type(v, json_type_null)) {
       return NULL;
@@ -325,17 +346,26 @@ void memory_import_parse_json(memory_import_state_t *imp, const char *body, size
       return;
    }
    json_object *v = NULL;
-   const char *format = json_str(root, "format");
+   const char *format = memory_import_json_str(root, "format");
    const bool has_format = json_object_object_get_ex(root, "format", &v);
    const bool has_version = json_object_object_get_ex(root, "version", &v);
    const bool version_int = has_version && json_object_is_type(v, json_type_int);
-   imp->version = version_int ? (int)json_object_get_int64(v) : IMPORT_FILE_VERSION;
+   const int64_t version = version_int ? json_object_get_int64(v) : IMPORT_FILE_VERSION;
+   imp->version = version > IMPORT_FILE_VERSION_MAX ? IMPORT_FILE_VERSION_MAX + 1 : (int)version;
    bool bad = (has_format && (!format || strcmp(format, "dawn_memory") != 0)) ||
-              (has_version && !version_int) || imp->version < IMPORT_FILE_VERSION;
-   json_object *facts = json_list(root, "facts", &bad);
-   json_object *prefs = json_list(root, "preferences", &bad);
+              (has_version && !version_int) || version < IMPORT_FILE_VERSION;
+   const int64_t now = (int64_t)time(NULL);
+   if (!bad && imp->version == IMPORT_FILE_VERSION_MAX) {
+      const int64_t exported = memory_import_json_int64(root, "exported_at");
+      imp->exported_at = exported > 0 && exported <= now ? exported : 0;
+      memory_import_parse_v2(imp, root, now);
+      json_object_put(root);
+      return;
+   }
+   json_object *facts = memory_import_json_list(root, "facts", &bad);
+   json_object *prefs = memory_import_json_list(root, "preferences", &bad);
    bad = bad || (!facts && !prefs); /* an object with neither isn't a memory file */
-   if (bad || imp->version > IMPORT_FILE_VERSION) {
+   if (bad || imp->version > IMPORT_FILE_VERSION_MAX) {
       memory_import_fail(imp, bad ? "not a DAWN file" : "newer version",
                          bad ? ERR_NOT_DAWN : ERR_NEWER);
       json_object_put(root);
@@ -349,15 +379,15 @@ void memory_import_parse_json(memory_import_state_t *imp, const char *body, size
       json_object_put(root);
       return;
    }
-   const int64_t now = (int64_t)time(NULL);
-   const int64_t exported = json_int64(root, "exported_at");
+   const int64_t exported = memory_import_json_int64(root, "exported_at");
    imp->exported_at = exported > 0 && exported <= now ? exported : 0;
    bool ok = true;
+   int index = 0;
    for (size_t k = 0; ok && facts && k < json_object_array_length(facts); k++) {
-      ok = parse_fact(imp, json_object_array_get_idx(facts, k), now);
+      ok = memory_import_parse_fact(imp, json_object_array_get_idx(facts, k), now, &index);
    }
    for (size_t k = 0; ok && prefs && k < json_object_array_length(prefs); k++) {
-      ok = parse_preference(imp, json_object_array_get_idx(prefs, k), now);
+      ok = memory_import_parse_preference(imp, json_object_array_get_idx(prefs, k), now, &index);
    }
    count_graph(imp, root);
    json_object_put(root);
@@ -401,7 +431,8 @@ static void text_row(memory_import_state_t *imp, int i, char *line, bool in_pref
    imp->rows[i].confidence = MEMORY_IMPORT_TEXT_CONFIDENCE;
    if (in_prefs && pref_category(line)) {
       imp->rows[i].kind = MEMORY_IMPORT_ROW_PREFERENCE;
-      set_preference(imp, i, line, line + strlen(line) + strlen(IMPORT_TEXT_PREF_SEP));
+      memory_import_set_preference(imp, i, line,
+                                   line + strlen(line) + strlen(IMPORT_TEXT_PREF_SEP));
       return;
    }
    /* DAWN's own export is matched exactly, its facts whole, as a JSON file's;
@@ -411,10 +442,10 @@ static void text_row(memory_import_state_t *imp, int i, char *line, bool in_pref
    if (strlen(line) < IMPORT_TEXT_MIN_LEN) {
       imp->rows[i].outcome = MEMORY_IMPORT_INVALID;
    } else if (imp->dawn_text) {
-      set_fact_text(imp, i, line, MEMORY_IMPORT_FILE_FACT_MAX);
+      memory_import_set_fact_text(imp, i, line, MEMORY_IMPORT_FILE_FACT_MAX);
       imp->rows[i].fact.old_cut = old_cut;
    } else {
-      set_fact_text(imp, i, line, MEMORY_FACT_TEXT_MAX);
+      memory_import_set_fact_text(imp, i, line, MEMORY_FACT_TEXT_MAX);
    }
 }
 
@@ -480,8 +511,11 @@ void memory_import_parse_text(memory_import_state_t *imp, const char *body, size
          break;
       }
       int i = 0;
-      // NOLINTNEXTLINE(clang-analyzer-optin.portability.UnixAPI): e > s (empty lines skipped)
-      char *line = add_row(imp, MEMORY_IMPORT_ROW_FACT, &i) ? malloc((size_t)(e - s) + 1) : NULL;
+      char *line = NULL;
+      if (memory_import_add_row(imp, MEMORY_IMPORT_ROW_FACT, &i)) {
+         // NOLINTNEXTLINE(clang-analyzer-optin.portability.UnixAPI): e > s (empty lines skipped)
+         line = malloc((size_t)(e - s) + 1);
+      }
       if (!line) {
          memory_import_fail(imp, "out of memory", "Out of memory");
          break;

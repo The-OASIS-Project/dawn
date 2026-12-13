@@ -417,6 +417,52 @@ int memory_db_entity_update_embedding(int64_t entity_id,
    return (rc == SQLITE_DONE) ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
 }
 
+int memory_db_entity_list_without_embedding(int user_id,
+                                            int expected_dims,
+                                            int64_t after_id,
+                                            int64_t *out_ids,
+                                            char (*out_names)[MEMORY_ENTITY_NAME_MAX],
+                                            int max_count,
+                                            int *count_out) {
+   if (count_out) {
+      *count_out = 0;
+   }
+   if (!out_ids || !out_names || max_count <= 0 || expected_dims <= 0 || user_id <= 0) {
+      return MEMORY_DB_FAILURE;
+   }
+
+   AUTH_DB_LOCK_OR_FAIL();
+   /* The backfill's entity pass only: an ad-hoc prepare. */
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(s_db.db,
+                               "SELECT id, name FROM memory_entities WHERE user_id = ?1 AND "
+                               "id > ?2 AND name != '' AND (embedding IS NULL OR "
+                               "length(embedding)/4 != ?3) ORDER BY id LIMIT ?4",
+                               -1, &st, NULL);
+   int n = 0;
+   if (rc == SQLITE_OK) {
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, after_id);
+      sqlite3_bind_int(st, 3, expected_dims);
+      sqlite3_bind_int(st, 4, max_count);
+      while (n < max_count && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+         out_ids[n] = sqlite3_column_int64(st, 0);
+         const char *name = (const char *)sqlite3_column_text(st, 1);
+         safe_strscpy(out_names[n], name ? name : "");
+         n++;
+      }
+   }
+   sqlite3_finalize(st);
+   AUTH_DB_UNLOCK();
+   if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+      return MEMORY_DB_FAILURE;
+   }
+   if (count_out) {
+      *count_out = n;
+   }
+   return MEMORY_DB_SUCCESS;
+}
+
 int memory_db_entity_list(int user_id, memory_entity_t *out, int max, int offset, int *count_out) {
    if (count_out)
       *count_out = 0;

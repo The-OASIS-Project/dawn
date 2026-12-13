@@ -128,8 +128,8 @@ int memory_db_fact_list_without_embedding(int user_id,
 /**
  * @brief List users that need an embedding-backfill pass
  *
- * A user qualifies if they have a live, non-empty fact with a NULL or
- * wrong-dimension embedding.  Paged by user id so a sweep larger than the
+ * A user qualifies if they have a live, non-empty fact, a summary or an
+ * entity with a NULL or wrong-dimension embedding.  Paged by user id so a sweep larger than the
  * backfill queue can resume.
  *
  * @param expected_dims Expected embedding dimensions

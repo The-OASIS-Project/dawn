@@ -229,6 +229,8 @@ Layer 3 (Tools and channels) — deps: Layers 0-2
 
 Layer 4 (Application) — deps: everything below
 ├── src/dawn.c                  Main entry, local voice state machine
+├── src/auth/admin_socket*.c    The dawn-admin command surface: an application layer that calls into tools and
+│                               messaging (the rest of src/auth/ is Layer 2)
 ├── src/webui/                  Web interface and WebSocket server.  Optional (ENABLE_WEBUI): without it,
 │                               webui_absent.c supplies the WebUI entry points the rest of DAWN calls, as
 │                               no-ops, and the WebUI-only pieces are left out (messaging channels, the job and
@@ -396,9 +398,9 @@ DAWN keeps the thread count small. The main thread owns the voice state machine,
 │  Forget/withdraw — on demand: removes a user's         │
 │                    forgotten items from live and stored│
 │                    conversations                       │
-│  Embed backfill  — embeds facts stored without an      │
-│                    embedding (request queue + startup  │
-│                    sweep)                              │
+│  Embed backfill  — embeds facts, summaries and entities│
+│                    stored without an embedding (request│
+│                    queue + startup sweep)              │
 │  Spec decode     — always-on WebUI, shadow mode only: a│
 │                    decode at a pause, logged for       │
 │                    agreement, never used               │

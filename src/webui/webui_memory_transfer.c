@@ -35,10 +35,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "dawn_error.h"
 #include "logging.h"
 #include "memory/memory_export.h"
 #include "memory/memory_graph.h"
 #include "memory/memory_import.h"
+#include "tools/document_note_glosses.h"
 #include "webui/webui_handlers.h"
 #include "webui/webui_internal.h"
 
@@ -50,8 +52,8 @@
 #define REPLY_HEADERS_MAX 1024
 /* A JSON reply this file writes: an error (its fixed text) or the 202's ids. */
 #define REPLY_BODY_MAX 256
-/* A query argument this route reads (commit=, format=, forgotten=) or a
- * Content-Length: a few characters each. */
+/* A query argument this route reads (commit=, format=, forgotten=,
+ * as_in_file=) or a Content-Length: a few characters each. */
 #define SHORT_HEADER_MAX 32
 
 /* First buffer for a body sent without a Content-Length. */
@@ -145,6 +147,7 @@ int webui_memory_import_upload_start(struct lws *wsi, memory_import_upload_t **o
    up->opts.user_id = user_id;
    up->opts.commit = arg_is(wsi, "commit=", "1");
    up->opts.include_forgotten = arg_is(wsi, "forgotten=", "1");
+   up->opts.as_in_file = arg_is(wsi, "as_in_file=", "1");
    up->opts.format = arg_is(wsi, "format=", "json")   ? MEMORY_IMPORT_FORMAT_JSON
                      : arg_is(wsi, "format=", "text") ? MEMORY_IMPORT_FORMAT_TEXT
                                                       : MEMORY_IMPORT_FORMAT_AUTO;
@@ -192,6 +195,14 @@ void webui_memory_import_upload_free(memory_import_upload_t *up) {
    }
 }
 
+/* Whether a commit's run completed.  One that stopped part way was stopped by
+ * a failed write or the daemon going down: no more work is started after it. */
+static bool import_completed(json_object *payload) {
+   json_object *v = NULL;
+   return payload && json_object_object_get_ex(payload, "success", &v) &&
+          json_object_get_boolean(v);
+}
+
 static void *import_worker(void *arg) {
    import_job_t *job = (import_job_t *)arg;
    const int user_id = job->opts.user_id;
@@ -199,6 +210,14 @@ static void *import_worker(void *arg) {
    json_object *payload = memory_import_run(&job->opts, job->body, job->len, &added);
    free(job->body);
    job->body = NULL;
+   int glosses = 0;
+   if (job->opts.commit && import_completed(payload)) {
+      /* Notes' memory glosses aren't in a file: any note without one gets it
+       * (none when they all have one).  Not after an import that was refused,
+       * which changes nothing, or one that stopped: importing the file again
+       * finishes both. */
+      (void)document_note_glosses_rebuild(user_id, &glosses, NULL, NULL);
+   }
    /* Free the user's slot before replying, so a tab acting on the reply at
     * once (Import after a preview) isn't told it's busy. */
    webui_memory_job_release(user_id);
@@ -214,7 +233,7 @@ static void *import_worker(void *arg) {
    json_object *frame = json_object_new_object();
    json_object_object_add(frame, "type", json_object_new_string("memory_import"));
    json_object_object_add(frame, "payload", payload);
-   if (job->opts.commit && added > 0) {
+   if (job->opts.commit && (added > 0 || glosses > 0)) {
       memory_graph_changed_notify(user_id);
    }
    webui_broadcast_json_to_user(user_id, frame, /*browsers_only=*/true);
