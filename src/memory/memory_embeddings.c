@@ -602,7 +602,23 @@ int memory_embeddings_nearest_fact(int user_id,
    return MEMORY_DB_SUCCESS;
 }
 
+/* Whether @p id is among the @p n ascending @p ids. */
+static bool sorted_ids_have(const int64_t *ids, int n, int64_t id) {
+   int lo = 0;
+   int hi = n;
+   while (lo < hi) {
+      const int mid = lo + (hi - lo) / 2;
+      if (ids[mid] < id) {
+         lo = mid + 1;
+      } else {
+         hi = mid;
+      }
+   }
+   return lo < n && ids[lo] == id;
+}
+
 int memory_embeddings_band_neighbors_scan(const int64_t *ids,
+                                          const int64_t *note_doc_ids,
                                           const float *embs,
                                           const float *norms,
                                           int count,
@@ -611,12 +627,17 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
                                           float query_norm,
                                           float low,
                                           float high,
+                                          const int64_t *skip,
+                                          int n_skip,
                                           int64_t *out_ids,
                                           float *out_scores,
                                           int max,
-                                          int *out_count) {
+                                          int *out_count,
+                                          int *out_in_band) {
    if (out_count)
       *out_count = 0;
+   if (out_in_band)
+      *out_in_band = 0;
    if (!ids || !embs || !norms || !query_vec || count < 0 || dims <= 0 || !out_ids || !out_scores ||
        max <= 0)
       return MEMORY_DB_FAILURE;
@@ -627,13 +648,19 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
     * top-@p max by descending score.  max <= MEMORY_BAND_NEIGHBORS_MAX keeps the
     * per-insert shift cheap (no heap, no full sort). */
    int n = 0;
+   int in_band = 0;
    for (int i = 0; i < count; i++) {
       if (norms[i] < 1e-6f)
          continue; /* no embedding yet (pre-swap row) */
+      /* Left out before the window fills, so a fact the caller can't use
+       * (a note's gloss, one it is deleting) never takes another's place. */
+      if ((note_doc_ids && note_doc_ids[i] > 0) || (skip && sorted_ids_have(skip, n_skip, ids[i])))
+         continue;
       float cosine = memory_embeddings_cosine_with_norms(query_vec, embs + (size_t)i * (size_t)dims,
                                                          dims, query_norm, norms[i]);
       if (cosine < low || cosine >= high)
          continue;
+      in_band++;
       if (n == max && cosine <= out_scores[n - 1])
          continue; /* window full and weaker than the current weakest — skip */
       /* Insertion-sort into the descending-score window, dropping the weakest. */
@@ -651,6 +678,8 @@ int memory_embeddings_band_neighbors_scan(const int64_t *ids,
 
    if (out_count)
       *out_count = n;
+   if (out_in_band)
+      *out_in_band = in_band;
    return MEMORY_DB_SUCCESS;
 }
 
@@ -659,12 +688,17 @@ int memory_embeddings_band_neighbors(int user_id,
                                      int query_dims,
                                      float low,
                                      float high,
+                                     const int64_t *skip,
+                                     int n_skip,
                                      int64_t *out_ids,
                                      float *out_scores,
                                      int max,
-                                     int *out_count) {
+                                     int *out_count,
+                                     int *out_in_band) {
    if (out_count)
       *out_count = 0;
+   if (out_in_band)
+      *out_in_band = 0;
    if (!query_vec || query_dims <= 0 || !out_ids || !out_scores || max <= 0)
       return MEMORY_DB_FAILURE;
 
@@ -686,10 +720,13 @@ int memory_embeddings_band_neighbors(int user_id,
       pthread_mutex_unlock(&s_cache.mutex);
       return MEMORY_DB_SUCCESS;
    }
-   int rc = memory_embeddings_band_neighbors_scan(s_cache.ids, s_cache.embeddings, s_cache.norms,
-                                                  s_cache.count, s_cache.dims, query_vec,
-                                                  query_norm, low, high, out_ids, out_scores, max,
-                                                  out_count);
+   /* A note's gloss is a pointer to the note, not something the user said:
+    * never a neighbor (as with the paraphrase gate). */
+   int rc = memory_embeddings_band_neighbors_scan(s_cache.ids, s_cache.note_doc_ids,
+                                                  s_cache.embeddings, s_cache.norms, s_cache.count,
+                                                  s_cache.dims, query_vec, query_norm, low, high,
+                                                  skip, n_skip, out_ids, out_scores, max, out_count,
+                                                  out_in_band);
    pthread_mutex_unlock(&s_cache.mutex);
    return rc;
 }
