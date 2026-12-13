@@ -50,30 +50,44 @@ static void sent_when(int user_id, const email_message_t *orig, char *out, size_
 }
 
 /* Who a reply goes to by default.  A message the account sent itself (from its
- * Sent folder: "follow up on what I sent Bob") goes to its first recipient,
- * not back to the account; any other to its Reply-To, else its From.  Its own:
- * in Gmail's Sent (from any send-as alias), or from the account's address. */
+ * Sent folder: "follow up on what I sent Bob") goes to its To recipients, as a
+ * mail client's reply does, not back to the account; any other to its
+ * Reply-To, else its From.  Its own: in Gmail's Sent (from any send-as alias),
+ * or from the account's address. */
 static void default_recipient(const email_message_t *orig,
                               const char *own_addr,
                               email_reply_prep_t *out) {
    const bool own = orig->sent || (own_addr[0] && strcasecmp(orig->from_addr, own_addr) == 0);
-   const email_addr_t *to = NULL;
+   out->rcpt_count = 0;
    if (own) {
-      if (orig->to_count > 0)
-         to = &orig->to_list[0];
+      /* Everyone it went to but the account itself (its address, or the alias it
+       * went from), as a mail client's reply does; only them when no one else. */
+      for (int pass = 0; pass < 2 && out->rcpt_count == 0; pass++) {
+         for (int i = 0; i < orig->to_count; i++) {
+            const char *a = orig->to_list[i].addr;
+            const bool self = strcasecmp(a, own_addr) == 0 || strcasecmp(a, orig->from_addr) == 0;
+            if (pass == 0 && self)
+               continue;
+            if (!email_rcpt_add(out->rcpts, &out->rcpt_count, a, orig->to_list[i].name, false))
+               out->rcpts_over = true;
+         }
+      }
+      if (orig->to_total > orig->to_count)
+         out->rcpts_over = true; /* more than were read */
    } else if (orig->reply_to.addr[0]) {
-      to = &orig->reply_to;
+      email_rcpt_add(out->rcpts, &out->rcpt_count, orig->reply_to.addr, orig->reply_to.name, false);
+   } else {
+      email_rcpt_add(out->rcpts, &out->rcpt_count, orig->from_addr, orig->from_name, false);
    }
    /* Going anywhere but the From is said in the read-backs: a Reply-To, or the
-    * To of a message "from" the account (which a forged From also is). */
-   if (to && strcasecmp(to->addr, orig->from_addr) != 0)
-      snprintf(out->ref.redirected_from, sizeof(out->ref.redirected_from), "%s", orig->from_addr);
-   if (to) {
-      snprintf(out->to_addr, sizeof(out->to_addr), "%s", to->addr);
-      snprintf(out->to_name, sizeof(out->to_name), "%s", to->name);
-   } else if (!own) {
-      snprintf(out->to_addr, sizeof(out->to_addr), "%s", orig->from_addr);
-      snprintf(out->to_name, sizeof(out->to_name), "%s", orig->from_name);
+    * To of a message "from" the account (which a forged From also is).  Not for
+    * one in Gmail's Sent: its sender is the user, and no outsider can put it there. */
+   for (int i = 0; !orig->sent && i < out->rcpt_count; i++) {
+      if (strcasecmp(out->rcpts[i].mbox.addr, orig->from_addr) != 0) {
+         snprintf(out->ref.redirected_from, sizeof(out->ref.redirected_from), "%s",
+                  orig->from_addr);
+         break;
+      }
    }
 }
 
