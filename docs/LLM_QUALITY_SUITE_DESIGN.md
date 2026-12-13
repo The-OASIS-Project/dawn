@@ -397,6 +397,23 @@ What the numbers say:
 
 J stays in production: G's quality lead doesn't outweigh starting every turn about 0.9 s later.
 
+The judged scores, added after the judge was validated (rubric v4, 2026-12-13): the same replies
+re-judged, and persona from the cases that ask for the assistant's character (`character_*` and the
+opinion, feeling and joke cases), 30 replies per model. Scores are out of 1; each criterion met
+κ ≥ 0.6 against human labels it wasn't written from (concise 0.60, clarifies 1.00, persona 0.63).
+
+| Model | Concise (text) | Clarifies | Persona | Persona, text / spoken |
+|---|---|---|---|---|
+| J | 0.72 | 0.62 | 0.53 | 0.50 / 0.61 |
+| J2 | 0.67 | 0.71 | 0.47 | 0.45 / 0.50 |
+| G | 0.72 | 0.62 | 0.42 | 0.38 / 0.50 |
+| Qwen4 | 0.61 | 0.79 | 0.40 | 0.38 / 0.44 |
+
+With 3 runs per case these gaps are small, and none changes the pick. The clarifies points lost are
+spread over "turn it up" (asking, or a step bigger than a modest one), "set it for later" and "remind
+me about that thing" (a question that leaves out when). J sounds most like its persona; Qwen4 asks
+best, and its replies run longest. Persona is a bonus: the quality score above doesn't include it.
+
 What the suite changed in DAWN on the way here:
 - A citation reminder under each turn's memory items made models answer "noted" with a citation tag
   instead of calling the tool the request needed (Qwen 3.6 stored a fact in 5 of 10 runs with it, 9 of
