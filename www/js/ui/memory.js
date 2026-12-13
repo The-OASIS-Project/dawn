@@ -102,8 +102,8 @@
 
    /* Import/Export surface (modals + their private state) lives in
     * www/js/ui/memory_import.js — see DawnMemoryImport.  The
-    * DawnMemory.handleExportResponse / handleImportResponse thin-
-    * forwarders below preserve the surface dawn.js dispatches against. */
+    * DawnMemory.handleImportResponse thin forwarder below preserves the
+    * surface dawn.js dispatches against. */
 
    /* =============================================================================
     * API Requests
@@ -286,12 +286,9 @@
       if (window.DawnMemoryAliases) DawnMemoryAliases.handleProposalResolveResponse(payload);
    }
 
-   /* Import/Export response handlers — thin forwarders that preserve the
-    * DawnMemory.handle*Response surface dawn.js dispatches against, while
-    * the real work lives in www/js/ui/memory_import.js. */
-   function handleExportResponse(payload) {
-      if (window.DawnMemoryImport) DawnMemoryImport.handleExportResponse(payload);
-   }
+   /* The retired import_memories' answer — a thin forwarder that preserves
+    * the DawnMemory.handleImportResponse surface dawn.js dispatches against,
+    * while the real work lives in www/js/ui/memory_import.js. */
    function handleImportResponse(payload) {
       if (window.DawnMemoryImport) DawnMemoryImport.handleImportResponse(payload);
    }
@@ -1595,8 +1592,8 @@
 
    /* =============================================================================
     * Export / Import — moved to www/js/ui/memory_import.js (DawnMemoryImport).
-    * The DawnMemory.handleExportResponse / handleImportResponse thin-forwarders
-    * (in the public surface below) keep dawn.js's dispatch unchanged.
+    * The DawnMemory.handleImportResponse thin forwarder (in the public surface
+    * below) keeps dawn.js's dispatch unchanged.
     * ============================================================================= */
 
    /* =============================================================================
@@ -1808,7 +1805,6 @@
       handleEntityUnlinkResponse,
       handleEntityProposalResolveResponse,
       handleDeleteAllResponse,
-      handleExportResponse,
       handleImportResponse,
       // Forwards to the extracted source viewer (memory_source.js) so the
       // dawn.js WS dispatch (DawnMemory.handleFactSourceResponse) is unchanged.

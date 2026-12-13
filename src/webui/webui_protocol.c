@@ -111,6 +111,11 @@ static const char *const s_features[] = {
     * import_memories request is answered with an error telling the page to
     * reload. */
    "memory_import_upload",
+   /* A memory export is a download, GET /api/memory/export?format=json|text;
+    * its JSON is version 2 (every kind of memory), which the import reads
+    * fully; the import takes as_in_file; the export_memories request is
+    * answered with an error telling the page to reload. */
+   "memory_restore",
 };
 
 /* The email panel's check (webui_email_panel.c); a build without the panel has

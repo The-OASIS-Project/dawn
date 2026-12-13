@@ -111,6 +111,7 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `memory_restore` | 2026-12-11 | A memory export is a download, `GET /api/memory/export?format=json\|text` (see Memory Management, Exporting memories); its JSON is version 2 (every kind of memory: entities, facts with their history, preferences, summaries, relations, contacts), which the import reads fully; the import takes `as_in_file`. `export_memories` is answered with an error telling the page to reload. Without it, send `export_memories` (version 1: facts and preferences import back, nothing else), and send no `as_in_file`. |
 | `memory_items` | 2026-12-05 | `get_memory_graph_response` entities carry `name` and `entity_type`, and the daemon answers `get_memory_items`, up to 50 graph items (entity, fact, summary, relation) by item id with their text and details (see Memory Management, Memory graph). Without it, show ids, or read the panel's lists. |
 | `music_art_size_256` | 2026-12-04 | `GET /api/music/art/<art>` also takes `?size=256`, with the same rules as 64 and 128 (see Music, Album art). Each thumbnail size added later gets a flag of its own, `music_art_size_<n>`, and that prefix means nothing else: the sizes a daemon makes are 64 and 128 (with `music_art_sizes`) plus each `n` of a `music_art_size_<n>` flag. Without it, a daemon with `music_art_sizes` treats `size=256` as an unknown size (the full cover, cached for an hour): ask only for the sizes it advertises. |
 | `music_art_sizes` | 2026-12-02 | `GET /api/music/art/<art>` takes `?size=64` or `?size=128`: that thumbnail (longest edge at most that size, never upscaled), or the cover itself where its file is smaller, once the daemon has made it (see Music, Album art). Without it, a daemon ignores `size` and serves the full cover. |
@@ -2418,49 +2419,47 @@ by a build that starts after it.
 A `remember` stored new facts (not a fact it already knew): the facts, and the version after
 them.  Sent instead of `memory_graph_changed` for that change.  The facts have no entity yet.
 
-#### `export_memories`
-The user's memories, for a backup or for another assistant.
-```json
-{ "type": "export_memories", "payload": { "format": "json" } }
+#### Exporting memories (`GET /api/memory/export`)
+The user's memories as a file, for a backup or for another assistant: an HTTP download, not a
+WebSocket request, so it works while the socket is down as long as the login is good.
 ```
-- `format`: optional, `"json"` (default) or `"text"`; anything else is refused with "Invalid
-  format (use 'json' or 'text')". The payload may be left out.
-
-`json` response (version 1: facts and preferences import back; entities and relations don't):
-```json
-{
-   "type": "export_memories_response",
-   "payload": {
-      "success": true, "format": "json", "fact_count": 1, "pref_count": 1, "entity_count": 1,
-      "data": {
-         "version": 1, "format": "dawn_memory", "exported_at": 1785000000,
-         "facts": [ { "fact_text": "Alice prefers window seats", "confidence": 0.9,
-                      "source": "explicit", "created_at": 1784000000, "origin": 0, "outside": 0 } ],
-         "preferences": [ { "category": "communication", "value": "brief answers", "confidence": 0.8,
-                            "source": "inferred", "created_at": 1784000000, "outside": 0 } ],
-         "entities": [ { "name": "Bob", "entity_type": "person", "mention_count": 4, "first_seen": 1783000000,
-                         "relations": [ { "relation": "works_at", "object_name": "Example Corp",
-                                          "confidence": 0.8, "mention_count": 2 } ] } ]
-      }
-   }
-}
+GET /api/memory/export?format=json
+Cookie: <the login cookie>
 ```
-- `outside`: where the item's text came from (`outside_kind_t`, as on documents). `origin`: how a
-  fact was learned.
-- Facts are the ones the store treats as current, each with its whole text (not cut at 511
-  bytes). The store's expiry setting decides: with `[memory] expire_enabled` off (the default) a
-  fact past its expiry is still current and is exported; with it on, it is left out. Note
-  glosses (a note's link into memory) are left out: the note makes them. `expires_at` (epoch
-  seconds) is on a fact that has an expiry, and absent otherwise; an import follows the same
-  setting. Both are additions to version 1: a reader that doesn't know them ignores them.
-- An entity's `relations` include its aliases' (an alias has no entry of its own).
+- `format`: `json` (default) or `text`; anything else is `400 {"success":false,"error":"Invalid
+  format (use 'json' or 'text')"}`.
+- Auth is the login cookie, as the import's; a browser's request must be same-origin (`403
+  {"success":false,"error":"forbidden"}`), one without a login gets `401`, and `503` when the
+  login couldn't be checked. Only the logged-in user's own memory is ever exported.
+- `200` with the file as an attachment: `Content-Disposition: attachment;
+  filename="dawn-memory-YYYY-MM-DD.json"` (`.txt` for text, the daemon's local date),
+  `Content-Type: application/json` or `text/plain; charset=utf-8`, `Cache-Control: no-store`.
+  Save the body as it comes: it is the file.
+- `json`: DAWN's complete memory file, version 2 (see The version 2 file below). Imported back
+  into the same store it adds nothing; imported into an empty one with `as_in_file` it gives the
+  same memory, but for what the import's own rules leave out (an entity nothing names; a summary
+  past 4,095 bytes, cut).
+- `text`: a `# My Memories` heading, a `## Facts` list (`- <fact>`, the current facts, most
+  confident first, each on one line) and a `## Preferences` list (`- <category>: <value>`).
+  Imported back, its preferences are preferences (a category may hold spaces). No history,
+  entities, relations, summaries or contacts. The JSON file is the one to restore from: a
+  preference whose category contains `: ` doesn't survive the text form.
+- `409 {"success":false,"error":"Memory is busy with another change; export when it has
+  finished."}` while another memory job of the user's runs (an import, Delete All, forgetting a
+  conversation's memories), so a file is never read half way through one.
+- `500 {"success":false,"error":"Couldn't read your memory; try again."}` when the file can't be
+  made.
+- Each download is recorded in the audit log (`MEMORY_EXPORTED`, with the format), as is each
+  committed import (`MEMORY_IMPORTED`, with its outcome and the number of rows added).
+- The daemon builds the file from one read of the database, writes it to a private temporary
+  file under `<data_dir>/memory-exports/` and serves it from there; the file's name is removed
+  as soon as it is open, so nothing stays on disk.
 
-`text` response: `{success, format: "text", data, fact_count, pref_count}`, where `data` is one
-string: a `# My Memories` heading, a `## Facts` list (`- <fact>`) and a `## Preferences` list
-(`- <category>: <value>`). No entities. Imported back, its preferences are preferences.
-
-The whole export is one frame, however large. On failure `success: false` with "Failed to read
-memories", "Memory allocation failed" or "Memories changed during the export; try again".
+#### `export_memories` (retired)
+Retired without a protocol bump (see When to add what): it still answers in its own response
+type, and the feature flag `memory_restore` names its replacement, the download above. Any
+`export_memories` request is answered `export_memories_response {"success": false, "error":
+"This page is out of date. Reload it to export memories."}`.
 
 #### Importing memories (`POST /api/memory/import`)
 An import is an HTTP upload, not a WebSocket request: a DAWN memory file (JSON, version 1 or 2;
@@ -2495,8 +2494,9 @@ Cookie: <the login cookie>
   of these. It is applied only when every row the memory filter flags can be listed: a file with
   more flagged rows than a list holds (100, counted before anything is matched, so whatever
   `forgotten` is) is read without it, preview and import alike, and those rows are stored as
-  outside text. Send the import with the value its preview echoed. A daemon that doesn't know
-  the argument ignores it and its report has no `as_in_file`: treat that as not kept.
+  outside text. Send the import with the value its preview echoed. A daemon advertising
+  `memory_restore` takes it; one without the flag may not, and ignores it: send it only with the
+  flag (an older daemon's report has no `as_in_file`, which means not kept).
 - Auth is the login cookie, as the other uploads; a browser's request must be same-origin
   (`403 {"success":false,"error":"forbidden"}`), and one without a login gets `401`.
 
@@ -2517,8 +2517,8 @@ twice changes nothing):
   here now, not added again. A file's fact equal to one of the user's note glosses is `known` (the
   gloss is not changed). A fact exactly 511 bytes long (what exports before whole texts cut a
   longer fact to) is also `known` when one of the user's longer facts starts with it. A new one
-  is added with the file's `confidence` (clamped to 0–1, and at most 0.8, the import default: a
-  file can lower a row's confidence, never raise it above that), `source` (`explicit` or
+  is added with the file's `confidence` (clamped to 0–1, and, unless `as_in_file`, at most 0.8,
+  the import default: such a file can lower a row's confidence, never raise it above that), `source` (`explicit` or
   `inferred`, else `explicit`), `created_at` (when it's a time before now), `outside`, and
   `expires_at` when the file gives one. One whose expiry has passed is `expired` and skipped only
   while `[memory] expire_enabled` is on; with it off, as the store treats its own facts, it is
@@ -2544,7 +2544,8 @@ twice changes nothing):
   lines ("Too many lines; a pasted list holds up to 2000. Split it and import the parts."). A
   line cut to 511 bytes is also matched as it was given.
 - DAWN's own text export (recognised by its `# My Memories` title) is read with the same line
-  and heading rules, but as a file: up to 200,000 rows, facts kept whole up to 2,047 bytes,
+  and heading rules, but as a file (and under `Preferences` every `category: value` line is a
+  preference, split at the first `: `, whatever spaces the category holds): up to 200,000 rows, facts kept whole up to 2,047 bytes,
   matched exactly only (no near-duplicates, and nothing stored is changed), and a fact exactly
   511 bytes long matched as an older export's cut one. It carries no `exported_at`, so, as for
   pasted text, every forget record applies. `format` is `dawn_text`.
@@ -2600,8 +2601,9 @@ twice changes nothing):
   - A file holds at most 200,000 rows of all kinds together.
 
 #### The version 2 file
-DAWN's complete memory file, as an import reads it: a JSON object with `"format":"dawn_memory"`,
-`"version":2`, `exported_at` (epoch seconds) and six lists, in this order:
+DAWN's complete memory file, as the export writes it (`GET /api/memory/export`) and an import
+reads it: a JSON object with `"format":"dawn_memory"`, `"version":2`, `exported_at` (epoch
+seconds) and six lists, in this order:
 ```json
 {"format":"dawn_memory","version":2,"exported_at":1797000000,
  "entities":[
@@ -2640,6 +2642,13 @@ DAWN's complete memory file, as an import reads it: a JSON object with `"format"
   (absent: open). `closed_by` and `merged_from_fact` name facts.
 - Entities and contacts have no `outside` tag. Not in the file: note glosses (their notes make
   them), forget records, audit and consolidation records, and where a row was learned.
+- The export writes one row per line: entities by id; facts current first, then history, each
+  by id; preferences by category; summaries by `created_at`; relations and contacts by id.
+  Facts are the current ones the store lists (its expiry setting decides, as the Memory panel's
+  list) and their history, a history row only when the fact that replaced it is in the file. An
+  entity is written row by row, an alias with its own counts and `alias_of`. A reference to a
+  row not in the file (a fact since deleted, an expired fact, a note gloss) is left out. Texts
+  are whole. Two exports of an unchanged store differ only in `exported_at`.
 
 #### `memory_import` (push)
 The result of an upload, sent to every browser tab of the user; match it by `import_id` (it can
@@ -6171,7 +6180,7 @@ Satellites also receive the same streaming messages as WebUI clients:
 | `list_memory_batches` | `list_memory_batches_response` |
 | `undo_memory_batch` | `undo_memory_batch_response` (when the worker ends) |
 | `keep_memory_op` | `keep_memory_op_response` (when the worker ends) |
-| `export_memories` | `export_memories_response` |
+| `export_memories` (retired) | `export_memories_response` (an error: reload the page) |
 | `import_memories` (retired) | `import_memories_response` (an error: reload the page) |
 | `contacts_list` | `contacts_list_response` |
 | `contacts_search` | `contacts_search_response` |

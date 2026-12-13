@@ -335,38 +335,6 @@ int memory_db_import_fact_links(int user_id, const int64_t (*pairs)[2], int n);
  */
 int memory_db_import_entities_exist(int user_id, const int64_t *ids, int n, bool *exists);
 
-/** A fact as a memory export writes it (memory_db_fact_export_list). */
-typedef struct {
-   char *text; /**< the whole stored text (heap) */
-   float confidence;
-   char source[MEMORY_SOURCE_MAX];
-   int64_t created_at;
-   int64_t expires_at; /**< 0: durable */
-   int origin;         /**< memory_origin_t */
-   int outside;        /**< outside_kind_t */
-} memory_export_fact_t;
-
-/**
- * @brief The facts a memory export holds for @p user_id: the ones the store
- *        treats as current (its expiry setting decides, as for the list and
- *        retrieval), without note glosses (their notes make them), each with
- *        its whole text
- *
- * @param user_id   Owner
- * @param out       Receives the list (heap; free with memory_db_fact_export_free)
- * @param count_out Receives its length
- * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE (*out NULL)
- */
-int memory_db_fact_export_list(int user_id, memory_export_fact_t **out, int *count_out);
-
-/**
- * @brief Free a list memory_db_fact_export_list() returned
- *
- * @param facts The list (may be NULL)
- * @param count Its length
- */
-void memory_db_fact_export_free(memory_export_fact_t *facts, int count);
-
 /** A forget record as the import reads it: its whole text. */
 typedef struct {
    int64_t id;

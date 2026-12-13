@@ -220,7 +220,8 @@
             'Not imported from this older (version 1) file: ' +
                `${plural(ni.entities, 'person or thing', 'people and things')} and ` +
                `${plural(ni.relations, 'link', 'links')} between them. An import of a ` +
-               'version 1 file brings in facts and preferences only.'
+               'version 1 file brings in facts and preferences only. Export again from this ' +
+               'DAWN to get a file that carries them.'
          );
       }
       if (p.format === 'json' || p.format === 'dawn_text') {

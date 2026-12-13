@@ -1665,6 +1665,27 @@ int callback_http(struct lws *wsi,
             }
          }
 
+         /* GET /api/memory/export - the user's memory as a file */
+         if (strcmp(path, "/api/memory/export") == 0 && pss && !pss->is_post) {
+            if (!webui_is_same_origin_request(wsi)) {
+               OLOG_WARNING("WebUI: Blocked cross-origin memory export");
+               send_auth_response(wsi, HTTP_STATUS_FORBIDDEN,
+                                  "{\"success\":false,\"error\":\"forbidden\"}", NULL, 0);
+               return LWS_CLOSE_CONNECTION;
+            }
+            auth_session_t session;
+            webui_login_t login = request_login(wsi, &session);
+            if (login == WEBUI_LOGIN_UNAVAILABLE) {
+               return send_login_unavailable(wsi);
+            }
+            if (login != WEBUI_LOGIN_VALID) {
+               send_auth_response(wsi, HTTP_STATUS_UNAUTHORIZED,
+                                  "{\"success\":false,\"error\":\"unauthenticated\"}", NULL, 0);
+               return LWS_CLOSE_CONNECTION;
+            }
+            return webui_memory_export_serve(wsi, &session);
+         }
+
          /* POST /api/memory/import - memory import upload (defer to body completion) */
          if (strcmp(path, "/api/memory/import") == 0 && pss && pss->is_post) {
             if (!webui_is_same_origin_request(wsi)) {
@@ -1684,7 +1705,7 @@ int callback_http(struct lws *wsi,
                return LWS_CLOSE_CONNECTION;
             }
             pss->memory_import = NULL;
-            return webui_memory_import_upload_start(wsi, &pss->memory_import, session.user_id);
+            return webui_memory_import_upload_start(wsi, &pss->memory_import, &session);
          }
 
          /* Public paths that don't require auth */

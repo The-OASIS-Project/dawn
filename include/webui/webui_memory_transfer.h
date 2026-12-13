@@ -16,8 +16,10 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Memory import over HTTP: POST /api/memory/import?commit=0|1[&format=json|text]
- * [&forgotten=1] with the file or pasted text as the body.  The body is read on
+ * Memory export and import over HTTP.  GET /api/memory/export?format=json|text
+ * downloads the user's memory as a file.  POST /api/memory/import?commit=0|1
+ * [&format=json|text][&forgotten=1][&as_in_file=1] takes the file or pasted
+ * text as the body.  The body is read on
  * the HTTP connection, then a detached worker (holding the user's memory-job
  * slot) runs the import and pushes a memory_import frame to the user's tabs.
  */
@@ -27,6 +29,8 @@
 
 #include <libwebsockets.h>
 #include <stddef.h>
+
+#include "auth/auth_db.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,11 +46,14 @@ typedef struct memory_import_upload memory_import_upload_t;
  *
  * @param wsi     The HTTP connection
  * @param out     Receives the upload (NULL when answered already)
- * @param user_id The logged-in user
+ * @param session The logged-in user's login (its user and name; a committed
+ *                import is audit-logged as MEMORY_IMPORTED with counts only)
  * @return 0 to read the body (*out set), else the connection's close code
  *         (the reply sent)
  */
-int webui_memory_import_upload_start(struct lws *wsi, memory_import_upload_t **out, int user_id);
+int webui_memory_import_upload_start(struct lws *wsi,
+                                     memory_import_upload_t **out,
+                                     const auth_session_t *session);
 
 /**
  * @brief Take a piece of the body (past the cap it is dropped, and answered
@@ -73,6 +80,23 @@ int webui_memory_import_upload_body(struct lws *wsi,
  * @return The connection's close code (the reply is sent)
  */
 int webui_memory_import_upload_complete(struct lws *wsi, memory_import_upload_t *up);
+
+/**
+ * @brief Answer GET /api/memory/export?format=json|text for the logged-in
+ *        user (the route's login and origin checked)
+ *
+ * Writes the export to a temporary file under <data_dir>/memory-exports,
+ * serves it as an attachment ("dawn-memory-YYYY-MM-DD.json" or ".txt") and
+ * removes the file's name at once (libwebsockets reads it from the open
+ * file); audit-logged as MEMORY_EXPORTED.  400 for another format, 409 while
+ * another memory job of the user's runs (an import, Delete All, a
+ * conversation's forget), 500 when it can't be written.
+ *
+ * @param wsi     The HTTP connection
+ * @param session The logged-in user's login
+ * @return 0 while the file is sent, else the connection's close code
+ */
+int webui_memory_export_serve(struct lws *wsi, const auth_session_t *session);
 
 /**
  * @brief Free an upload the connection closed on
