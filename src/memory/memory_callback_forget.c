@@ -482,13 +482,21 @@ static char *forget_ids(int user_id, const char *fact_text, int64_t keeper_id, b
       memory_fact_t fact;
       was_mine[i] = del && memory_db_fact_get(ids[i], user_id, &fact) == MEMORY_DB_SUCCESS;
    }
+   int took = 0; /* forgets of this call that removed something */
    for (int i = 0; i < n; i++) {
       memory_fact_t fact;
       memory_forget_result_t fr = { 0 };
       const bool mine = memory_db_fact_get(ids[i], user_id, &fact) == MEMORY_DB_SUCCESS;
       if (!mine && was_mine[i]) {
-         t.done++; /* gone with an earlier id of this call */
-         id_list_add(t.done_ids, ids[i]);
+         /* Gone with an earlier id of this call; with none that removed
+          * anything, it was only unreadable just now and may still be stored. */
+         if (took > 0) {
+            t.done++;
+            id_list_add(t.done_ids, ids[i]);
+         } else {
+            t.failed++;
+            id_list_add(t.failed_ids, ids[i]);
+         }
          continue;
       }
       const int rc = !mine   ? MEMORY_DB_NOT_FOUND
@@ -498,6 +506,7 @@ static char *forget_ids(int user_id, const char *fact_text, int64_t keeper_id, b
       forget_tally(&t, ids[i], mine ? &fact : NULL, rc, keeper_id, &fr);
       if (rc == MEMORY_DB_SUCCESS) {
          forget_tally_more(&t, &fr);
+         took += del;
       }
    }
    if (del) {
