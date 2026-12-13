@@ -63,11 +63,63 @@ Part of the [D.A.W.N. architecture](../../../ARCHITECTURE.md) — see the main d
 
 ## Recipients
 
-A `to` that names a person is resolved by the same rules as a phone call or text
+`to` and `cc` each take an address or contact name, or a list of them: up to 10 recipients
+in all (`EMAIL_MAX_RECIPIENTS`), an address given twice kept once. Each entry that names a
+person is resolved by the same rules as a phone call or text
 (`contact_resolve.c`; see [PHONE_SMS_DESIGN.md](../../PHONE_SMS_DESIGN.md#who-a-call-or-text-goes-to-contact-resolution)):
 a partial name, a near-miss or a name the user never said still makes a draft, but the draft
-says to check the recipient first. A literal `to` is exactly one address (a list is refused).
-Display names are quoted in the To and From headers (`email_format_mailbox`).
+says to check those recipients first. The draft keeps the list (`email_rcpt_t`); the read-back
+names every recipient, the Cc ones after "cc:" (`email_rcpt_list_shown`), with their names in
+the draft and addresses alone in the line the model says as written. The confirm text an SMS
+reply code shows names every address before anything it may cut, and is refused when the
+addresses wouldn't fit it whole. Compose writes the To and Cc headers from the list, folded
+between addresses, display names quoted or encoded; SMTP adds one RCPT per recipient, and
+Gmail sends to every address on those lines. An answer to the read-back that changes a
+recipient or the wording is a new `send`, not a yes.
+
+A reply (`send` with `in_reply_to`) given no `to` goes to the original's Reply-To, else its
+From, with no contact lookup: the sender chose that address. A message the account sent
+itself goes to its To recipients instead, as a mail client's reply does (all but the account
+itself, unless no one else is on it; one that went to more than 10 is refused, the model then
+naming who it goes to): on Gmail one in Sent (the `SENT` label, whatever
+send-as alias it went from), on IMAP one from the account's own address. A Gmail reply to
+mail sent from an alias goes from that alias too (`email_reply_ref_t.send_as`), named in
+the read-back and the confirm, when Gmail reports it a verified send-as address of the
+account (`gmail_send_as_verified`, `settings/sendAs`); otherwise the reply goes from the
+account's own address, so the read-back names what Gmail will send. Whenever the reply goes
+anywhere but the From (a Reply-To, or that To, which a message forging the user's own address
+also gets), the read-back and the confirm text name the From it isn't going to; not for mail
+in Gmail's Sent, whose sender is the user.
+
+## Replies
+
+`send` with `in_reply_to` (a `message_id` from `recent`, `search` or `read`) reads the original
+on the sending account (`email_service_prepare_reply`, `email_service_reply.c`) and leaves it
+read, as replying in a mail client does.
+
+- **Threading.** In-Reply-To is the original's Message-ID; References is its References (or
+  its In-Reply-To when it has none) plus that Message-ID, keeping the first id and the newest
+  when the chain is long. Both are msg-id checked twice, when read (`email_parse.c`) and where
+  the headers are written. A Gmail send also carries the original's threadId; Gmail keeps a
+  reply in the thread only when its subject matches too, so the subject defaults to
+  "Re: <original subject>".
+- **Quote.** With `quote`, the original goes under the reply as "On <date>, <sender> wrote:"
+  and "> " lines, cut to the body limit. The model's preview shows only the user's words and
+  says the original is quoted.
+- **Sent copy and replied mark.** SMTP keeps no copy of what it sends, so after an SMTP send
+  one IMAP login (`email_imap_after_send`) files the message as sent, read, in the account's
+  Sent folder (the role, `\Sent` or the usual name) and marks a reply's original
+  `\Answered`, on a thread of its own (`email_service_sent.c`), so "sent" comes back as soon
+  as SMTP took the mail. Best effort, logged on failure: it waits for the account's lease as
+  other email operations do; the email tool's stop cancels and waits for it.
+  Gmail files its own copy (its API, or its SMTP server; a Gmail mailbox sending
+  through another relay gets the APPEND) and shows a reply from the thread. Servers whose SMTP also files a copy (Office 365, Outlook.com) get two.
+- **Composer.** Every outgoing message, reply or not, is built by `email_compose_message`
+  (`email_reply.c`), for SMTP and the Gmail API alike, every line ending CRLF. The Gmail
+  API rewraps plain text near 76 columns, so its messages also carry the text as HTML
+  (`multipart/alternative`: escaped, a `<br>` per line), which clients show as written. An SMTP send
+  carries a Message-ID of its own (`<random@account-domain>`), so the Sent copy and the
+  delivered mail are one message and a reply to it threads with the copy.
 
 ## Reading a message
 
@@ -233,9 +285,16 @@ lose quotes and currency signs, with which Gmail matches nothing.
   one per read). IMAP sends `STATUS INBOX (UNSEEN)` on the list's own login before any
   mailbox is selected: RFC 3501 advises against STATUS on the selected mailbox. Gmail
   reads `labels/INBOX`. Searches don't carry counts.
-- **IMAP rows have no preview.** libcurl's custom-request FETCH passes response lines
-  through but discards literals, and message text comes back as a literal, so the
-  list can't read it on the same command.
+- **IMAP rows read the FETCH's literals from the debug stream.** libcurl's custom-request
+  FETCH writes response lines to the body but leaves out a literal's octets, which a
+  folded or 8-bit subject or name comes as, so those rows showed blank; and a literal's
+  own lines reach the body, so a sender's text could read as a row. The listing takes the
+  UID FETCH's answer from the debug callback instead (`dctx->capture`, only while that
+  command's answer comes in) and rewrites each literal as a quoted string, line breaks
+  dropped (`email_imap_inline_literals`) before reading rows. A literal over 16 KB comes
+  out as "" (that field blank). An answer past the cap falls back to the body, where only
+  each requested UID's first row is read, without its envelope: blank, never a sender's
+  words. Rows still carry no preview: the text would be another literal per message.
 - **The cursor is the client's and untrusted.** Its filter hash is deliberately
   unkeyed: it only says which request the cursor belongs to. Trust comes from
   rechecking at run time: every account id against the user's enabled accounts (again
@@ -248,7 +307,14 @@ lose quotes and currency signs, with which Gmail matches nothing.
 `email_service_move.c` moves up to 50 messages of one account per call, to the
 folder the server marks for the role (`\Trash`, `\Archive`; `\All` on Gmail), or
 else a known name at the top of the user's folders (`email_imap_move.c` finds and
-caches the roles). It never uses another user's or a shared namespace.
+caches the roles). It never uses another user's or a shared namespace. The same
+roles (with `\Sent`, `\Drafts`, `\Junk`) give a listing's folder names on a generic
+IMAP server: "sent", "spam", "drafts", "trash", "archive" and "all" list the server's
+own folder for them (cPanel's `INBOX.Sent`, `INBOX.spam`), the usual name as fallback,
+looked up on the listing's own login when not cached (`email_imap_role_on`) and again
+after one turns out gone. Gmail has no archive folder: over its API "archive" is the
+query `in:all -in:inbox -in:sent -in:drafts`, and over its IMAP All Mail searched with
+the same exclusions through Gmail's `X-GM-RAW` key.
 
 - **IMAP ids are pinned.** An id is `folder:uid.v`, `v` the mailbox's UIDVALIDITY,
   and every SELECT for it carries `;UIDVALIDITY=v`: a mailbox rebuilt since the id
@@ -266,10 +332,14 @@ caches the roles). It never uses another user's or a shared namespace.
   carrying CRLF and `* OK [COPYUID ...]` in a FETCH could say where messages went.
   UIDVALIDITY is read by the same rule, only while a SELECT's answer comes in.
 - **A refused SELECT looks like a refused login.** libcurl reports a SELECT the
-  server refuses (a folder that's gone) as `CURLE_LOGIN_DENIED`. On a connection
-  already logged in no LOGIN goes out, so an unchanged on-wire login count across
-  the command means it was the folder (`email_imap_select_failed`): that group's ids
-  are NOT_FOUND, not an auth failure.
+  server refuses (a folder that's gone) as `CURLE_LOGIN_DENIED`, and then logs out
+  (whose `* BYE` isn't kept as the refusal). It sends a SELECT only once the login
+  succeeded, so a SELECT sent during the command means it was the folder
+  (`email_imap_select_failed`, counted by the instrument): that group's ids are
+  NOT_FOUND, a `read` of one is NOT_FOUND, and a listing of a folder that isn't there
+  is FOLDER_MISSING (the tool says so and points at `folders`), never an auth failure
+  or a counted login denial.  A refusal marked passing (`[INUSE]`, `[UNAVAILABLE]`: a
+  mailbox lock) is UNREACHABLE instead, worth a retry (`email_imap_failure`).
 - **Gmail** (`gmail_move.c`): per message, labels read first (already there, or
   an archive from Trash/Spam, is answered without moving), paced to 40 calls a
   second per account from one bucket the tool and the panel share (Gmail takes no
@@ -371,7 +441,10 @@ wrong-id throttle.
 
 **The read-back.** A draft's result gives the model one fixed line to say as
 written, "Sending to <address>, from <account>, subject: <subject>", so the
-user hears where the mail really goes.
+user hears where the mail really goes. A reply's line goes on: ", replying to
+<sender>, "<subject>", <date>", then "(not to its sender, <From>)" when the
+reply goes anywhere but the From, and ", with the original quoted" when it
+quotes it.
 
 **What remains:**
 - Any turn begun in the session between the read-back and the yes (a finished

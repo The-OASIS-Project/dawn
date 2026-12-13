@@ -58,6 +58,7 @@
 #include "memory/memory_db_aliases.h"
 #include "webui/webui_documents.h"
 #include "webui/webui_images.h"
+#include "webui/webui_memory_transfer.h"
 #endif
 
 /* HTTP 429 Too Many Requests - not defined in older libwebsockets */
@@ -1664,6 +1665,28 @@ int callback_http(struct lws *wsi,
             }
          }
 
+         /* POST /api/memory/import - memory import upload (defer to body completion) */
+         if (strcmp(path, "/api/memory/import") == 0 && pss && pss->is_post) {
+            if (!webui_is_same_origin_request(wsi)) {
+               OLOG_WARNING("WebUI: Blocked cross-origin memory import");
+               send_auth_response(wsi, HTTP_STATUS_FORBIDDEN,
+                                  "{\"success\":false,\"error\":\"forbidden\"}", NULL, 0);
+               return LWS_CLOSE_CONNECTION;
+            }
+            auth_session_t session;
+            webui_login_t login = request_login(wsi, &session);
+            if (login == WEBUI_LOGIN_UNAVAILABLE) {
+               return send_login_unavailable(wsi);
+            }
+            if (login != WEBUI_LOGIN_VALID) {
+               send_auth_response(wsi, HTTP_STATUS_UNAUTHORIZED,
+                                  "{\"success\":false,\"error\":\"unauthenticated\"}", NULL, 0);
+               return LWS_CLOSE_CONNECTION;
+            }
+            pss->memory_import = NULL;
+            return webui_memory_import_upload_start(wsi, &pss->memory_import, session.user_id);
+         }
+
          /* Public paths that don't require auth */
          bool is_public_path =
              (strcmp(path, "/login.html") == 0 || strcmp(path, "/health") == 0 ||
@@ -1920,6 +1943,10 @@ int callback_http(struct lws *wsi,
             return webui_documents_handle_upload_body(wsi, pss->document_session, in, len);
          }
 
+         if (pss->memory_import) {
+            return webui_memory_import_upload_body(wsi, pss->memory_import, in, len);
+         }
+
          /* Large POST body (dynamically allocated for summarize etc.) */
          if (pss->large_body) {
             const size_t max_body = (size_t)g_config.documents.max_extracted_size_kb * 1024 + 1024;
@@ -1984,6 +2011,12 @@ int callback_http(struct lws *wsi,
             return result;
          }
 
+         if (pss->memory_import) {
+            int result = webui_memory_import_upload_complete(wsi, pss->memory_import);
+            pss->memory_import = NULL; /* freed by the handler */
+            return result;
+         }
+
          /* Document summarize endpoint (uses large_body for big documents) */
          if (strcmp(pss->path, "/api/documents/summarize") == 0) {
             const char *body = pss->large_body ? pss->large_body : pss->post_body;
@@ -2017,6 +2050,10 @@ int callback_http(struct lws *wsi,
          if (pss && pss->large_body) {
             free(pss->large_body);
             pss->large_body = NULL;
+         }
+         if (pss && pss->memory_import) {
+            webui_memory_import_upload_free(pss->memory_import);
+            pss->memory_import = NULL;
          }
          break;
 #endif /* ENABLE_AUTH */

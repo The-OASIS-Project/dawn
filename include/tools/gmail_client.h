@@ -112,23 +112,39 @@ int gmail_search(const char *token,
                  int *missing_out);
 
 /**
+ * @brief Whether Gmail will send as @p alias for the account: one of its send-as
+ *        addresses, verified (a custom "from" alias Gmail reports "accepted", or
+ *        one that needs no verification)
+ * @return false when it isn't one, isn't verified yet, or Gmail couldn't be asked
+ */
+bool gmail_send_as_verified(const char *token, const char *alias);
+
+/**
  * @brief Send an email via Gmail API.
  * @param token        Bearer access token
  * @param from_addr    Sender email address
  * @param display_name Sender display name (may be empty)
- * @param to_addr      Recipient email address
- * @param to_name      Recipient display name (may be NULL)
+ * @param rcpts        Its recipients (To and Cc), 1 to EMAIL_MAX_RECIPIENTS, at least one To
+ * @param rcpt_count   How many
  * @param subject      Email subject
  * @param body         Email body text
+ * @param date         The Date header, on the sender's clock (email_service_confirm_send)
+ * @param in_reply_to  A reply: the original's Message-ID (NULL or "" for a new message)
+ * @param references   A reply: its References value (NULL or "" for a new message)
+ * @param thread_id    A reply: the original's Gmail threadId (NULL or "" for a new thread)
  * @return 0 on success, 1 on failure
  */
 int gmail_send(const char *token,
                const char *from_addr,
                const char *display_name,
-               const char *to_addr,
-               const char *to_name,
+               const email_rcpt_t *rcpts,
+               int rcpt_count,
                const char *subject,
-               const char *body);
+               const char *body,
+               const char *date,
+               const char *in_reply_to,
+               const char *references,
+               const char *thread_id);
 
 /**
  * @brief Test Gmail API connectivity.

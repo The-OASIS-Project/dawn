@@ -730,7 +730,9 @@ service you run does. Three pieces are required:
 2. **The gateway** — install it from **[services/agent-gateway/README.md](services/agent-gateway/README.md#install)**:
    `sudo apt install bubblewrap socat`, then `cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`.
    Give the `dawn-agent` user a Claude login or an API key, list the repos it may work in under
-   `[[repos]]` in `/usr/local/etc/agent-gateway/agent-gateway.toml`, and restart it.
+   `[[repos]]` in `/usr/local/etc/agent-gateway/agent-gateway.toml`, and restart it. The installed
+   config already lists `dawn`, and `atlas`, whose review agents a task uses to review its own work
+   before it reports.
 3. **Runtime config** — the gateway's `[[mcp.server]]` block in `dawn.toml` (`transport = "http"`,
    `role = "agent_gateway"`, see the commented example in [dawn.toml.example](dawn.toml.example)), its
    token in `secrets.toml` under `[secrets.mcp]`, then restart DAWN.

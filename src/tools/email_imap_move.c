@@ -252,9 +252,10 @@ out:
    if (rc != 0) {
       return rc;
    }
-   OLOG_INFO("email_imap: folder roles for this account: trash=\"%s\" archive=\"%s\" move=%d "
-             "uidplus=%d",
-             roles->trash, roles->archive, roles->move, roles->uidplus);
+   OLOG_INFO("email_imap: folder roles for this account: trash=\"%s\" archive=\"%s\" "
+             "sent=\"%s\" drafts=\"%s\" junk=\"%s\" move=%d uidplus=%d",
+             roles->trash, roles->archive, roles->sent, roles->drafts, roles->junk, roles->move,
+             roles->uidplus);
    roles_store(key, roles);
    return 0;
 }
@@ -342,15 +343,40 @@ bool email_imap_roles_get(const email_conn_t *conn, bool probe, email_imap_roles
    return rc == 0;
 }
 
-bool email_imap_all_mail_folder(const email_conn_t *conn, char *out, size_t size) {
-   if (!conn || !out || size == 0)
-      return false;
+/* @p roles' folder for @p role into @p out ("" when it has none). */
+static void role_pick(const email_imap_roles_t *roles, const char *role, char *out, size_t size) {
+   const struct {
+      const char *role;
+      const char *folder;
+   } map[] = { { "all", roles->all },       { "sent", roles->sent },
+               { "trash", roles->trash },   { "archive", roles->archive },
+               { "drafts", roles->drafts }, { "spam", roles->junk } };
    out[0] = '\0';
+   for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+      if (strcmp(role, map[i].role) == 0 && strlen(map[i].folder) < size) {
+         snprintf(out, size, "%s", map[i].folder);
+         return;
+      }
+   }
+}
+
+email_err_t email_imap_role_on(CURL *curl,
+                               email_instrument_ctx_t *dctx,
+                               const email_conn_t *conn,
+                               const char *role,
+                               char *out,
+                               size_t size) {
+   if (!curl || !conn || !role || !out || size == 0)
+      return EMAIL_ERR_FAILED;
+   out[0] = '\0';
+   char key[sizeof(((roles_slot_t *)0)->key)];
+   roles_key(conn, key, sizeof(key));
    email_imap_roles_t roles;
-   if (!email_imap_roles_get(conn, true, &roles))
-      return false;
-   if (!roles.all[0] || strlen(roles.all) >= size)
-      return false;
-   snprintf(out, size, "%s", roles.all);
-   return true;
+   if (!roles_cached(key, &roles)) {
+      const email_err_t e = email_imap_open_roles(curl, dctx, conn, &roles);
+      if (e != EMAIL_ERR_NONE)
+         return e;
+   }
+   role_pick(&roles, role, out, size);
+   return EMAIL_ERR_NONE;
 }

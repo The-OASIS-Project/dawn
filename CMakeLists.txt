@@ -813,6 +813,7 @@ if(ENABLE_WEBUI)
         src/webui/webui_conv_memory.c
         src/webui/webui_restore.c
         src/webui/webui_memory.c
+        src/webui/webui_memory_transfer.c
         src/webui/webui_memory_merged.c
         src/webui/webui_memory_graph.c
         src/webui/webui_memory_batches.c
@@ -990,6 +991,7 @@ list(APPEND DAWN_SOURCES
     src/tools/document_chunker.c
     src/tools/document_extract.c
     src/tools/document_index_pipeline.c
+    src/tools/document_note_glosses.c
 )
 
 # Context sources for per-turn injection and recall: document chunks (through
@@ -1056,6 +1058,7 @@ list(APPEND DAWN_SOURCES
     src/auth/auth_db_migrations_v116.c
     src/auth/auth_db_migrations_v117.c
     src/auth/auth_db_migrations_v118.c
+    src/auth/auth_db_migrations_v119.c
     src/auth/auth_db_messages.c
     src/auth/auth_db_conv_prefix.c
     src/auth/auth_db_focus_handles.c
@@ -1137,6 +1140,13 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_extraction_input.c
     src/memory/memory_similarity.c
     src/memory/memory_import.c
+    src/memory/memory_import_parse.c
+    src/memory/memory_import_parse_v2.c
+    src/memory/memory_import_plan.c
+    src/memory/memory_import_report.c
+    src/memory/memory_db_import.c
+    src/memory/memory_db_import_graph.c
+    src/memory/memory_export.c
     src/memory/memory_forget.c
     src/core/memory_filter.c
     src/memory/memory_maintenance.c

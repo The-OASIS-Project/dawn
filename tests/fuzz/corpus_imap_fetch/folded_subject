@@ -1,0 +1,4 @@
+* 1 FETCH (UID 11 FLAGS (\Seen) INTERNALDATE "01-Oct-2026 10:00:00 +0000" ENVELOPE ("Mon" {43}
+=?UTF-8?B?SGVsbG8=?=
+ =?UTF-8?B?V29ybGQ=?= (("Ann" NIL "ann" "example.com")) NIL NIL NIL NIL NIL NIL NIL))
+A4 OK done

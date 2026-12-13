@@ -1124,9 +1124,16 @@
 /* =============================================================================
  * Memory Import Modal
  * ============================================================================= */
+/* A column within 85vh.  When its content is taller (a short viewport: a phone
+ * in landscape), the dialog scrolls as a whole and the action bar stays
+ * pinned at its foot; the preview keeps a usable height and scrolls itself. */
 .memory-import-modal {
    max-width: 520px;
    width: 90vw;
+   max-height: 85vh;
+   display: flex;
+   flex-direction: column;
+   overflow-y: auto;
 }
 
 .memory-import-modal .modal-header {
@@ -1205,7 +1212,8 @@
 
 .memory-import-source {
    padding: 1rem;
-   height: 310px;
+   height: min(310px, 50vh);
+   flex-shrink: 0;
    display: flex;
    flex-direction: column;
 }
@@ -1392,8 +1400,61 @@
    background: rgba(45, 212, 191, 0.05);
 }
 
+/* Hidden from sight, not from the keyboard: the zone shows its focus. */
 .memory-import-dropzone input[type='file'] {
+   position: absolute;
+   width: 1px;
+   height: 1px;
+   overflow: hidden;
+   clip: rect(0 0 0 0);
+   clip-path: inset(50%);
+   white-space: nowrap;
+}
+
+.memory-import-dropzone {
+   position: relative;
+}
+
+.memory-import-dropzone:focus-within,
+.memory-import-dropzone.drag-over {
+   border-color: var(--accent);
+   outline: 2px solid var(--accent);
+   outline-offset: 2px;
+}
+
+.memory-import-cap {
+   margin: 0.5rem 0 0;
+   font-size: 0.75rem;
+   color: var(--text-secondary);
+}
+
+.memory-import-chosen {
+   display: flex;
+   align-items: center;
+   justify-content: space-between;
+   gap: 0.75rem;
+   padding: 0.6rem 1rem;
+   font-size: 0.85rem;
+   color: var(--text-primary);
+   border-bottom: 1px solid var(--accent-border);
+   overflow-wrap: anywhere;
+}
+
+.memory-import-tabs.hidden,
+.memory-import-chosen.hidden,
+.memory-import-status.hidden {
    display: none;
+}
+
+.memory-import-status {
+   margin: 0;
+   padding: 0.6rem 1rem;
+   font-size: 0.8rem;
+   color: var(--text-secondary);
+}
+
+.memory-import-status.error {
+   color: var(--error-text);
 }
 
 #memory-import-filename {
@@ -1408,7 +1469,8 @@
 
 /* Import preview */
 #memory-import-preview {
-   max-height: 250px;
+   flex: 1 1 auto;
+   min-height: min(12rem, 40vh);
    overflow-y: auto;
    border-top: 1px solid var(--accent-border);
 }
@@ -1423,17 +1485,49 @@
    font-size: 0.8rem;
    color: var(--text-secondary);
    display: flex;
-   gap: 1rem;
-   flex-wrap: wrap;
+   flex-direction: column;
+   gap: 0.35rem;
 }
 
-.memory-import-summary .count {
-   color: var(--accent);
+.memory-import-headline {
+   color: var(--text-primary);
    font-weight: 600;
-   font-family: 'IBM Plex Mono', monospace;
+}
+
+.memory-import-count-label {
+   color: var(--accent);
+}
+
+.memory-import-note {
+   margin: 0;
+   font-family: var(--font-mono);
+   color: var(--text-secondary);
+}
+
+.memory-import-counts {
+   display: flex;
+   flex-wrap: wrap;
+   gap: 0.35rem;
+   align-items: center;
 }
 
 .memory-import-list {
+   padding: 0;
+}
+
+.memory-import-section-title {
+   margin: 0;
+   padding: 0.6rem 1rem 0.3rem;
+   font-size: 0.75rem;
+   font-weight: 600;
+   color: var(--accent);
+   text-transform: uppercase;
+   letter-spacing: 0.04em;
+}
+
+.memory-import-items {
+   list-style: none;
+   margin: 0;
    padding: 0;
 }
 
@@ -1443,13 +1537,28 @@
    font-size: 0.8rem;
    color: var(--text-primary);
    line-height: 1.4;
+   overflow-wrap: anywhere;
 }
 
-.memory-import-list .preview-item .preview-type {
-   font-size: 0.7rem;
-   color: var(--accent);
-   text-transform: uppercase;
-   margin-right: 0.5rem;
+.memory-import-pair,
+.memory-import-more {
+   margin: 0;
+   color: var(--text-secondary);
+   font-size: 0.75rem;
+}
+
+.memory-import-more {
+   padding: 0.35rem 1rem;
+}
+
+.memory-import-forgotten-row {
+   padding: 0.5rem 1rem;
+}
+
+@media (pointer: coarse) {
+   .memory-import-forgotten-row {
+      min-height: 44px;
+   }
 }
 
 /* Import actions */
@@ -1459,6 +1568,11 @@
    gap: 0.75rem;
    padding: 0.75rem 1rem;
    border-top: 1px solid var(--accent-border);
+   position: sticky;
+   bottom: 0;
+   margin-top: auto;
+   background: inherit;
+   flex-shrink: 0;
 }
 
 .memory-import-actions .btn-primary {
@@ -1612,11 +1726,6 @@
    }
 
    /* Import modal mobile adjustments */
-   .memory-import-modal {
-      max-height: 85vh;
-      overflow-y: auto;
-   }
-
    .memory-import-source {
       min-height: 200px;
    }
@@ -1624,10 +1733,6 @@
    #memory-import-text {
       height: 150px;
       font-size: 16px; /* Prevent iOS zoom */
-   }
-
-   #memory-import-preview {
-      max-height: 150px;
    }
 }
 

@@ -59,6 +59,16 @@ char *memory_filter_normalize(const char *text);
 bool memory_filter_check(const char *text);
 
 /**
+ * @brief memory_filter_check()'s verdict without its log line, for a caller
+ *        that keeps flagged text (tagged, not refused) and reports it itself:
+ *        the line says "blocked", which isn't so there.
+ *
+ * @param text  Input text to check.
+ * @return The same as memory_filter_check(@p text).
+ */
+bool memory_filter_match(const char *text);
+
+/**
  * @brief Check text against ONLY the high-confidence injection-command subset.
  *
  * A narrowed variant of memory_filter_check() that scans just the AI-directed

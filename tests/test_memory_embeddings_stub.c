@@ -151,6 +151,40 @@ int memory_db_fact_users_needing_backfill(int expected_dims,
 #include "memory/memory_db_entities.h"
 #include "memory/memory_types.h"
 
+int memory_db_summary_list_without_embedding(int user_id,
+                                             int expected_dims,
+                                             int64_t after_id,
+                                             int64_t *out_ids,
+                                             char (*out_texts)[MEMORY_SUMMARY_MAX],
+                                             int max_count,
+                                             int *count_out) {
+   (void)user_id;
+   (void)after_id;
+   (void)expected_dims;
+   (void)out_ids;
+   (void)out_texts;
+   (void)max_count;
+   *count_out = 0;
+   return 0;
+}
+
+int memory_db_entity_list_without_embedding(int user_id,
+                                            int expected_dims,
+                                            int64_t after_id,
+                                            int64_t *out_ids,
+                                            char (*out_names)[MEMORY_ENTITY_NAME_MAX],
+                                            int max_count,
+                                            int *count_out) {
+   (void)user_id;
+   (void)expected_dims;
+   (void)after_id;
+   (void)out_ids;
+   (void)out_names;
+   (void)max_count;
+   *count_out = 0;
+   return 0;
+}
+
 int memory_db_entity_alias_names(int user_id, memory_alias_name_t **out, int *count_out) {
    (void)user_id;
    *out = NULL;

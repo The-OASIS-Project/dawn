@@ -1114,7 +1114,13 @@
             <div class="modal-content memory-import-modal">
                <div class="modal-header">
                   <h3 id="memory-import-title">Import Memories</h3>
-                  <button id="memory-import-close" class="modal-close-btn">&times;</button>
+                  <button
+                     id="memory-import-close"
+                     class="modal-close-btn"
+                     aria-label="Close import"
+                  >
+                     &times;
+                  </button>
                </div>
                <div class="memory-import-tabs" role="tablist">
                   <button
@@ -1150,6 +1156,7 @@
                   </div>
                   <textarea
                      id="memory-import-text"
+                     aria-label="Memories to import, one per line"
                      placeholder="- I prefer dark mode&#10;- My dog's name is Max&#10;- I work as a software engineer"
                      rows="10"
                   ></textarea>
@@ -1158,7 +1165,11 @@
                <div id="memory-import-help" class="memory-import-help hidden">
                   <div class="memory-import-help-header">
                      <span>Get memories from another AI</span>
-                     <button id="memory-import-help-close" class="memory-import-help-close">
+                     <button
+                        id="memory-import-help-close"
+                        class="memory-import-help-close"
+                        aria-label="Close help"
+                     >
                         &times;
                      </button>
                   </div>
@@ -1198,22 +1209,31 @@ Format rules:
                </div>
                <div id="memory-import-file" class="memory-import-source hidden">
                   <label class="memory-import-dropzone" id="memory-import-dropzone">
-                     <input type="file" id="memory-import-file-input" accept=".json,.txt" />
-                     <span>Drop a .json or .txt file here, or click to browse</span>
+                     <input
+                        type="file"
+                        id="memory-import-file-input"
+                        accept=".json,.txt"
+                        aria-label="Memory file to import"
+                     />
+                     <span>Drop a DAWN .json export or a .txt list here, or click to browse</span>
                   </label>
+                  <p id="memory-import-cap" class="memory-import-cap"></p>
                   <div id="memory-import-filename" class="hidden"></div>
                </div>
+               <div id="memory-import-chosen" class="memory-import-chosen hidden">
+                  <span id="memory-import-chosen-name"></span>
+                  <button id="memory-import-change" class="btn-link" type="button">Change</button>
+               </div>
+               <p id="memory-import-status" class="memory-import-status hidden" role="alert"></p>
                <div id="memory-import-preview" class="hidden">
-                  <div class="memory-import-summary"></div>
+                  <div class="memory-import-summary" role="status" aria-live="polite"></div>
                   <div class="memory-import-list"></div>
                </div>
                <div class="memory-import-actions">
                   <button id="memory-import-preview-btn" class="btn-primary" disabled>
                      Preview
                   </button>
-                  <button id="memory-import-commit-btn" class="btn-primary hidden">
-                     Import All
-                  </button>
+                  <button id="memory-import-commit-btn" class="btn-primary hidden">Import</button>
                   <button id="memory-import-cancel" class="btn-link">Cancel</button>
                </div>
             </div>
@@ -3924,6 +3944,7 @@ token = "eyJ..."</pre
       <script defer src="/js/ui/export.js"></script>
       <script defer src="/js/ui/history.js"></script>
       <script defer src="/js/ui/memory_aliases.js"></script>
+      <script defer src="/js/ui/memory_import_report.js"></script>
       <script defer src="/js/ui/memory_import.js"></script>
       <script defer src="/js/ui/memory_source.js"></script>
       <script defer src="/js/ui/memory_merged.js"></script>

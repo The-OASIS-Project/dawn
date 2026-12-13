@@ -36,6 +36,56 @@ above 0, and that default is still 0.
 
 ---
 
+## 2026-12-10 — Agent gateway: Copilot reviews the pull requests it opens
+
+**What changed.** The agent gateway can ask GitHub's Copilot to review each pull request it opens,
+per repo.
+
+**What you need to do.** Re-run the gateway's installer
+(`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`), then add
+`copilot_review = true` to the `dawn` `[[repos]]` entry in
+`/usr/local/etc/agent-gateway/agent-gateway.toml` (the installer keeps your copy) and restart the
+gateway. Leave it out for a repo without Copilot code review.
+
+---
+
+## 2026-12-10 — Agent gateway: coding agents run the repo's review
+
+**What changed.** A coding agent now runs the repo's own review procedure
+(`.claude/skills/review/SKILL.md`) before it reports, with the review agents from a repo you name.
+
+**What you need to do.** Re-run the gateway's installer:
+`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`. Then, for the review agents,
+add to `/usr/local/etc/agent-gateway/agent-gateway.toml` (the installer keeps your copy; skip
+the `[[repos]]` block if atlas is already listed) and restart the gateway:
+
+```toml
+[[repos]]
+name = "atlas"
+url = "https://github.com/The-OASIS-Project/atlas.git"
+base = "main"
+
+[reviewers]
+agents = { repo = "atlas", path = "claude-agents" }
+```
+
+Without `[reviewers]` the procedure still runs, but its review agents aren't there. A review adds
+several agent runs to a task: a task budget that was tight may need raising.
+
+---
+
+## 2026-12-10 — Agent gateway: pull requests follow the repo's template
+
+**What changed.** The agent gateway now writes a task's pull request to the repo's own
+`.github/pull_request_template.md` when it has one (DAWN does now), and the turn that writes it
+tells the agent it has no tools, with a second turn if it tries one anyway.
+
+**What you need to do.** Re-run the gateway's installer so it runs the new code:
+`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`. The daily update timer
+updates Claude Code only, not the gateway.
+
+---
+
 ## 2026-12-08 — Local llama-server: raise the context, and leave Gemma 3
 
 This applies only if you run a local model with `services/llama-server`.

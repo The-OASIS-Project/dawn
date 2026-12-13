@@ -59,9 +59,9 @@ typedef struct {
    conv_memory_op_t op;
 } conv_memory_job_t;
 
-/* Users with a count or forget in flight.  One at a time per user: each can wait
- * up to MEMORY_FORGET_WAIT_SEC, so an unbounded number would pin one thread
- * apiece. */
+/* Users with a count, forget or import (webui_memory_job_claim) in flight.  One
+ * at a time per user: each can wait up to MEMORY_FORGET_WAIT_SEC, so an
+ * unbounded number would pin one thread apiece. */
 #define CONV_MEMORY_MAX_INFLIGHT 32
 /* Single-fact deletes in flight, any users: a few quick deletes while an
  * extraction runs each wait for it rather than being turned away. */
@@ -107,6 +107,14 @@ static void inflight_release(int user_id) {
       }
    }
    pthread_mutex_unlock(&s_inflight_mutex);
+}
+
+bool webui_memory_job_claim(int user_id) {
+   return user_id > 0 && inflight_claim(user_id);
+}
+
+void webui_memory_job_release(int user_id) {
+   inflight_release(user_id);
 }
 
 /* Claim a slot for @p op: a fact delete one of the shared fact-job slots, the

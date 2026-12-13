@@ -24,6 +24,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "tools/email_parse.h"
@@ -59,6 +60,30 @@ static void test_rfc822_negative_offset(void) {
 /* Day-of-week-less form with an offset still parses. */
 static void test_rfc822_no_dow(void) {
    TEST_ASSERT_EQUAL_INT64(1773397800, email_parse_rfc822_date("13 Mar 2026 10:30:00 +0000"));
+   /* Obsolete zone names (RFC 5322 section 4.3): GMT is UTC, EST is -0500. */
+   TEST_ASSERT_EQUAL_INT64(1773397800, email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 GMT"));
+   TEST_ASSERT_EQUAL_INT64(1773397800, email_parse_rfc822_date("13 Mar 2026 10:30:00 UT"));
+   TEST_ASSERT_EQUAL_INT64(1773415800,
+                           email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 EST (Eastern)"));
+}
+
+/* PDT is -0700: 1773397800 + 25200 = 1773423000. */
+static void test_rfc822_obs_zone_pdt(void) {
+   TEST_ASSERT_EQUAL_INT64(1773423000, email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 PDT"));
+}
+
+/* Zone names match case-insensitively: a lowercase "gmt" is still UTC.  On a
+ * UTC host "gmt" alone would also pass through the local-time fallback, so
+ * "est" checks the match itself. */
+static void test_rfc822_obs_zone_lowercase(void) {
+   TEST_ASSERT_EQUAL_INT64(1773397800, email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 gmt"));
+   TEST_ASSERT_EQUAL_INT64(1773415800, email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 est"));
+}
+
+/* A comment may follow the zone name with no space between them. */
+static void test_rfc822_obs_zone_comment_no_space(void) {
+   TEST_ASSERT_EQUAL_INT64(1773415800,
+                           email_parse_rfc822_date("Thu, 13 Mar 2026 10:30:00 EST(Eastern)"));
 }
 
 static void test_rfc822_null_and_empty(void) {
@@ -399,6 +424,21 @@ static void test_sanitize_header_value(void) {
    TEST_ASSERT_EQUAL_STRING("subjectinjected: x", out);
    email_sanitize_header_value(NULL, out, sizeof out);
    TEST_ASSERT_EQUAL_STRING("", out);
+   /* Cut short: whole characters only.  Ten 3-byte characters into 8 bytes
+    * keep two (6 bytes), not two and a broken third. */
+   char small[8];
+   email_sanitize_header_value("\xE4\xBC\x9A\xE8\xAE\xAE\xE6\x97\xB6\xE9\x97\xB4"
+                               "\xE4\xBC\x9A\xE8\xAE\xAE\xE6\x97\xB6\xE9\x97\xB4"
+                               "\xE4\xBC\x9A\xE8\xAE\xAE",
+                               small, sizeof small);
+   TEST_ASSERT_EQUAL_STRING("\xE4\xBC\x9A\xE8\xAE\xAE", small);
+   /* A whole character at the cut stays. */
+   email_sanitize_header_value("ab\xE4\xBC\x9A"
+                               "cdefgh",
+                               small, sizeof small);
+   TEST_ASSERT_EQUAL_STRING("ab\xE4\xBC\x9A"
+                            "cd",
+                            small);
 }
 
 /* ============================================================================
@@ -956,12 +996,120 @@ static void test_copyuid_map(void) {
    TEST_ASSERT_EQUAL_UINT32(0, many_dest[100]);
 }
 
+/* ============================================================================
+ * email_imap_inline_literals: a FETCH answer's literals as quoted strings
+ * ============================================================================ */
+
+/* Inline @p in, then read its rows; returns how many rows were found. */
+static int inline_and_read(const char *in, uint32_t *uids, char subj[][256], int max) {
+   char out[4096];
+   TEST_ASSERT_TRUE(email_imap_inline_literals(in, strlen(in), out, sizeof(out)));
+   const char *p = out, *seg = NULL;
+   size_t seg_len = 0;
+   uint32_t uid = 0;
+   int n = 0;
+   while (n < max && (p = email_imap_next_fetch(p, &seg, &seg_len, &uid)) != NULL) {
+      char buf[2048];
+      snprintf(buf, sizeof(buf), "%.*s", (int)seg_len, seg);
+      char fname[256], faddr[256];
+      uids[n] = uid;
+      subj[n][0] = '\0';
+      email_parse_envelope(buf, subj[n], 256, fname, sizeof(fname), faddr, sizeof(faddr));
+      n++;
+   }
+   return n;
+}
+
+static void test_inline_folded_subject(void) {
+   /* A folded encoded subject: the server sends it as a literal. */
+   const char *in = "* 1 FETCH (UID 11 ENVELOPE (\"Mon\" {43}\r\n"
+                    "=?UTF-8?B?SGVsbG8=?=\r\n =?UTF-8?B?V29ybGQ=?="
+                    " NIL NIL NIL NIL NIL NIL NIL NIL))\r\n"
+                    "A4 OK done\r\n";
+   uint32_t uids[4];
+   char subj[4][256];
+   TEST_ASSERT_EQUAL_INT(1, inline_and_read(in, uids, subj, 4));
+   TEST_ASSERT_EQUAL_UINT32(11, uids[0]);
+   TEST_ASSERT_EQUAL_STRING("=?UTF-8?B?SGVsbG8=?= =?UTF-8?B?V29ybGQ=?=", subj[0]);
+}
+
+/* A line inside a literal that looks like a FETCH row is the string's text,
+ * never a row of its own; quotes and backslashes in it survive. */
+static void test_inline_literal_text_stays_text(void) {
+   const char *lit = "a \"b\" \\c\r\n* 7 FETCH (UID 999 ENVELOPE (\"d\" \"FORGED\"))";
+   char in[1024];
+   snprintf(in, sizeof(in),
+            "* 1 FETCH (UID 11 ENVELOPE (\"Mon\" {%zu}\r\n%s NIL NIL NIL NIL NIL NIL NIL NIL))\r\n"
+            "* 2 FETCH (UID 12 ENVELOPE (\"Tue\" \"plain\" NIL NIL NIL NIL NIL NIL NIL NIL))\r\n",
+            strlen(lit), lit);
+   uint32_t uids[4];
+   char subj[4][256];
+   TEST_ASSERT_EQUAL_INT(2, inline_and_read(in, uids, subj, 4));
+   TEST_ASSERT_EQUAL_UINT32(11, uids[0]);
+   TEST_ASSERT_EQUAL_UINT32(12, uids[1]);
+   TEST_ASSERT_NOT_NULL(strstr(subj[0], "a \"b\" \\c"));
+   TEST_ASSERT_NOT_NULL(strstr(subj[0], "FORGED"));
+   TEST_ASSERT_EQUAL_STRING("plain", subj[1]);
+}
+
+static void test_inline_limits(void) {
+   char out[256];
+   /* "{5}" inside a quoted string is text. */
+   const char *q = "* 1 FETCH (UID 3 ENVELOPE (\"x {5}\" NIL))\r\n";
+   TEST_ASSERT_TRUE(email_imap_inline_literals(q, strlen(q), out, sizeof(out)));
+   TEST_ASSERT_EQUAL_STRING(q, out);
+   /* 8-bit bytes (a Latin-1 name) are kept for the header decoder. */
+   const char *l = "(\"d\" {4}\r\nJ\xF6"
+                   "rg NIL)";
+   TEST_ASSERT_TRUE(email_imap_inline_literals(l, strlen(l), out, sizeof(out)));
+   TEST_ASSERT_EQUAL_STRING("(\"d\" \"J\xF6"
+                            "rg\" NIL)",
+                            out);
+   /* A literal running past what was captured, one too long, or no room: refused. */
+   const char *s = "(\"d\" {50}\r\nshort)";
+   TEST_ASSERT_FALSE(email_imap_inline_literals(s, strlen(s), out, sizeof(out)));
+   const char *big = "(\"d\" {99999999999999999999}\r\nx)";
+   TEST_ASSERT_FALSE(email_imap_inline_literals(big, strlen(big), out, sizeof(out)));
+   /* Over the limit but all there: that string blank, the rest read. */
+   const size_t n = EMAIL_IMAP_LITERAL_MAX + 1;
+   char *in = malloc(n + 64), *o = malloc(2 * (n + 64) + 1);
+   int h = snprintf(in, n + 64, "(\"d\" {%zu}\r\n", n);
+   memset(in + h, '*', n);
+   strcpy(in + h + n, " \"s\")");
+   TEST_ASSERT_TRUE(email_imap_inline_literals(in, strlen(in), o, 2 * (n + 64) + 1));
+   TEST_ASSERT_EQUAL_STRING("(\"d\" \"\" \"s\")", o);
+   free(in);
+   free(o);
+   /* A long literal is skipped whole: none of its text reads as a row. */
+   const size_t m = 200000;
+   const char *row = "\r\n* 2 FETCH (UID 9 ENVELOPE (\"d\" \"FORGED\"))\r\n";
+   in = malloc(m + 128);
+   o = malloc(2 * (m + 128) + 1);
+   h = snprintf(in, m + 128, "* 1 FETCH (UID 8 ENVELOPE (\"d\" {%zu}\r\n", m);
+   memset(in + h, 'x', m);
+   memcpy(in + h + m / 2, row, strlen(row));
+   strcpy(in + h + m, " NIL))\r\n");
+   TEST_ASSERT_TRUE(email_imap_inline_literals(in, strlen(in), o, 2 * (m + 128) + 1));
+   TEST_ASSERT_NULL(strstr(o, "FORGED"));
+   TEST_ASSERT_NULL(strstr(o, "UID 9"));
+   free(in);
+   free(o);
+   const char *r = "(\"d\" {3}\r\nabc NIL)";
+   TEST_ASSERT_FALSE(email_imap_inline_literals(r, strlen(r), out, 8));
+}
+
 int main(void) {
    UNITY_BEGIN();
+   RUN_TEST(test_inline_folded_subject);
+   RUN_TEST(test_inline_literal_text_stays_text);
+   RUN_TEST(test_inline_limits);
    RUN_TEST(test_rfc822_utc);
    RUN_TEST(test_rfc822_positive_offset);
    RUN_TEST(test_rfc822_negative_offset);
    RUN_TEST(test_rfc822_no_dow);
+   RUN_TEST(test_rfc822_obs_zone_pdt);
+   RUN_TEST(test_rfc822_obs_zone_lowercase);
+   RUN_TEST(test_rfc822_obs_zone_comment_no_space);
    RUN_TEST(test_rfc822_null_and_empty);
    RUN_TEST(test_rfc822_garbage_returns_zero);
    RUN_TEST(test_internaldate_utc);

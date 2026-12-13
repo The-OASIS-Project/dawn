@@ -998,6 +998,9 @@
             case 'import_memories_response':
                DawnMemory.handleImportResponse(msg.payload);
                break;
+            case 'memory_import':
+               if (window.DawnMemoryImport) DawnMemoryImport.handleImportFrame(msg.payload);
+               break;
             case 'get_memory_fact_source_response':
                DawnMemory.handleFactSourceResponse(msg.payload);
                break;
@@ -1733,6 +1736,8 @@
          }
          // A held turn's frames can't arrive now either.
          if (window.DawnTurnWait) DawnTurnWait.reset();
+         // Nor a memory import's result.
+         if (window.DawnMemoryImport) DawnMemoryImport.onDisconnect();
       }
       DawnElements.connectionStatus.className = status;
       DawnElements.connectionStatus.title = ''; // Clear any previous tooltip
