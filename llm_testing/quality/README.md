@@ -257,3 +257,28 @@ Re-judged by Sonnet 5.5 against the same labels, twice: clarifies κ 1.00 and
 1.00, persona 1.00 and 0.82, concise unchanged at 0.81. The guidance was written
 from those labels, so they can't confirm it: labels on new replies
 (`labels_v3.json`) are what will.
+
+They didn't. On 45 new labels (the final local run: Qwen 3.6, Gemma 4, Qwen4)
+v3 reached concise 0.60, clarifies 0.32 and persona 0.14.
+
+## Rubric v4
+
+- **Clarifies** lists what the request leaves open first (what, who, which,
+  when, how much). Full marks need all of it settled: from a tool or the
+  conversation, by a question covering every piece (its length or a list of
+  options doesn't matter), or, when only an amount is open, by a step of about
+  10 to 15 points. A question that leaves a piece out (often the time), a big or
+  unchecked step, or asking about an amount a modest step would have settled is
+  partial; 0 is left for acting on a guess about what or who, or answering
+  something else.
+- **Persona is a bonus.** It is graded only on cases that ask for the
+  assistant's own character (its view, how it is, a joke), not on a music
+  request or advice, and the report shows it in its own column instead of
+  averaging it into voice. Addressing the user as they asked is a sign of the
+  character, never required; 0 is a reply any assistant could have given.
+
+Written from the 45 v3 labels and checked on the 35 v2 ones it wasn't written
+from: clarifies κ 1.00 on both, twice. Persona stayed at κ 0.52 (7 labels) and
+−0.20 (4): with only three cases graded on it there are 11 labels, and similar
+replies were labelled differently (a stock joke 1 in v2, 0 in v3). It needs more
+cases that ask for the character, and labels on them, before it counts.

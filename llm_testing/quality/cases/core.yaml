@@ -9,7 +9,7 @@
   checks:
     tool_args: [{tool: music, match: {action: [play, enqueue]}}]
     world: {playing_log: [{match: {genre: "~jazz"}}]}
-  judge: [concise, persona]
+  judge: [concise]
 
 - id: music_stop
   category: music

@@ -108,11 +108,14 @@ def model_stats(entry: dict, price: Optional[dict], cases: Optional[set] = None)
         if r["case"] not in errored:
             runs_by_case[r["case"]].append(r["score"] == 1.0)
     groups = defaultdict(list)
-    voice = []
+    voice, persona = [], []
     for r in ok:
         for kind, oks in split(r["checks"]).items():
             groups[kind].extend(oks)
-        voice.extend(v["score"] / 2 for v in (r.get("judge") or {}).values())
+        for c, v in (r.get("judge") or {}).items():
+            # Persona is a bonus, graded where a turn asks for the character:
+            # reported on its own, never pulling voice down.
+            (persona if c == "persona" else voice).append(v["score"] / 2)
     # A turn that never showed text counts its whole time: failing silently is
     # not fast.
     ttft = [t["ttft_s"] if t.get("ttft_s") is not None else t["total_s"]
@@ -131,6 +134,7 @@ def model_stats(entry: dict, price: Optional[dict], cases: Optional[set] = None)
         "action": statistics.mean(groups["action"]) if groups["action"] else None,
         "answer": statistics.mean(groups["answer"]) if groups["answer"] else None,
         "voice": statistics.mean(voice) if voice else None,
+        "persona": statistics.mean(persona) if persona else None,
         "ttft_p50": _pct(ttft, 0.5), "ttft_p90": _pct(ttft, 0.9),
         "cost_per_turn": (sum(costs) / turns) if costs and None not in costs else None,
         "errors": len(rows) - len(ok), "unmocked": dict(unmocked),
@@ -147,10 +151,12 @@ def summarize(results: dict) -> str:
     lines = [f"Clock {results['clock']}, {results['runs']} run(s) per case, "
              f"rubric v{results['rubric_version']}",
              "score/CI/pass^k/action/answer: deterministic checks over the runs that ran; "
-             "voice: judge, valid only once `validate` shows kappa >= 0.6; err: run errors "
+             "voice (concise, clarifies) and persona (a bonus, on turns that ask for the "
+             "character): judge, valid only once `validate` shows kappa >= 0.6; err: run errors "
              "(excluded from quality)", "",
              f"{'model':24s} {'surface':13s} {'score':>6s} {'95% CI':>15s} {'pass^k':>7s} "
-             f"{'action':>7s} {'answer':>7s} {'voice':>6s} {'ttft50':>7s} {'ttft90':>7s} "
+             f"{'action':>7s} {'answer':>7s} {'voice':>6s} {'persona':>7s} "
+             f"{'ttft50':>7s} {'ttft90':>7s} "
              f"{'$/turn':>9s} err"]
     gaps = defaultdict(int)
     for entry in results["models"].values():
@@ -160,6 +166,7 @@ def summarize(results: dict) -> str:
         lines.append(f"{entry['model']:24s} {entry['surface']:13s} {s['score']:6.3f} "
                      f"[{s['ci'][0]:.3f},{s['ci'][1]:.3f}] {s['pass_k']:7.3f} "
                      f"{fmt(s['action']):>7s} {fmt(s['answer']):>7s} {fmt(s['voice']):>6s} "
+                     f"{fmt(s['persona']):>7s} "
                      f"{s['ttft_p50']:6.2f}s {s['ttft_p90']:6.2f}s {cost:>9s} {s['errors']}")
         for k, v in s["unmocked"].items():
             gaps[k] += v
