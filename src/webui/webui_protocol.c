@@ -88,6 +88,10 @@ static const char *const s_features[] = {
     * daemon pushes memory_graph_changed and memory_learned; memory_batch
     * carries change, and its fact ops subject_entity_id. */
    "memory_graph",
+   /* get_memory_graph_response's entities carry name and entity_type, and
+    * get_memory_items reads up to 50 graph items (entity, fact, summary,
+    * relation) by item id. */
+   "memory_items",
    /* context_injection and load_conversation_response carry context_items,
     * every memory item the model's context holds for the conversation, and
     * context_items_changed pushes the set when it changes without a turn. */
@@ -102,6 +106,11 @@ static const char *const s_features[] = {
     * sizes the daemon makes. */
    "music_art_size_256",
 #endif
+   /* A memory import is an upload: POST /api/memory/import answers 202 with an
+    * import_id and the memory_import frame brings the result; the
+    * import_memories request is answered with an error telling the page to
+    * reload. */
+   "memory_import_upload",
 };
 
 /* The email panel's check (webui_email_panel.c); a build without the panel has

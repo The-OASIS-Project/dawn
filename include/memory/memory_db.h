@@ -437,7 +437,7 @@ typedef struct {
 
 /**
  * @brief Forget a fact: delete it, every other fact of the user in the same
- *        words (memory_text_fold: case, spacing and punctuation aside; a note's
+ *        words (memory_text_fold: case, spacing and a final full stop aside; a note's
  *        gloss aside), current or not, and the duplicates merged into each, at
  *        any depth (deleting the keeper alone would bring them back as
  *        current), deepest first, in one transaction.  Every fact that goes

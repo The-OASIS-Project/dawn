@@ -193,6 +193,9 @@ bool email_mime_child_id(const char *parent, int index, char *out, size_t size);
 /** Decode a header value's RFC 2047 words into display text (email_display rules). */
 void email_mime_header_text(const char *value, char *out, size_t out_size);
 
+/** email_mime_header_text with email_display_sanitize @p flags (EMAIL_DISPLAY_*). */
+void email_mime_header_text_flags(const char *value, char *out, size_t out_size, unsigned flags);
+
 #ifdef __cplusplus
 }
 #endif

@@ -72,9 +72,10 @@ class Client:
     def __init__(self, port, user, password, host="127.0.0.1"):
         self.base = f"http://{host}:{port}"
         token = login(self.base, user, password)
+        self.cookie = f"{COOKIE_NAME}={token}"  # for the HTTP routes
         self.ws = websocket.create_connection(
             f"ws://{host}:{port}/", subprotocols=[SUBPROTOCOL],
-            header=[f"Cookie: {COOKIE_NAME}={token}"], timeout=5)
+            header=[f"Cookie: {self.cookie}"], timeout=5)
         self._ref = 0
         self.send("get_config", {})  # any first message starts the session
         self._drain(2.0)

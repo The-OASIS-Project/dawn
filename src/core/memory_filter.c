@@ -417,7 +417,7 @@ char *memory_filter_normalize(const char *text) {
  * together. Individual occurrences are common English and must not trigger.
  * ============================================================================= */
 
-static bool check_react_cooccurrence(const char *normalized) {
+static bool check_react_cooccurrence(const char *normalized, bool quiet) {
    int count = 0;
    if (strstr(normalized, "thought:"))
       count++;
@@ -427,7 +427,9 @@ static bool check_react_cooccurrence(const char *normalized) {
       count++;
 
    if (count >= 2) {
-      OLOG_WARNING("memory_filter: blocked ReAct injection (%d/3 markers)", count);
+      if (!quiet) {
+         OLOG_WARNING("memory_filter: blocked ReAct injection (%d/3 markers)", count);
+      }
       return true;
    }
    return false;
@@ -437,14 +439,17 @@ static bool check_react_cooccurrence(const char *normalized) {
  * Main Filter Entry Point
  * ============================================================================= */
 
-bool memory_filter_check(const char *text) {
+/* The verdict of memory_filter_check, logged as a block unless @p quiet. */
+static bool filter_scan(const char *text, bool quiet) {
    if (!text) {
       return false;
    }
 
    char *normalized = memory_filter_normalize(text);
    if (!normalized) {
-      OLOG_WARNING("memory_filter: normalization failed, blocking for safety");
+      if (!quiet) {
+         OLOG_WARNING("memory_filter: normalization failed, blocking for safety");
+      }
       return true;
    }
 
@@ -452,7 +457,9 @@ bool memory_filter_check(const char *text) {
    bool blocked = false;
    for (int i = 0; BLOCKED_PATTERNS[i] != NULL; i++) {
       if (strstr(normalized, BLOCKED_PATTERNS[i]) != NULL) {
-         OLOG_WARNING("memory_filter: blocked pattern: '%s'", BLOCKED_PATTERNS[i]);
+         if (!quiet) {
+            OLOG_WARNING("memory_filter: blocked pattern: '%s'", BLOCKED_PATTERNS[i]);
+         }
          blocked = true;
          break;
       }
@@ -460,11 +467,19 @@ bool memory_filter_check(const char *text) {
 
    /* ReAct co-occurrence check */
    if (!blocked) {
-      blocked = check_react_cooccurrence(normalized);
+      blocked = check_react_cooccurrence(normalized, quiet);
    }
 
    free(normalized);
    return blocked;
+}
+
+bool memory_filter_check(const char *text) {
+   return filter_scan(text, false);
+}
+
+bool memory_filter_match(const char *text) {
+   return filter_scan(text, true);
 }
 
 const char *memory_filter_injection_command_match(const char *text) {

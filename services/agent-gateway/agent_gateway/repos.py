@@ -39,7 +39,8 @@ import re
 import tempfile
 import urllib.error
 
-from .github import GitError, adopt_pull_request, error_text, github_url, open_pull_request
+from .github import (GitError, adopt_pull_request, error_text, github_url, open_pull_request,
+                     request_copilot)
 
 log = logging.getLogger("agent-gateway")
 
@@ -152,6 +153,16 @@ def safe_path(path: str) -> str:
 def slug(s: str) -> str:
    s = re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
    return s[:32].rstrip("-") or "task"
+
+
+async def _ask_copilot(owner: str, repo: str, token: str, pr_url: str) -> None:
+   """Request Copilot's review of a pull request just opened.  Best effort: the
+   pull request is up either way, so a refusal is only logged."""
+   try:
+      await asyncio.to_thread(request_copilot, owner, repo,
+                              int(pr_url.rstrip("/").rsplit("/", 1)[1]), token)
+   except Exception as e:  # any failure, a cut-off answer included; a cancel still passes
+      log.warning("%s/%s: Copilot review not requested for %s: %s", owner, repo, pr_url, e)
 
 
 class Repos:
@@ -316,6 +327,9 @@ class Repos:
          # Group-readable whatever the umask, never group-writable: the agent
          # user reads it to clone and must not be able to change a ref.
          await self.gw("init", "-q", "--bare", "--shared=0640", m)
+      try:
+         await self.gw("-C", m, "remote", "get-url", "origin")
+      except GitError:  # new, or cut short after the init (a bounded refresh)
          await self.gw("-C", m, "remote", "add", "origin", self.repos[name]["url"])
       await self.gw("-C", m, "fetch", "-q", "origin", "+refs/heads/*:refs/heads/*")
       return m
@@ -347,15 +361,35 @@ class Repos:
             log.warning("task %s: submodules not fetched: %s", task_id, e or "timed out")
       return w
 
-   async def claude_md(self, name: str, base: str) -> str | None:
-      """The repo's CLAUDE.md as the base branch has it (from the mirror, so
-      nothing the agent writes during the task changes its rules), or None."""
-      rev = f"refs/heads/{base}:CLAUDE.md"
+   async def base_file(self, name: str, base: str, path: str, cap: int) -> str | None:
+      """A file of the repo as the base branch has it (from the mirror, so
+      nothing the agent writes during the task changes it), or None when it is
+      absent, empty or over @cap bytes (that one logged)."""
+      rev = f"refs/heads/{base}:{path}"
       m = self.mirror(name)
       size = await self.size_of(m, rev)
-      if size == 0 or size > CLAUDE_MD_CAP:
+      if size > cap:
+         log.warning("%s: %s is %d bytes, over %d: not read", name, path, size, cap)
+      if size == 0 or size > cap:
          return None
-      return (await run(["git", "-C", m, "cat-file", "blob", rev])).decode(errors="replace")
+      try:
+         return (await run(["git", "-C", m, "cat-file", "blob", rev])).decode(errors="replace")
+      except GitError:  # not a file after all, or the ref moved: read as absent
+         return None
+
+   async def base_names(self, name: str, base: str, path: str) -> list[str]:
+      """The names in a folder of the repo as the base branch has it (from the
+      mirror), or none when the mirror or the folder isn't there."""
+      try:
+         out = await run(["git", "-C", self.mirror(name), "ls-tree", "-z", "--name-only",
+                          f"refs/heads/{base}:{path}"])
+      except GitError:
+         return []
+      return [n for n in out.decode(errors="replace").split("\0") if n]
+
+   async def claude_md(self, name: str, base: str) -> str | None:
+      """The repo's CLAUDE.md as the base branch has it: its rules."""
+      return await self.base_file(name, base, "CLAUDE.md", CLAUDE_MD_CAP)
 
    # --- after the agent runs --------------------------------------------
 
@@ -695,4 +729,7 @@ class Repos:
             if not earlier_pr:
                raise
             result["pr_url"] = earlier_pr
+         else:  # a pull request this publish opened
+            if self.repos[name].get("copilot_review"):
+               await _ask_copilot(owner, repo, token, result["pr_url"])
       return result

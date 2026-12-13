@@ -91,6 +91,24 @@ void email_svc_lease_end(email_svc_lease_t *lease);
 bool email_svc_is_gmail_api(const email_account_t *acct);
 
 /**
+ * @brief After an SMTP send: file @p message in the account's Sent folder (not
+ *        through Gmail's SMTP, which files its own) and mark the original of @p reply_id (an
+ *        IMAP id, or NULL / "") \Answered, on a thread of its own, so the caller
+ *        returns at once; best effort, logged (email_service_sent.c)
+ * @param message The message as sent (malloc'd; taken, freed here); NULL for none
+ */
+void email_svc_after_send(const email_account_t *acct,
+                          const email_conn_t *conn,
+                          char *message,
+                          const char *reply_id);
+
+/** Whether @p host is one of Gmail's (gmail.com or googlemail.com). */
+bool email_svc_host_is_gmail(const char *host);
+
+/** Whether the account's IMAP server is Gmail's, whatever the login (it files sent mail itself). */
+bool email_svc_is_gmail_imap(const email_account_t *acct);
+
+/**
  * @brief A Gmail API access token for @p acct (refreshed as needed)
  * @param revoked Set when the failure was a revoked grant (may be NULL)
  */

@@ -73,6 +73,38 @@ static void populate_summary_from_row(sqlite3_stmt *stmt, memory_summary_t *summ
  * Summary Operations
  * ============================================================================= */
 
+int memory_db_internal_summary_insert_locked(int user_id,
+                                             const memory_db_summary_insert_t *row,
+                                             int64_t *id_out) {
+   if (id_out)
+      *id_out = 0;
+
+   sqlite3_stmt *stmt = s_db.stmt_memory_summary_create;
+   sqlite3_reset(stmt);
+   sqlite3_bind_int(stmt, 1, user_id);
+   sqlite3_bind_text(stmt, 2, row->session_id, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 3, row->summary, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 4, row->topics ? row->topics : "", -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 5, row->sentiment ? row->sentiment : "neutral", -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 6, row->created_at);
+   sqlite3_bind_int(stmt, 7, row->message_count);
+   sqlite3_bind_int(stmt, 8, row->duration_seconds);
+   memory_db_internal_bind_provenance(stmt, 9, row->prov);
+   sqlite3_bind_int(stmt, 12, row->prov ? row->prov->outside : OUTSIDE_NONE);
+   sqlite3_bind_int(stmt, 13, row->consolidated ? 1 : 0);
+
+   int rc = sqlite3_step(stmt);
+   sqlite3_reset(stmt);
+
+   if (rc != SQLITE_DONE) {
+      OLOG_ERROR("memory_db: summary_create failed: %s", sqlite3_errmsg(s_db.db));
+      return MEMORY_DB_FAILURE;
+   }
+   if (id_out)
+      *id_out = sqlite3_last_insert_rowid(s_db.db);
+   return MEMORY_DB_SUCCESS;
+}
+
 int memory_db_summary_create_at(int user_id,
                                 const char *session_id,
                                 const char *summary,
@@ -91,33 +123,24 @@ int memory_db_summary_create_at(int user_id,
 
    /* 0 sentinel = "use NOW()".  See memory_db_fact_create_at comment. */
    const int64_t created_at = (created_at_override > 0) ? created_at_override : (int64_t)time(NULL);
+   const memory_db_summary_insert_t row = {
+      .session_id = session_id,
+      .summary = summary,
+      .topics = topics,
+      .sentiment = sentiment,
+      .created_at = created_at,
+      .message_count = message_count,
+      .duration_seconds = duration_seconds,
+      .prov = prov,
+   };
 
    AUTH_DB_LOCK_OR_FAIL();
-
-   sqlite3_stmt *stmt = s_db.stmt_memory_summary_create;
-   sqlite3_reset(stmt);
-   sqlite3_bind_int(stmt, 1, user_id);
-   sqlite3_bind_text(stmt, 2, session_id, -1, SQLITE_STATIC);
-   sqlite3_bind_text(stmt, 3, summary, -1, SQLITE_STATIC);
-   sqlite3_bind_text(stmt, 4, topics ? topics : "", -1, SQLITE_STATIC);
-   sqlite3_bind_text(stmt, 5, sentiment ? sentiment : "neutral", -1, SQLITE_STATIC);
-   sqlite3_bind_int64(stmt, 6, created_at);
-   sqlite3_bind_int(stmt, 7, message_count);
-   sqlite3_bind_int(stmt, 8, duration_seconds);
-   memory_db_internal_bind_provenance(stmt, 9, prov);
-   sqlite3_bind_int(stmt, 12, prov ? prov->outside : OUTSIDE_NONE);
-
-   int rc = sqlite3_step(stmt);
-   sqlite3_reset(stmt);
-
-   if (rc != SQLITE_DONE) {
-      OLOG_ERROR("memory_db: summary_create failed: %s", sqlite3_errmsg(s_db.db));
-      AUTH_DB_UNLOCK();
-      return MEMORY_DB_FAILURE;
-   }
-
-   int64_t id = sqlite3_last_insert_rowid(s_db.db);
+   int64_t id = 0;
+   const int rc = memory_db_internal_summary_insert_locked(user_id, &row, &id);
    AUTH_DB_UNLOCK();
+   if (rc != MEMORY_DB_SUCCESS) {
+      return rc;
+   }
 
    if (id_out)
       *id_out = id;

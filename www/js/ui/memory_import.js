@@ -2,8 +2,9 @@
  * DAWN Memory — Import / Export surface
  *
  * Owns the memory Export modal and the Import modal (paste / file /
- * preview / commit), their private state, and the two WebSocket
- * response handlers (handleExportResponse / handleImportResponse).
+ * preview / commit), their private state, the export response handler,
+ * the memory_import frame handler, and the answer to a retired
+ * import_memories request (handleImportResponse: "reload the page").
  * Split out of memory.js on 2026-06-16 because that file exceeded the
  * 1500-line JS soft limit.
  *
@@ -20,13 +21,34 @@
     * Module state — owned here, NOT shared with memory.js's memoryState.
     * ============================================================================= */
 
+   /* The daemon's cap on an upload (MEMORY_IMPORT_MAX_BYTES); every reply's
+    * max_bytes replaces it. */
+   const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
+   /* No result yet after this long: say it's still working. */
+   const SLOW_MS = 15000;
+   /* No result after this long: stop waiting (a commit may still have finished). */
+   const GIVE_UP_MS = 180000;
+   /* Frames for an import id this tab hasn't learned yet, kept while a POST is out. */
+   const EARLY_FRAMES_MAX = 8;
+
    /* Import modal state */
    let importState = {
       source: 'paste', // 'paste' or 'file'
-      fileData: null, // Parsed JSON from file, or null
-      fileName: null,
-      previewData: null, // Server preview response
+      file: null, // The chosen File, or null
+      posting: false, // a POST is out (its import_id not known yet)
+      gen: 0, // bumped on every change of what would be imported (and on close/open)
+      waiting: null, // {id, commit, gen, body}: the import this tab posted, its frame not in yet
+      previewBody: null, // exactly what the shown preview was made from (posted again to import)
+      timers: [], // the waiting import's slow / give-up timers
+      early: new Map(), // import_id -> a memory_import frame that came before its 202
+      previewData: null, // The preview's memory_import payload
+      includeForgotten: false, // the forgotten switch as the import was posted with
+      maxBytes: DEFAULT_MAX_BYTES,
    };
+   /* Commits this tab posted, kept past a close: their result still refreshes the
+    * list and is told (a toast once the dialog is closed). */
+   const myCommits = new Set();
+   let importEscToken = null;
 
    /* Import-modal tab strip — bound to the shared DawnTablist helper
     * via importTablist below.  attr='source' because the HTML uses
@@ -38,25 +60,9 @@
     * cycles Tab within the modal instead of the parent popover. */
    let importFocusTrapCleanup = null;
 
-   /* Injected at init() time — references to parent module helpers.
-    * Reads route through ctx so memory.js stays the source of truth for
-    * shared state (escapeHtml, the import button, the post-import
-    * refresh path). */
+   /* Injected at init() time — references to parent module helpers (the
+    * post-import refresh path). */
    let ctx = null;
-
-   /* Local escapeHtml shim — uses the parent's escaper if init() injected one,
-    * else a real HTML-entity escaper. The output feeds innerHTML, so the
-    * fallback must never return the raw string (that would be an XSS sink if
-    * ctx is missing/failed to init). */
-   function escapeHtml(s) {
-      if (ctx && ctx.escapeHtml) return ctx.escapeHtml(s);
-      return String(s == null ? '' : s)
-         .replace(/&/g, '&amp;')
-         .replace(/</g, '&lt;')
-         .replace(/>/g, '&gt;')
-         .replace(/"/g, '&quot;')
-         .replace(/'/g, '&#39;');
-   }
 
    /* =============================================================================
     * Init
@@ -156,10 +162,28 @@
 
    /* =============================================================================
     * Import Handling
+    *
+    * The file or pasted text goes up as the body of POST /api/memory/import; the
+    * daemon answers 202 {import_id} and runs the import on a worker, whose
+    * result arrives as a memory_import frame on the WebSocket.  A preview and
+    * the import post the same body (the daemon keeps nothing in between).
     * ============================================================================= */
 
+   function byId(id) {
+      return document.getElementById(id);
+   }
+
+   function modalOpen() {
+      const modal = byId('memory-import-modal');
+      return !!modal && !modal.classList.contains('hidden');
+   }
+
+   function busy() {
+      return importState.posting || importState.waiting !== null;
+   }
+
    function openImportModal() {
-      const modal = document.getElementById('memory-import-modal');
+      const modal = byId('memory-import-modal');
       if (!modal) return;
       modal.classList.remove('hidden');
       resetImportState();
@@ -167,7 +191,7 @@
        * setTimeout(0) so the .hidden-removed visibility transition
        * settles before focus moves — consistent with the same
        * pattern in music.js and scheduler-queue.js. */
-      const textArea = document.getElementById('memory-import-text');
+      const textArea = byId('memory-import-text');
       if (textArea) setTimeout(() => textArea.focus(), 0);
       /* Trap Tab/Shift+Tab within the modal so it doesn't escape to
        * the parent memory popover.  skipInitialFocus because the
@@ -184,297 +208,501 @@
          }
          importFocusTrapCleanup = M.trapFocus(modal, { skipInitialFocus: true });
       }
+      /* Esc closes this dialog, not the memory panel beneath it. */
+      if (importEscToken === null && window.DawnEscStack) {
+         importEscToken = DawnEscStack.register(() => {
+            closeImportModal();
+            return true;
+         });
+      }
    }
 
+   /* Close the dialog.  A commit still running keeps going: its result
+    * refreshes the list and comes as a toast (myCommits). */
    function closeImportModal() {
-      const modal = document.getElementById('memory-import-modal');
+      const modal = byId('memory-import-modal');
       if (modal) modal.classList.add('hidden');
       resetImportState();
       if (importFocusTrapCleanup) {
          importFocusTrapCleanup();
          importFocusTrapCleanup = null;
       }
-      // Return focus to trigger element
-      const importBtn = document.getElementById('memory-import');
+      if (importEscToken !== null && window.DawnEscStack) {
+         DawnEscStack.unregister(importEscToken);
+         importEscToken = null;
+      }
+      const importBtn = byId('memory-import');
       if (importBtn) importBtn.focus();
    }
 
+   function setButton(id, { hidden, disabled, text } = {}) {
+      const btn = byId(id);
+      if (!btn) return;
+      if (hidden !== undefined) btn.classList.toggle('hidden', hidden);
+      if (disabled !== undefined) btn.disabled = disabled;
+      if (text !== undefined) btn.textContent = text;
+   }
+
+   /* The dialog's one status line (an error in red); a toast instead when the
+    * dialog is closed.  Empty text hides it. */
+   function showStatus(text, isError) {
+      if (!modalOpen()) {
+         if (text) DawnToast.show(text, isError ? 'error' : 'info');
+         return;
+      }
+      const line = byId('memory-import-status');
+      if (!line) return;
+      line.textContent = text || '';
+      line.classList.toggle('error', !!isError);
+      line.classList.toggle('hidden', !text);
+   }
+
+   function clearTimers() {
+      importState.timers.forEach((t) => clearTimeout(t));
+      importState.timers = [];
+   }
+
+   function stopWaiting() {
+      clearTimers();
+      importState.waiting = null;
+   }
+
    function resetImportState() {
+      importState.gen++;
+      importState.previewBody = null;
+      stopWaiting();
+      importState.posting = false;
+      importState.early.clear();
       importState.source = 'paste';
-      importState.fileData = null;
-      importState.fileName = null;
+      importState.file = null;
       importState.previewData = null;
+      importState.includeForgotten = false;
 
-      const textArea = document.getElementById('memory-import-text');
+      const textArea = byId('memory-import-text');
       if (textArea) textArea.value = '';
-
-      const filenameEl = document.getElementById('memory-import-filename');
+      const fileInput = byId('memory-import-file-input');
+      if (fileInput) fileInput.value = '';
+      const filenameEl = byId('memory-import-filename');
       if (filenameEl) {
          filenameEl.textContent = '';
          filenameEl.classList.add('hidden');
       }
+      const cap = byId('memory-import-cap');
+      if (cap) cap.textContent = `Files up to ${formatBytes(importState.maxBytes)}`;
 
-      const preview = document.getElementById('memory-import-preview');
-      if (preview) preview.classList.add('hidden');
-
-      const previewBtn = document.getElementById('memory-import-preview-btn');
-      if (previewBtn) {
-         previewBtn.disabled = true;
-         previewBtn.classList.remove('hidden');
-      }
-
-      const commitBtn = document.getElementById('memory-import-commit-btn');
-      if (commitBtn) commitBtn.classList.add('hidden');
+      showEntryView();
+      showStatus('');
+      setButton('memory-import-preview-btn', { hidden: false, disabled: true, text: 'Preview' });
+      setButton('memory-import-commit-btn', { hidden: true, disabled: false, text: 'Import' });
+      setDone(false);
 
       // Reset tab state — tablist.sync() reads importState.source
       // (just set to 'paste' above) and re-applies markup.
       if (importTablist) importTablist.sync();
-      const pastePanel = document.getElementById('memory-import-paste');
-      const filePanel = document.getElementById('memory-import-file');
-      const helpPanel = document.getElementById('memory-import-help');
-      if (pastePanel) pastePanel.classList.remove('hidden');
-      if (filePanel) filePanel.classList.add('hidden');
+      switchPanels('paste');
+   }
+
+   /* The Cancel button is Done, styled primary, once an import has run. */
+   function setDone(done) {
+      const btn = byId('memory-import-cancel');
+      if (!btn) return;
+      btn.textContent = done ? 'Done' : 'Cancel';
+      btn.classList.toggle('btn-primary', done);
+      btn.classList.toggle('btn-link', !done);
+   }
+
+   function switchPanels(source) {
+      const pastePanel = byId('memory-import-paste');
+      const filePanel = byId('memory-import-file');
+      const helpPanel = byId('memory-import-help');
+      if (pastePanel) pastePanel.classList.toggle('hidden', source !== 'paste');
+      if (filePanel) filePanel.classList.toggle('hidden', source !== 'file');
       if (helpPanel) helpPanel.classList.add('hidden');
+   }
+
+   /* The entry view: the tabs and the chosen source's panel. */
+   function showEntryView() {
+      const tabs = document.querySelector('.memory-import-tabs');
+      if (tabs) tabs.classList.remove('hidden');
+      switchPanels(importState.source);
+      const chosen = byId('memory-import-chosen');
+      if (chosen) chosen.classList.add('hidden');
+      const preview = byId('memory-import-preview');
+      if (preview) preview.classList.add('hidden');
+   }
+
+   /* The report view: the source named in one line (Change goes back). */
+   function showReportView() {
+      const tabs = document.querySelector('.memory-import-tabs');
+      if (tabs) tabs.classList.add('hidden');
+      ['memory-import-paste', 'memory-import-file', 'memory-import-help'].forEach((id) => {
+         const panel = byId(id);
+         if (panel) panel.classList.add('hidden');
+      });
+      const name = byId('memory-import-chosen-name');
+      if (name) name.textContent = sourceLabel();
+      const chosen = byId('memory-import-chosen');
+      if (chosen) chosen.classList.remove('hidden');
+   }
+
+   function sourceLabel() {
+      if (importState.source === 'file' && importState.file) return importState.file.name;
+      const textArea = byId('memory-import-text');
+      const lines = textArea ? textArea.value.split('\n').filter((l) => l.trim()).length : 0;
+      return `Pasted text, ${lines} ${lines === 1 ? 'line' : 'lines'}`;
+   }
+
+   /* Back from the report to the entry, keeping what was pasted or chosen. */
+   function changeSource() {
+      if (busy()) return;
+      importState.gen++;
+      importState.previewData = null;
+      importState.previewBody = null;
+      importState.includeForgotten = false;
+      showEntryView();
+      showStatus('');
+      setButton('memory-import-preview-btn', { hidden: false, text: 'Preview' });
+      setButton('memory-import-commit-btn', { hidden: true });
+      setDone(false);
+      updateImportPreviewBtn();
    }
 
    function switchImportSource(source) {
       importState.source = source;
       if (importTablist) importTablist.sync();
-      const pastePanel = document.getElementById('memory-import-paste');
-      const filePanel = document.getElementById('memory-import-file');
-      const helpPanel = document.getElementById('memory-import-help');
-      if (pastePanel) pastePanel.classList.toggle('hidden', source !== 'paste');
-      if (filePanel) filePanel.classList.toggle('hidden', source !== 'file');
-      if (helpPanel) helpPanel.classList.add('hidden');
-      updateImportPreviewBtn();
+      switchPanels(source);
+      onImportContentChanged();
    }
 
    function updateImportPreviewBtn() {
-      const previewBtn = document.getElementById('memory-import-preview-btn');
-      if (!previewBtn) return;
-
       if (importState.source === 'paste') {
-         const textArea = document.getElementById('memory-import-text');
-         previewBtn.disabled = !textArea || textArea.value.trim().length < 3;
+         const textArea = byId('memory-import-text');
+         setButton('memory-import-preview-btn', {
+            disabled: !textArea || textArea.value.trim().length < 3,
+         });
       } else {
-         previewBtn.disabled = !importState.fileData;
+         setButton('memory-import-preview-btn', { disabled: !importState.file });
       }
    }
 
-   function handleImportFileSelect(e) {
-      const file = e.target.files[0];
+   /* A file chosen with the picker or dropped on the zone. */
+   function selectFile(file) {
       if (!file) return;
-
-      if (file.size > 256 * 1024) {
-         if (typeof DawnToast !== 'undefined') {
-            DawnToast.show('File too large (256KB max)', 'error');
-         }
-         e.target.value = '';
-         return;
+      /* No size check here: the daemon states its cap (413 with max_bytes). */
+      importState.file = file;
+      const filenameEl = byId('memory-import-filename');
+      if (filenameEl) {
+         filenameEl.textContent = file.name;
+         filenameEl.classList.remove('hidden');
       }
-
-      const filenameEl = document.getElementById('memory-import-filename');
-      const reader = new FileReader();
-
-      reader.onload = function (evt) {
-         const content = evt.target.result;
-
-         if (file.name.endsWith('.json')) {
-            try {
-               importState.fileData = JSON.parse(content);
-               importState.fileName = file.name;
-               if (filenameEl) {
-                  filenameEl.textContent = file.name;
-                  filenameEl.classList.remove('hidden');
-               }
-            } catch {
-               if (typeof DawnToast !== 'undefined') {
-                  DawnToast.show('Invalid JSON file', 'error');
-               }
-               return;
-            }
-         } else {
-            // Plain text file - treat as paste
-            importState.fileData = content;
-            importState.fileName = file.name;
-            if (filenameEl) {
-               filenameEl.textContent = file.name;
-               filenameEl.classList.remove('hidden');
-            }
-         }
-         updateImportPreviewBtn();
-      };
-
-      reader.readAsText(file);
+      onImportContentChanged();
    }
 
-   /**
-    * Build the import WebSocket message from current input state
-    */
-   function buildImportMessage(commit) {
-      let payload;
+   /* The body to post, or null when there is nothing to import.  The daemon
+    * tells a DAWN file from a list by its content, whatever the file is named. */
+   function importBody() {
       if (importState.source === 'paste') {
-         const textArea = document.getElementById('memory-import-text');
+         const textArea = byId('memory-import-text');
          const text = textArea ? textArea.value.trim() : '';
-         if (!text) return null;
+         return text || null;
+      }
+      return importState.file || null;
+   }
 
-         // Auto-detect: if it starts with { it's likely JSON
-         if (text.startsWith('{')) {
-            try {
-               const parsed = JSON.parse(text);
-               payload = { format: 'json', data: parsed };
-            } catch {
-               payload = { format: 'text', text: text };
+   /* "32 MB", or with one decimal under 10 MB. */
+   function formatBytes(n) {
+      const mb = n / 1048576;
+      if (mb >= 1) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+      return `${Math.round(n / 1024)} KB`;
+   }
+
+   /* Wait for import @p id's frame: say so when it's slow, give up after a while. */
+   function startWaiting(id, commit, gen, body) {
+      stopWaiting();
+      importState.waiting = { id, commit, gen, body };
+      importState.timers.push(setTimeout(() => showStatus('Still working…', false), SLOW_MS));
+      importState.timers.push(
+         setTimeout(() => {
+            stopWaiting();
+            restoreButtons();
+            if (commit) {
+               showStatus('The import may have finished; check the list.', true);
+               refreshList();
+            } else {
+               showStatus('No answer from DAWN; try again.', true);
             }
-         } else {
-            payload = { format: 'text', text: text };
-         }
-      } else {
-         if (!importState.fileData) return null;
-         if (typeof importState.fileData === 'string') {
-            payload = { format: 'text', text: importState.fileData };
-         } else {
-            payload = { format: 'json', data: importState.fileData };
-         }
-      }
-
-      payload.commit = commit;
-      return { type: 'import_memories', payload };
+         }, GIVE_UP_MS)
+      );
    }
 
-   function handleImportPreview() {
-      if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) return;
-
-      const msg = buildImportMessage(false);
-      if (!msg) return;
-
-      const previewBtn = document.getElementById('memory-import-preview-btn');
-      if (previewBtn) {
-         previewBtn.disabled = true;
-         previewBtn.textContent = 'Analyzing...';
-      }
-
-      DawnWS.send(msg);
+   function refreshList() {
+      if (ctx && typeof ctx.onMemoriesChanged === 'function') ctx.onMemoriesChanged();
    }
 
-   function handleImportCommit() {
-      if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) return;
+   /* The buttons as they were before a request (counted labels included). */
+   function restoreButtons() {
+      setButton('memory-import-preview-btn', { text: 'Preview' });
+      updateImportPreviewBtn();
+      updateCommitButton();
+   }
+
+   /* Post the import; the result comes as a memory_import frame. */
+   /* An import posts exactly the body its preview was made from. */
+   async function postImport(commit) {
+      const body = commit ? importState.previewBody : importBody();
+      if (!body) return false;
+      const gen = importState.gen;
+      if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) {
+         showStatus('Not connected to DAWN; try again when the connection is back.', true);
+         return false;
+      }
+      const params = new URLSearchParams({ commit: commit ? '1' : '0' });
+      /* The switch as set for this import; "Import again" (the switch gone with
+       * the preview) re-sends what the import was posted with. */
+      const forgotten = byId('memory-import-forgotten');
+      if (commit && forgotten) importState.includeForgotten = forgotten.checked;
+      if (commit && importState.includeForgotten) params.set('forgotten', '1');
+
+      showStatus('');
+      importState.posting = true;
+      importState.early.clear();
+      updateCommitButton(); /* the switch and Import stay off while this is out */
+      let response;
+      let reply = null;
+      try {
+         response = await fetch(`/api/memory/import?${params}`, {
+            method: 'POST',
+            credentials: 'include',
+            body,
+         });
+         reply = await response.json().catch(() => null);
+      } catch {
+         /* A newer request owns the posting flag and the status line by now. */
+         if (gen !== importState.gen) return true;
+         importState.posting = false;
+         showStatus('Could not reach DAWN; try again.', true);
+         return false;
+      }
+      if (reply && reply.max_bytes) importState.maxBytes = reply.max_bytes;
+      if (gen !== importState.gen) {
+         /* The content changed, or the dialog closed, while this was out: its
+          * preview would be of something no longer chosen.  A commit still
+          * runs on the daemon; its result comes as a toast.  The posting flag
+          * and the early frames are a newer request's now: left alone. */
+         if (commit && reply && reply.import_id) myCommits.add(reply.import_id);
+         return true;
+      }
+      importState.posting = false;
+      if (!response.ok || !reply || !reply.import_id) {
+         importState.early.clear();
+         let msg = reply?.error || 'The import could not start.';
+         if (response.status === 413)
+            msg = `Too large (up to ${formatBytes(importState.maxBytes)})`;
+         showStatus(msg, true);
+         return false;
+      }
+      if (commit) myCommits.add(reply.import_id);
+      startWaiting(reply.import_id, commit, gen, body);
+      /* The frame may have come before this reply; others are stale. */
+      const early = importState.early.get(reply.import_id);
+      importState.early.clear();
+      if (early) handleImportFrame(early);
+      return true;
+   }
+
+   async function handleImportPreview() {
+      setButton('memory-import-preview-btn', { disabled: true, text: 'Analyzing...' });
+      if (!(await postImport(false))) restoreButtons();
+   }
+
+   async function handleImportCommit() {
       if (!importState.previewData) return;
-
-      const msg = buildImportMessage(true);
-      if (!msg) return;
-
-      const commitBtn = document.getElementById('memory-import-commit-btn');
-      if (commitBtn) {
-         commitBtn.disabled = true;
-         commitBtn.textContent = 'Importing...';
-      }
-
-      DawnWS.send(msg);
+      setButton('memory-import-commit-btn', { disabled: true, text: 'Importing...' });
+      if (!(await postImport(true))) restoreButtons();
    }
 
    /**
     * Reset to preview mode when content changes after a preview
     */
    function onImportContentChanged() {
+      importState.gen++; /* a reply to what was posted before is for other content */
       updateImportPreviewBtn();
+      if (importState.waiting && !importState.waiting.commit) {
+         stopWaiting();
+      }
+      if (importState.posting || !importState.waiting) {
+         /* A preview still out is for other content now (its reply is dropped). */
+         importState.posting = false;
+         setButton('memory-import-preview-btn', { text: 'Preview' });
+         updateImportPreviewBtn();
+      }
+      showStatus('');
       if (importState.previewData) {
          importState.previewData = null;
-         const preview = document.getElementById('memory-import-preview');
-         if (preview) preview.classList.add('hidden');
-         const previewBtn = document.getElementById('memory-import-preview-btn');
-         const commitBtn = document.getElementById('memory-import-commit-btn');
-         if (previewBtn) {
-            previewBtn.classList.remove('hidden');
-            previewBtn.textContent = 'Preview';
-         }
-         if (commitBtn) commitBtn.classList.add('hidden');
+         importState.previewBody = null;
+         setButton('memory-import-preview-btn', { hidden: false, text: 'Preview' });
+         setButton('memory-import-commit-btn', { hidden: true });
       }
    }
 
-   function handleImportResponse(payload) {
+   /* The socket dropped: a frame for the import waited on can't come now. */
+   function onDisconnect() {
+      if (!busy()) return;
+      /* A reply to a POST still out is for a result this socket may have
+       * missed: drop it too. */
+      importState.gen++;
+      stopWaiting();
+      importState.posting = false;
+      importState.early.clear();
+      restoreButtons();
+      showStatus(
+         'The connection dropped before the result came. Importing again is safe: ' +
+            "nothing that's here is added twice.",
+         true
+      );
+   }
+
+   function addedTotal(p) {
+      return DawnMemoryImportReport.addedTotal(p);
+   }
+
+   function forgottenTotal(p) {
+      return DawnMemoryImportReport.forgottenTotal(p);
+   }
+
+   /**
+    * The memory_import frame: this tab's preview or import (by import_id).  A
+    * commit this tab posted always refreshes the list; one the dialog no
+    * longer waits for is told as a toast.  A frame for an id not known yet is
+    * kept while a POST is out (it can beat the 202).
+    */
+   function handleImportFrame(payload) {
       if (!payload) return;
-
-      if (!payload.success) {
-         if (typeof DawnToast !== 'undefined') {
-            DawnToast.show(payload.error || 'Import failed', 'error');
-         }
-         const previewBtn = document.getElementById('memory-import-preview-btn');
-         if (previewBtn) {
-            previewBtn.disabled = false;
-            previewBtn.textContent = 'Preview';
+      const id = payload.import_id;
+      const w = importState.waiting;
+      const mine = myCommits.delete(id);
+      if (mine) refreshList();
+      if (!w || w.id !== id || w.gen !== importState.gen || !modalOpen()) {
+         if (importState.posting) {
+            importState.early.set(id, payload);
+            if (importState.early.size > EARLY_FRAMES_MAX) {
+               importState.early.delete(importState.early.keys().next().value);
+            }
+         } else if (mine) {
+            if (w && w.id === id) stopWaiting();
+            DawnToast.show(resultText(payload), payload.success ? 'success' : 'error');
          }
          return;
       }
-
+      stopWaiting();
+      if (!payload.success && !payload.stopped) {
+         showStatus(payload.error || 'Import failed', true);
+         restoreButtons();
+         return;
+      }
+      showStatus('');
       if (payload.committed) {
-         // Import complete
-         const total = (payload.imported_facts || 0) + (payload.imported_prefs || 0);
-         if (typeof DawnToast !== 'undefined') {
-            DawnToast.show(
-               `Imported ${total} memories` +
-                  (payload.skipped_dupes ? ` (${payload.skipped_dupes} duplicates skipped)` : ''),
-               'success'
-            );
-         }
-         closeImportModal();
-         // Refresh memory data
-         if (ctx && typeof ctx.onMemoriesChanged === 'function') ctx.onMemoriesChanged();
+         showImportResult(payload);
          return;
       }
+      showPreview(payload, w.body);
+   }
 
-      // Preview mode - show results
+   function resultText(p) {
+      if (p.stopped || !p.success) return p.error || 'Import failed';
+      const n = addedTotal(p);
+      return `Imported ${n} ${n === 1 ? 'memory' : 'memories'}`;
+   }
+
+   function showPreview(payload, body) {
       importState.previewData = payload;
-      const preview = document.getElementById('memory-import-preview');
-      const summaryEl = preview?.querySelector('.memory-import-summary');
-      const listEl = preview?.querySelector('.memory-import-list');
+      importState.previewBody = body;
+      renderImportReport(payload, false);
+      showReportView();
+      setButton('memory-import-preview-btn', { hidden: true });
+      setButton('memory-import-commit-btn', { hidden: false });
+      updateCommitButton();
+      /* The Preview button just hid under the focus: hand it to the next step
+       * (the switch when the only thing to import is what was forgotten). */
+      const added = addedTotal(payload);
+      const next =
+         added > 0
+            ? byId('memory-import-commit-btn')
+            : forgottenTotal(payload) > 0
+              ? byId('memory-import-forgotten')
+              : byId('memory-import-cancel');
+      if (next) next.focus();
+   }
 
-      if (!preview || !summaryEl || !listEl) return;
-
-      const totalNew = (payload.imported_facts || 0) + (payload.imported_prefs || 0);
-      summaryEl.innerHTML =
-         `<span>New: <span class="count">${totalNew}</span></span>` +
-         `<span>Duplicates skipped: <span class="count">${payload.skipped_dupes || 0}</span></span>` +
-         (payload.skipped_empty
-            ? `<span>Empty skipped: <span class="count">${payload.skipped_empty}</span></span>`
-            : '');
-
-      // Render preview items (max 50 in UI)
-      listEl.innerHTML = '';
-      const items = payload.preview || [];
-      const maxShow = Math.min(items.length, 50);
-      for (let i = 0; i < maxShow; i++) {
-         const item = items[i];
-         const div = document.createElement('div');
-         div.className = 'preview-item';
-         if (item.type === 'preference') {
-            div.innerHTML =
-               `<span class="preview-type">pref</span>` +
-               `${escapeHtml(item.category)}: ${escapeHtml(item.value)}`;
-         } else {
-            div.innerHTML = `<span class="preview-type">fact</span>${escapeHtml(item.text)}`;
-         }
-         listEl.appendChild(div);
+   function showImportResult(payload) {
+      renderImportReport(payload, true);
+      showReportView();
+      if (payload.stopped) {
+         /* What was posted is still here: the same file again finishes it. */
+         showStatus(payload.error, true);
+         setButton('memory-import-commit-btn', {
+            hidden: false,
+            disabled: false,
+            text: 'Import again',
+         });
+      } else {
+         setButton('memory-import-commit-btn', { hidden: true });
       }
-      if (items.length > maxShow) {
-         const more = document.createElement('div');
-         more.className = 'preview-item';
-         more.style.color = 'var(--text-secondary)';
-         more.textContent = `... and ${items.length - maxShow} more`;
-         listEl.appendChild(more);
-      }
+      setDone(true);
+      const done = byId(payload.stopped ? 'memory-import-commit-btn' : 'memory-import-cancel');
+      if (done) done.focus();
+   }
 
-      preview.classList.remove('hidden');
-
-      // Switch buttons: hide preview, show commit
-      const previewBtn = document.getElementById('memory-import-preview-btn');
-      const commitBtn = document.getElementById('memory-import-commit-btn');
-      if (previewBtn) previewBtn.classList.add('hidden');
-      if (commitBtn) {
-         commitBtn.classList.remove('hidden');
-         commitBtn.disabled = totalNew === 0;
-         commitBtn.textContent = totalNew > 0 ? `Import ${totalNew} Memories` : 'Nothing to Import';
+   function updateCommitButton() {
+      const p = importState.previewData;
+      if (!p) return;
+      const forgotten = byId('memory-import-forgotten');
+      /* While a request is out nothing re-arms: one import with one set of options. */
+      if (forgotten) forgotten.disabled = busy();
+      if (busy()) {
+         setButton('memory-import-commit-btn', { disabled: true });
+         return;
       }
+      const include = !!(forgotten && forgotten.checked);
+      const n = addedTotal(p) + (include ? forgottenTotal(p) : 0);
+      setButton('memory-import-commit-btn', {
+         disabled: n === 0,
+         text: n > 0 ? `Import ${n} ${n === 1 ? 'Memory' : 'Memories'}` : 'Nothing to Import',
+      });
+      const preview = byId('memory-import-preview');
+      if (preview) DawnMemoryImportReport.updateHeadline(preview, p, include);
+   }
+
+   function renderImportReport(payload, committed) {
+      const preview = byId('memory-import-preview');
+      if (preview && window.DawnMemoryImportReport) {
+         DawnMemoryImportReport.render(preview, payload, committed, updateCommitButton);
+      }
+   }
+
+   /* import_memories_response: only a page from before the upload route sends
+    * that request; the daemon answers it "reload". */
+   function handleImportResponse(payload) {
+      if (payload && !payload.success) {
+         DawnToast.show(payload.error || 'Import failed', 'error');
+      }
+   }
+
+   /* Dropping a file on the zone picks it (and keeps the browser from opening it). */
+   function wireDropZone() {
+      const zone = byId('memory-import-dropzone');
+      if (!zone) return;
+      zone.addEventListener('dragover', (e) => {
+         e.preventDefault();
+         zone.classList.add('drag-over');
+      });
+      zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+      zone.addEventListener('drop', (e) => {
+         e.preventDefault();
+         zone.classList.remove('drag-over');
+         const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+         selectFile(file);
+      });
    }
 
    function initImportModal() {
@@ -489,8 +717,11 @@
       if (cancelBtn) cancelBtn.addEventListener('click', closeImportModal);
       if (previewBtn) previewBtn.addEventListener('click', handleImportPreview);
       if (commitBtn) commitBtn.addEventListener('click', handleImportCommit);
-      if (fileInput) fileInput.addEventListener('change', handleImportFileSelect);
+      if (fileInput) fileInput.addEventListener('change', (e) => selectFile(e.target.files[0]));
       if (textArea) textArea.addEventListener('input', onImportContentChanged);
+      const changeBtn = byId('memory-import-change');
+      if (changeBtn) changeBtn.addEventListener('click', changeSource);
+      wireDropZone();
 
       // Help popup toggle
       const helpBtn = document.getElementById('memory-import-help-btn');
@@ -546,11 +777,12 @@
          importTablist.sync(); /* initial markup → matches importState.source */
       }
 
-      // Close on overlay click
-      const modal = document.getElementById('memory-import-modal');
+      // Close on overlay click, unless a request is out (a stray click
+      // mustn't hide its outcome).
+      const modal = byId('memory-import-modal');
       if (modal) {
          modal.addEventListener('click', (e) => {
-            if (e.target === modal) closeImportModal();
+            if (e.target === modal && !busy()) closeImportModal();
          });
       }
    }
@@ -565,6 +797,10 @@
        * DawnMemory.handle*Response thin-forwarders in memory.js). */
       handleExportResponse,
       handleImportResponse,
+      /* The memory_import frame (dispatched from dawn.js). */
+      handleImportFrame,
+      /* The socket dropped (dawn.js): a result waited on can't arrive. */
+      onDisconnect,
       /* Opened from the memory popover's Import button (wired in init). */
       openImportModal,
    };
