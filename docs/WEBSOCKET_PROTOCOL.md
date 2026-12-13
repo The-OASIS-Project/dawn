@@ -2463,8 +2463,9 @@ The whole export is one frame, however large. On failure `success: false` with "
 memories", "Memory allocation failed" or "Memories changed during the export; try again".
 
 #### Importing memories (`POST /api/memory/import`)
-An import is an HTTP upload, not a WebSocket request: a DAWN JSON export (version 1) or pasted
-text (one memory per line, as another assistant lists them), as the raw request body. Preview
+An import is an HTTP upload, not a WebSocket request: a DAWN memory file (JSON, version 1 or 2;
+see The version 2 file below) or pasted text (one memory per line, as another assistant lists
+them), as the raw request body. Preview
 first, then import; the daemon keeps nothing in between, so the import posts the same body
 again.
 ```
@@ -2478,8 +2479,24 @@ Cookie: <the login cookie>
 - `format`: `json` or `text`; without it a body starting with `{` is read as JSON. Text whose
   first line (after blank lines and a byte order mark) is `# My Memories`, the title DAWN's text
   export writes, is read as DAWN's own file: the file rules below, not a pasted list's.
-- `forgotten`: `1` imports the rows the preview listed as forgotten too, and drops their forget
-  records.
+- `forgotten`: `1` imports the rows the user asked to forget after the file was made too (in a
+  version 2 file also the history under them, their relations, and the entities only those name),
+  and drops their forget records. A preview takes it too and counts what the import would then do,
+  so preview again when either switch changes and import with the values the shown preview echoed
+  (`include_forgotten`, `as_in_file`).
+- `as_in_file`: `1` says the file is the user's own DAWN backup: its `confidence` (clamped to
+  0–1), each fact's `origin` (0–2; a note's, 3, becomes an import's, 2, since notes aren't in the
+  file) and its `outside` tags are kept as written, and text the memory filter flags is listed
+  (`flagged`) but keeps the file's tag. Without it (the default), whatever the file's version,
+  confidence is capped at 0.8, origin is import, and flagged text is stored as outside text. A
+  row whose file tag is already outside text stays so either way. A version 2 file's `mention_count`
+  and `reinforcement_count` are kept only with it (else a new row starts at 1), and its "you"
+  (`is_user_self`) is honoured only with it. It changes nothing for pasted text, which carries none
+  of these. It is applied only when every row the memory filter flags can be listed: a file with
+  more flagged rows than a list holds (100, counted before anything is matched, so whatever
+  `forgotten` is) is read without it, preview and import alike, and those rows are stored as
+  outside text. Send the import with the value its preview echoed. A daemon that doesn't know
+  the argument ignores it and its report has no `as_in_file`: treat that as not kept.
 - Auth is the login cookie, as the other uploads; a browser's request must be same-origin
   (`403 {"success":false,"error":"forbidden"}`), and one without a login gets `401`.
 
@@ -2534,8 +2551,95 @@ twice changes nothing):
 - A file holds at most 200,000 facts and preferences ("Too many rows; a memory file holds up to
   200000."). A UTF-8 byte order mark before the body is skipped.
 - A version 1 file's `entities` and their `relations` are not imported; `not_imported` counts
-  them. A file from a newer DAWN (`version` above 1), or a JSON object with neither `facts` nor
-  `preferences`, is refused.
+  them. A file from a newer DAWN (`version` above 2), a version 1 object with neither `facts` nor
+  `preferences`, or a version 2 object with none of its lists, is refused.
+- A version 2 file imports every kind it holds, with the same rule (add what's missing, never
+  change what's here):
+  - Entities are matched by canonical name (lower case, trailing spaces off, as extraction makes
+    it); nothing about one already here changes. An `entity_type` other than person, pet, place,
+    org or thing is stored as thing. With `as_in_file`, the file's "you" (`is_user_self`; the
+    first if several) maps to this store's own whatever its name (`attention.self` says so when
+    the names differ); with none here, an entity of its name becomes the user's own, else one is
+    added as the user's own (both listed). Without it the file's "you" is an entity like any
+    other (matched by name), and `attention.self` says it was not applied.
+    An entity the import adds with `alias_of` is linked as an alias, with an audit record, so the
+    memory panel can split it again; an alias of an alias goes to the one it names, a longer chain
+    or a cycle is not linked, and an entity already here is never re-linked. Entities the import
+    added that nothing it brought names are removed again (`unused`).
+  - A fact with `superseded_by` is history: it comes in under the fact that replaced it, never
+    alone. It is `detached` when that fact didn't come in (forgotten, expired, invalid, failed)
+    or is a note's gloss, and `known` when its text is current here, current in the file, or
+    already under it, except when that current fact heads its own chain: a value changed and
+    changed back (jazz, rock, jazz) keeps its earlier step. A `superseded_by` naming no fact of
+    the file, a cycle, or a chain deeper
+    than 256 facts is `invalid`. A fact's `subject` and `merged_from` come in when they resolve.
+  - A reference that is given but isn't a positive integer (`"1"`, `1.0`, `-3`) makes the row
+    `invalid` (a fact or entity) or `detached` (a relation or contact); one that is absent, null
+    or 0 names nothing.
+  - Preferences take `updated_at` and `reinforcement_count` from the file.
+  - Summaries are matched by `created_at` and text; one older than the store keeps
+    (`[memory] summary_retention_days`) is `too_old`; one without `created_at` is `invalid`. The
+    memory filter reads them as it does facts. Text is kept up to 4,095 bytes.
+  - Relations: an open one already open here is `known`. A one-at-a-time relation (married_to,
+    born_in, born_on, favorite_color, favorite_food, primary_language) with another value open
+    anywhere in the subject's alias class, or earlier in the same file, is `kept_current`
+    (listed with both values). Identical closed relations are counted: a file with n copies adds
+    only those the store lacks. A relation whose subject or object didn't come in is `detached`,
+    one whose fact was forgotten, or whose fact hangs from a forgotten one, is `forgotten`
+    (listed in `forgotten_links`; with `forgotten=1` they come in), one whose
+    fact failed is `detached`; a fact that expired or was invalid leaves the relation without
+    one. The memory filter reads a literal object as it does a fact; a relation it flags, or
+    whose fact it flagged, is stored as outside text (as `as_in_file` decides for other rows).
+    New relations on an entity that was already here are listed (`existing_links`).
+  - Contacts are matched by entity, field and value (case aside), the entity as it is here (two
+    entities of the file can be one here); one whose entity didn't come in is `detached`. Every
+    new contact is listed (`new_contacts`), those on an entity already here first: DAWN calls,
+    texts and emails them.
+  - Every new summary is listed (`new_summaries`): the latest open each conversation.
+  - Every id in the file is the file's own: it names rows of the file, never rows of the store.
+  - A file holds at most 200,000 rows of all kinds together.
+
+#### The version 2 file
+DAWN's complete memory file, as an import reads it: a JSON object with `"format":"dawn_memory"`,
+`"version":2`, `exported_at` (epoch seconds) and six lists, in this order:
+```json
+{"format":"dawn_memory","version":2,"exported_at":1797000000,
+ "entities":[
+  {"id":7,"name":"Alice","entity_type":"person","first_seen":1780000000,"last_seen":1796000000,
+   "mention_count":12,"is_user_self":true},
+  {"id":9,"name":"Example Corp","entity_type":"org","mention_count":5},
+  {"id":10,"name":"ExampleCo","entity_type":"org","mention_count":1,"alias_of":9}],
+ "facts":[
+  {"id":101,"fact_text":"Alice works at Example Corp","confidence":0.95,"source":"explicit",
+   "origin":0,"outside":0,"created_at":1790000000,"subject":7},
+  {"id":88,"fact_text":"Alice works at Acme","confidence":0.9,"source":"explicit","origin":0,
+   "outside":0,"created_at":1780000000,"subject":7,"superseded_by":101,"superseded_kind":1,
+   "superseded_at":1790000000}],
+ "preferences":[{"category":"seat","value":"window","confidence":0.8,"source":"inferred",
+   "created_at":1785000000,"updated_at":1795000000,"reinforcement_count":3,"outside":0}],
+ "summaries":[{"summary":"Planned a trip to Lisbon.","topics":"travel","sentiment":"positive",
+   "created_at":1796000000,"message_count":14,"duration_seconds":600,"consolidated":false,
+   "outside":0}],
+ "relations":[
+  {"subject":7,"relation":"works_at","object":9,"fact":101,"confidence":0.95,"mention_count":2,
+   "created_at":1790000000,"valid_from":1790000000,"outside":0},
+  {"subject":7,"relation":"works_at","value":"Acme","fact":88,"confidence":0.9,"mention_count":1,
+   "created_at":1780000000,"valid_to":1790000000,"closed_by":101,"outside":0}],
+ "contacts":[{"entity":7,"field_type":"email","value":"alice@example.com","label":"work",
+   "created_at":1785000000}]}
+```
+- `id` is on entities and facts only: the row's id in the store that wrote the file, meaningful
+  inside the file only. Every reference (`subject`, `object`, `alias_of`, `superseded_by`,
+  `merged_from`, `fact`, `closed_by`, `merged_from_fact`, `entity`) names one of them.
+- An optional field is left out when it has no value (null or 0).
+- Facts keep version 1's fields (`fact_text`, `confidence`, `source`, `created_at`,
+  `expires_at`, `origin`, `outside`) and add `subject` (the entity it is about), history
+  (`superseded_by`, `superseded_kind`: 0 merged as a duplicate, 1 replaced by a newer value,
+  `superseded_at`) and `merged_from`. The rows may come in any order.
+- A relation's object is an entity (`object`) or a literal (`value`); `valid_to` closes it
+  (absent: open). `closed_by` and `merged_from_fact` name facts.
+- Entities and contacts have no `outside` tag. Not in the file: note glosses (their notes make
+  them), forget records, audit and consolidation records, and where a row was learned.
 
 #### `memory_import` (push)
 The result of an upload, sent to every browser tab of the user; match it by `import_id` (it can
@@ -2546,6 +2650,7 @@ arrive before the 202 reply is read).
    "payload": {
       "import_id": 7, "committed": false, "success": true, "max_bytes": 33554432,
       "format": "json", "version": 1, "exported_at": 1785000000, "include_forgotten": false,
+      "as_in_file": false,
       "facts": { "added": 2, "known": 1, "kept_current": 1, "forgotten": 1, "expired": 0,
                  "shortened": 0, "marked_outside": 0, "invalid": 0, "failed": 0 },
       "preferences": { "added": 1, "known": 0, "kept_current": 1, "forgotten": 0, "expired": 0,
@@ -2569,15 +2674,38 @@ arrive before the 202 reply is read).
 ```
 - `committed`: false for a preview (nothing written), true for an import.
 - `facts` / `preferences`: how many rows came to each outcome. `shortened` and `marked_outside`
-  count added rows only.
+  count added rows only. Each also has `detached`, `too_old` and `unused` (see the version 2
+  rules; always 0 for these two kinds but `detached` for history facts).
+- `entities`, `summaries`, `relations`, `contacts`: the same counts, for a version 2 file only.
+  `unused` counts entities the import added and removed again because nothing it brought names
+  them.
+- A preview's counts are what its import then does, the same file and switches.
 - `attention`: up to 100 items per list (`totals` has the full counts). `kept_current` items have
   `current`, the value kept; `near_duplicates` items (pasted text) have `matched`. `forgotten`
   lists them whether skipped or, with `forgotten=1`, imported. `new_preferences` lists every
   preference added (or, in a preview, to be added). A preference item has `category`.
+- Items have `kind`: `fact`, `preference`, `entity`, `summary`, `relation` (with `subject` and
+  `relation`; `text` is the object) or `contact` (with `entity`, `field_type` and `label`).
+  `kept_current` also lists relations (version 2). `new_contacts` lists every contact added.
+  `flagged` lists every added row the memory filter flagged, with `file_tag`, the file's own tag
+  in a word (`yours` for none or unknown, else `web`, `email`, `research`, `messaging`,
+  `document`, `mcp`, `other` or `calendar`), whatever `as_in_file`; `marked_outside` lists those
+  stored as outside text. `new_contacts` items have `entity_existing` (the entity was here
+  before). `new_summaries` and `existing_links` (relations added to an entity already here) list
+  added rows. `forgotten_links` lists the relations of forgotten facts, as `forgotten` lists the
+  facts. `self`, when present, says where the file's "you" went: `{"action": "mapped" |
+  "promoted" | "added" | "not_applied", "file_name", "name"}` (`name` is this store's;
+  `not_applied`: the import wasn't `as_in_file`). A `promoted` entity is a change to the store
+  even when nothing is added: importing the same file makes it, and the frame says so. `totals`
+  covers every list.
+- `as_in_file_offered` (a JSON file): false when the file has more flagged rows than a list
+  holds (100); `as_in_file` is then not applied, and a client says why and offers no switch.
+- `as_in_file`: the switch as the run applied it: the argument, unless the file has too many
+  flagged rows (above) or isn't JSON.
 - `sample`: up to 50 new facts, as they will be stored (`outside`: stored as outside text).
 - `version`, `exported_at` and `not_imported`: a JSON file only; `exported_at` only when the file
   has one before now; `not_imported` only when the file has entities or relations.
-- `include_forgotten`: the `forgotten` argument.
+- `include_forgotten`: the `forgotten` argument, for a preview as for an import.
 - `format`: `json`, `text` (a pasted list) or `dawn_text` (DAWN's own text export).
 - On failure `success: false` with `error`: "This isn't a DAWN memory file.", "This file is from
   a newer DAWN; update to import it.", "Empty file", the two row-count limits above, "Memory is still being saved; try again in a

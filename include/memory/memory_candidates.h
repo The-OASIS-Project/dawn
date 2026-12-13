@@ -101,6 +101,15 @@ typedef struct {
 int memory_candidates_parse(struct json_object *root, int user_id, memory_candidates_t *out);
 
 /**
+ * @brief An entity type as the store keeps it: @p type when it is one of
+ *        person, pet, place, org, thing, else "thing"
+ *
+ * @param type The type given (may be NULL)
+ * @return A string literal
+ */
+const char *memory_candidates_entity_type(const char *type);
+
+/**
  * @brief Drop what states the assistant as its subject: a fact whose subject
  *        is the assistant (by @p ai_name, or "assistant"), and any relation
  *        whose subject is.  "dawn" stays (DAWN the project is a subject its

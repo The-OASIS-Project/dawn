@@ -408,7 +408,7 @@ static void test_v1_graph_is_counted_not_imported(void) {
 }
 
 static void test_file_from_newer_dawn_or_not_dawn_is_refused(void) {
-   json_object *r = import("{\"version\":2,\"format\":\"dawn_memory\",\"facts\":[]}", true);
+   json_object *r = import("{\"version\":3,\"format\":\"dawn_memory\",\"facts\":[]}", true);
    TEST_ASSERT_FALSE(succeeded(r));
    json_object *e = NULL;
    json_object_object_get_ex(r, "error", &e);
