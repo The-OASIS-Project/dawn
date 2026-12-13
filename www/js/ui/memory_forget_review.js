@@ -161,11 +161,15 @@
          DawnEscStack.unregister(escToken);
          escToken = null;
       }
-      /* The toast that opened it is gone by now: back to the panel's search. */
+      /* The toast that opened it is gone by now: back to the panel's search,
+       * or, with the panel closed (the toast outlives it), to its button. */
+      const search = el('memory-search-input');
       const back =
          trigger && trigger.isConnected && typeof trigger.focus === 'function'
             ? trigger
-            : el('memory-search-input');
+            : search && search.offsetParent !== null
+              ? search
+              : el('memory-btn');
       if (back) back.focus();
       trigger = null;
    }
