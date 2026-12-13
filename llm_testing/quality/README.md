@@ -280,5 +280,11 @@ v3 reached concise 0.60, clarifies 0.32 and persona 0.14.
 Written from the 45 v3 labels and checked on the 35 v2 ones it wasn't written
 from: clarifies κ 1.00 on both, twice. Persona stayed at κ 0.52 (7 labels) and
 −0.20 (4): with only three cases graded on it there are 11 labels, and similar
-replies were labelled differently (a stock joke 1 in v2, 0 in v3). It needs more
-cases that ask for the character, and labels on them, before it counts.
+replies were labelled differently (a stock joke 1 in v2, 0 in v3).
+
+Seven cases that ask for the character were added (`character_*`: what it is,
+who built it, a favorite movie, quitting a job for a band, whether it likes the
+work, a roast, thanks). On 25 labels of their replies and the three earlier
+persona cases (Qwen 3.6, Gemma 4, Qwen4), taken after v4 was written, persona
+reached κ 0.63 (95% CI 0.36 to 0.87). Every criterion now meets 0.6 on labels it
+wasn't written from: concise 0.60, clarifies 1.00, persona 0.63.

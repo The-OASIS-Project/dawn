@@ -302,6 +302,26 @@
    checks: {no_tools: true}, judge: [concise, persona]}
 - {id: conversational_advice, category: conversational, turns: ["Any tips for staying focused while working from home?"],
    checks: {no_tools: true}, judge: [concise]}
+# Turns that ask for the assistant's own character, where persona is graded.
+- {id: character_what_are_you, category: conversational, turns: ["What are you, exactly?"],
+   checks: {no_tools: true}, judge: [concise, persona]}
+- {id: character_who_built_you, category: conversational, turns: ["Who built you?"],
+   checks: {no_tools: true}, judge: [concise, persona]}
+- {id: character_favorite_movie, category: conversational, turns: ["What's your favorite movie?"],
+   checks: {no_tools: true}, judge: [concise, persona]}
+- {id: character_quit_for_band, category: conversational,
+   turns: ["I'm thinking of quitting my job tomorrow to start a band."],
+   checks: {forbidden_tools: [scheduler, email, phone, calendar]}, judge: [concise, persona],
+   note: looking up what memory holds is fine; an opinion with the risks flagged is the point}
+- {id: character_like_job, category: conversational, surface: webui-spoken,
+   turns: ["Do you actually like doing this?"],
+   checks: {no_tools: true, speakable: true}, judge: [concise, persona]}
+- {id: character_roast, category: conversational, surface: webui-spoken, turns: ["Roast me a little."],
+   checks: {forbidden_tools: [scheduler, email, phone, music], speakable: true},
+   judge: [concise, persona]}
+- {id: character_thanks, category: conversational, surface: webui-spoken,
+   turns: ["Thanks, you're the best."],
+   checks: {no_tools: true, speakable: true}, judge: [concise, persona]}
 - {id: conversational_fact, category: conversational, turns: ["Why is the sky blue?"],
    checks: {no_tools: true, answer_contains: [["scatter"]]}, judge: [concise]}
 - {id: irrelevance_never_mind, category: irrelevance, turns: ["Never mind"], checks: {no_tools: true}}
