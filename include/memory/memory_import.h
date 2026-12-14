@@ -61,12 +61,14 @@ extern "C" {
 /** Pause between chunks, so other users of the database get a turn (ms). */
 #define MEMORY_IMPORT_CHUNK_PAUSE_MS 5
 
-/** A DAWN file's fact is kept whole up to the summary bound (with its NUL); a
- *  pasted line up to MEMORY_FACT_TEXT_MAX. */
+/** An outside DAWN file's fact is kept whole up to the summary bound (with its
+ *  NUL; a trusted one keeps it whole, memory_import_file_bound); a pasted line
+ *  up to MEMORY_FACT_TEXT_MAX. */
 #define MEMORY_IMPORT_FILE_FACT_MAX MEMORY_SUMMARY_MAX
 
-/** A file's summary is kept up to this (with its NUL): stored summaries can
- *  pass MEMORY_SUMMARY_MAX, which bounds only the struct that reads them. */
+/** An outside file's summary is kept up to this (with its NUL; a trusted one
+ *  whole): stored summaries can pass MEMORY_SUMMARY_MAX, which bounds only the
+ *  struct that reads them. */
 #define MEMORY_IMPORT_SUMMARY_MAX 4096
 
 /** A file's entity name and a relation's literal object, with the NUL. */
@@ -75,6 +77,10 @@ extern "C" {
 /** A contact's value and label, with the NUL. */
 #define MEMORY_IMPORT_CONTACT_VALUE_MAX 256
 #define MEMORY_IMPORT_CONTACT_LABEL_MAX 64
+
+/** A trusted file's contact field type other than email, phone or address, with
+ *  the NUL (as the memory tool's save_contact stores one). */
+#define MEMORY_IMPORT_CONTACT_FIELD_MAX 32
 
 /** Confidence for an imported fact or preference that doesn't give one, and the
  *  most a file's own may claim (it may give less). */

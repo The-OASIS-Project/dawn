@@ -36,10 +36,7 @@
 #include "memory/memory_db_import_internal.h"
 #include "memory/memory_db_internal.h"
 #include "memory/memory_similarity.h"
-#include "utils/string_utils.h"
 
-/* First size of the export's fact list (it doubles as it fills). */
-#define EXPORT_FACTS_INITIAL 256
 /* First size of the import's forget-record list (likewise). */
 #define FORGOTTEN_TEXTS_INITIAL 16
 
@@ -570,79 +567,6 @@ int memory_db_import_fact_links(int user_id, const int64_t (*pairs)[2], int n) {
    }
    AUTH_DB_UNLOCK();
    return rc == MEMORY_DB_SUCCESS ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
-}
-
-/* What a memory export holds of a fact: the current facts the store treats as
- * current (its expiry guard, as the list and retrieval use: with expiry
- * switched off a fact past its expires_at is still current, and is carried
- * with it), not note glosses (their notes make them), each with its whole
- * text. */
-static const char EXPORT_FACTS_SQL[] =
-    "SELECT fact_text, confidence, source, created_at, COALESCE(expires_at, 0), origin, outside "
-    "FROM memory_facts WHERE user_id = ?1 AND note_doc_id IS NULL AND " MEMORY_FACT_LISTED_SQL(
-        "",
-        "?2") " ORDER BY confidence DESC, id";
-
-void memory_db_fact_export_free(memory_export_fact_t *facts, int count) {
-   for (int i = 0; facts && i < count; i++) {
-      free(facts[i].text);
-   }
-   free(facts);
-}
-
-int memory_db_fact_export_list(int user_id, memory_export_fact_t **out, int *count_out) {
-   *out = NULL;
-   *count_out = 0;
-   if (user_id <= 0) {
-      return MEMORY_DB_FAILURE;
-   }
-   memory_export_fact_t *facts = NULL;
-   int n = 0;
-   int cap = 0;
-   bool ok = true;
-   AUTH_DB_LOCK_OR_FAIL();
-   sqlite3_stmt *st = NULL;
-   int rc = sqlite3_prepare_v2(s_db.db, EXPORT_FACTS_SQL, -1, &st, NULL);
-   if (rc == SQLITE_OK) {
-      sqlite3_bind_int(st, 1, user_id);
-      sqlite3_bind_int64(st, 2, memory_db_fact_expiry_cutoff());
-   }
-   while (ok && rc == SQLITE_OK && (rc = sqlite3_step(st)) == SQLITE_ROW) {
-      if (n == cap) {
-         const int grown = cap ? cap * 2 : EXPORT_FACTS_INITIAL;
-         memory_export_fact_t *more = realloc(facts, (size_t)grown * sizeof(*more));
-         ok = more != NULL;
-         if (!ok) {
-            break;
-         }
-         facts = more;
-         cap = grown;
-      }
-      memory_export_fact_t *f = &facts[n];
-      memset(f, 0, sizeof(*f));
-      const char *text = (const char *)sqlite3_column_text(st, 0);
-      f->text = strdup(text ? text : "");
-      ok = f->text != NULL;
-      n += ok;
-      f->confidence = (float)sqlite3_column_double(st, 1);
-      const char *source = (const char *)sqlite3_column_text(st, 2);
-      safe_strscpy(f->source, source ? source : "");
-      f->created_at = sqlite3_column_int64(st, 3);
-      f->expires_at = sqlite3_column_int64(st, 4);
-      f->origin = sqlite3_column_int(st, 5);
-      f->outside = sqlite3_column_int(st, 6);
-      rc = SQLITE_OK;
-   }
-   sqlite3_finalize(st);
-   AUTH_DB_UNLOCK();
-   if (!ok || rc != SQLITE_DONE) {
-      OLOG_ERROR("memory_db: reading facts to export for user %d failed", user_id);
-      memory_db_fact_export_free(facts, n);
-      return MEMORY_DB_FAILURE;
-   }
-   *out = facts;
-   *count_out = n;
-   return MEMORY_DB_SUCCESS;
 }
 
 void memory_db_forgotten_texts_free(memory_forgotten_text_t *items, int count) {

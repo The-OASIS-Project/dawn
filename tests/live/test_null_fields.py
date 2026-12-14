@@ -102,7 +102,9 @@ class TestNullFields(LiveTestCase):
         self.refused("delete_all_memories", {"confirm": None})
 
     def test_export_memories_null_format(self):
-        self.ask("export_memories", {"format": None}, "export_memories_response")
+        # Retired request (an export is a download): refused, telling the page to reload.
+        reply = self.refused("export_memories", {"format": None})
+        self.assertIn("reload", reply.get("error", "").lower())
 
     def test_import_memories_null_format(self):
         # Retired request (an import is an upload): refused, telling the page to reload.

@@ -16,267 +16,535 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Memory export: the user's memories as DAWN's own JSON file (version 1) or
- * as a plain list, read whole (a fact's full text, not memory_fact_t's 511
- * bytes) so that importing it back into the same store adds nothing.
+ * Memory export: the user's memories as DAWN's complete file (JSON, version
+ * 2) or as a plain list, written from one snapshot (memory_db_export.c) with
+ * no lock held, row by row, each text whole.  The version 2 file is exactly
+ * what memory_import_parse_v2.c reads: one row per line, entities, facts
+ * (current, then history), preferences, summaries, relations, contacts.
  */
 
 #include "memory/memory_export.h"
 
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
+#include <locale.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
-#include "core/strbuf.h"
+#include "config/dawn_config.h"
+#include "dawn_error.h"
+#include "logging.h"
 #include "memory/memory_db.h"
-#include "memory/memory_db_import.h"
+#include "memory/memory_db_export.h"
+#include "memory/memory_import.h"
 
-/* Everything an export holds, each list read whole. */
+/* Bytes gathered before each write(2). */
+#define OUT_BUFFER_SIZE (64u * 1024u)
+/* Room for one number with its key ("\"superseded_at\":-9223372036854775808"). */
+#define NUMBER_MAX 64
+/* Shortest-first digits that bring a float confidence back exactly. */
+#define CONFIDENCE_DIGITS_MIN 6
+#define CONFIDENCE_DIGITS_MAX 9
+/* Temporary export files: "export-u<id>-XXXXXX". */
+#define TEMP_PREFIX "export-"
+
 typedef struct {
-   memory_export_fact_t *facts; /* whole texts, no note glosses */
-   int fact_count;
-   memory_preference_t *prefs;
-   int pref_count;
-   memory_entity_t *entities;
-   int entity_count;
-   memory_card_relation_t *rels; /* Outgoing, sorted by card id */
-   int rel_count;
-} export_set_t;
+   int fd;
+   size_t n;
+   bool failed;
+   char buf[OUT_BUFFER_SIZE];
+} out_t;
 
-static void export_set_free(export_set_t *set) {
-   memory_db_fact_export_free(set->facts, set->fact_count);
-   free(set->prefs);
-   free(set->entities);
-   free(set->rels);
-   memset(set, 0, sizeof(*set));
+static void out_flush(out_t *o) {
+   size_t at = 0;
+   while (!o->failed && at < o->n) {
+      const ssize_t w = write(o->fd, o->buf + at, o->n - at);
+      if (w < 0 && errno == EINTR) {
+         continue;
+      }
+      if (w <= 0) {
+         o->failed = true;
+         break;
+      }
+      at += (size_t)w;
+   }
+   o->n = 0;
 }
 
-/* The first of @p rows (sorted by card id) at or after @p card. */
-static int first_card_row(const memory_card_relation_t *rows, int n, int64_t card) {
-   int lo = 0;
-   int hi = n;
-   while (lo < hi) {
-      const int mid = lo + (hi - lo) / 2;
-      if (rows[mid].card_id < card) {
-         lo = mid + 1;
+static void out_put(out_t *o, const char *data, size_t len) {
+   while (len > 0 && !o->failed) {
+      if (o->n == sizeof(o->buf)) {
+         out_flush(o);
+      }
+      const size_t room = sizeof(o->buf) - o->n;
+      const size_t take = len < room ? len : room;
+      memcpy(o->buf + o->n, data, take);
+      o->n += take;
+      data += take;
+      len -= take;
+   }
+}
+
+static void out_str(out_t *o, const char *s) {
+   out_put(o, s, strlen(s));
+}
+
+/* @p s as a JSON string: quotes, backslashes and control bytes escaped, every
+ * other byte as stored (UTF-8 passes through). */
+static void out_json_str(out_t *o, const char *s) {
+   out_put(o, "\"", 1);
+   const char *run = s;
+   for (const char *c = s; *c; c++) {
+      const unsigned char b = (unsigned char)*c;
+      if (b >= 0x20 && b != '"' && b != '\\') {
+         continue;
+      }
+      out_put(o, run, (size_t)(c - run));
+      run = c + 1;
+      char esc[8];
+      switch (b) {
+         case '"':
+            out_put(o, "\\\"", 2);
+            break;
+         case '\\':
+            out_put(o, "\\\\", 2);
+            break;
+         case '\n':
+            out_put(o, "\\n", 2);
+            break;
+         case '\r':
+            out_put(o, "\\r", 2);
+            break;
+         case '\t':
+            out_put(o, "\\t", 2);
+            break;
+         default:
+            snprintf(esc, sizeof(esc), "\\u%04x", b);
+            out_put(o, esc, 6);
+            break;
+      }
+   }
+   out_put(o, run, strlen(run));
+   out_put(o, "\"", 1);
+}
+
+/* ,"key":"value": a field after the row's first. */
+static void field_str(out_t *o, const char *key, const char *value) {
+   out_put(o, ",\"", 2);
+   out_str(o, key);
+   out_put(o, "\":", 2);
+   out_json_str(o, value);
+}
+
+static void field_int(out_t *o, const char *key, int64_t value) {
+   char num[NUMBER_MAX];
+   const int len = snprintf(num, sizeof(num), ",\"%s\":%lld", key, (long long)value);
+   out_put(o, num, (size_t)len);
+}
+
+/* An optional number: left out when 0. */
+static void field_opt(out_t *o, const char *key, int64_t value) {
+   if (value != 0) {
+      field_int(o, key, value);
+   }
+}
+
+/* @p num with the locale's decimal point (a comma in some: TUI start-up sets
+ * the user's locale) written as JSON's '.'. */
+static void json_decimal_point(char *num) {
+   const char *dp = localeconv()->decimal_point;
+   const size_t n = dp ? strlen(dp) : 0;
+   char *at = n > 0 && strcmp(dp, ".") != 0 ? strstr(num, dp) : NULL;
+   if (at) {
+      *at = '.';
+      memmove(at + 1, at + n, strlen(at + n) + 1);
+   }
+}
+
+/* A confidence as the float the store's readers hold (the nightly decay
+ * leaves a double product), in as few digits as bring that float back ("0.95",
+ * not 0.949999988079071), so a file reads as written and a restored store
+ * writes the same file. */
+static void field_confidence(out_t *o, double value) {
+   const float f = isfinite(value) ? (float)value : 0.0f; /* "nan" isn't JSON */
+   char num[NUMBER_MAX];
+   int digits = CONFIDENCE_DIGITS_MIN;
+   for (; digits < CONFIDENCE_DIGITS_MAX; digits++) {
+      snprintf(num, sizeof(num), "%.*g", digits, (double)f);
+      if ((float)strtod(num, NULL) == f) { /* both in the process's locale */
+         break;
+      }
+   }
+   snprintf(num, sizeof(num), "%.*g", digits, (double)f);
+   json_decimal_point(num);
+   out_str(o, ",\"confidence\":");
+   out_str(o, num);
+}
+
+/* Opens row @p i of a list: "{" after a line break, a comma before all but
+ * the first.  The row's first field is written by the caller without its
+ * leading comma. */
+static void row_open(out_t *o, int i) {
+   out_str(o, i ? ",\n{" : "\n{");
+}
+
+static void list_open(out_t *o, const char *name) {
+   out_put(o, ",\n\"", 3);
+   out_str(o, name);
+   out_put(o, "\":[", 3);
+}
+
+static void write_entities(out_t *o, const memory_export_snapshot_t *s) {
+   list_open(o, "entities");
+   for (int i = 0; i < s->entity_count; i++) {
+      const memory_export_entity_t *e = &s->entities[i];
+      row_open(o, i);
+      char num[NUMBER_MAX];
+      out_put(o, num, (size_t)snprintf(num, sizeof(num), "\"id\":%lld", (long long)e->id));
+      field_str(o, "name", e->name);
+      field_str(o, "entity_type", e->entity_type);
+      field_int(o, "first_seen", e->first_seen);
+      field_opt(o, "last_seen", e->last_seen);
+      field_int(o, "mention_count", e->mention_count);
+      field_opt(o, "alias_of", e->alias_of);
+      if (e->is_user_self) {
+         out_str(o, ",\"is_user_self\":true");
+      }
+      out_put(o, "}", 1);
+   }
+   out_put(o, "]", 1);
+}
+
+static void write_facts(out_t *o, const memory_export_snapshot_t *s) {
+   list_open(o, "facts");
+   for (int i = 0; i < s->fact_count; i++) {
+      const memory_export_fact_t *f = &s->facts[i];
+      row_open(o, i);
+      char num[NUMBER_MAX];
+      out_put(o, num, (size_t)snprintf(num, sizeof(num), "\"id\":%lld", (long long)f->id));
+      field_str(o, "fact_text", f->text);
+      field_confidence(o, f->confidence);
+      field_str(o, "source", f->source);
+      field_int(o, "origin", f->origin);
+      field_int(o, "outside", f->outside);
+      field_int(o, "created_at", f->created_at);
+      field_opt(o, "expires_at", f->expires_at);
+      field_opt(o, "subject", f->subject);
+      if (f->superseded_by) {
+         field_int(o, "superseded_by", f->superseded_by);
+         field_opt(o, "superseded_kind", f->superseded_kind);
+         field_opt(o, "superseded_at", f->superseded_at);
+      }
+      field_opt(o, "merged_from", f->merged_from);
+      out_put(o, "}", 1);
+   }
+   out_put(o, "]", 1);
+}
+
+static void write_prefs(out_t *o, const memory_export_snapshot_t *s) {
+   list_open(o, "preferences");
+   for (int i = 0; i < s->pref_count; i++) {
+      const memory_export_pref_t *p = &s->prefs[i];
+      row_open(o, i);
+      out_put(o, "\"category\":", 11);
+      out_json_str(o, p->category);
+      field_str(o, "value", p->value);
+      field_confidence(o, p->confidence);
+      field_str(o, "source", p->source);
+      field_int(o, "created_at", p->created_at);
+      field_opt(o, "updated_at", p->updated_at);
+      field_int(o, "reinforcement_count", p->reinforcement_count);
+      field_int(o, "outside", p->outside);
+      out_put(o, "}", 1);
+   }
+   out_put(o, "]", 1);
+}
+
+static void write_summaries(out_t *o, const memory_export_snapshot_t *s) {
+   list_open(o, "summaries");
+   for (int i = 0; i < s->summary_count; i++) {
+      const memory_export_summary_t *m = &s->summaries[i];
+      row_open(o, i);
+      out_put(o, "\"summary\":", 10);
+      out_json_str(o, m->summary);
+      if (m->topics) {
+         field_str(o, "topics", m->topics);
+      }
+      if (m->sentiment) {
+         field_str(o, "sentiment", m->sentiment);
+      }
+      field_int(o, "created_at", m->created_at);
+      field_opt(o, "message_count", m->message_count);
+      field_opt(o, "duration_seconds", m->duration_seconds);
+      out_str(o, m->consolidated ? ",\"consolidated\":true" : ",\"consolidated\":false");
+      field_int(o, "outside", m->outside);
+      out_put(o, "}", 1);
+   }
+   out_put(o, "]", 1);
+}
+
+static void write_relations(out_t *o, const memory_export_snapshot_t *s) {
+   list_open(o, "relations");
+   for (int i = 0; i < s->relation_count; i++) {
+      const memory_export_relation_t *r = &s->relations[i];
+      row_open(o, i);
+      char num[NUMBER_MAX];
+      if (r->subject) {
+         out_put(o, num,
+                 (size_t)snprintf(num, sizeof(num), "\"subject\":%lld,", (long long)r->subject));
+      }
+      out_put(o, "\"relation\":", 11);
+      out_json_str(o, r->relation);
+      if (r->object) {
+         field_int(o, "object", r->object);
+      } else if (r->value) {
+         field_str(o, "value", r->value);
+      }
+      field_opt(o, "fact", r->fact);
+      field_confidence(o, r->confidence);
+      field_int(o, "mention_count", r->mention_count);
+      field_int(o, "created_at", r->created_at);
+      field_opt(o, "valid_from", r->valid_from);
+      field_opt(o, "valid_to", r->valid_to);
+      field_opt(o, "closed_by", r->closed_by);
+      field_opt(o, "merged_from_fact", r->merged_from_fact);
+      field_int(o, "outside", r->outside);
+      out_put(o, "}", 1);
+   }
+   out_put(o, "]", 1);
+}
+
+static void write_contacts(out_t *o, const memory_export_snapshot_t *s) {
+   list_open(o, "contacts");
+   for (int i = 0; i < s->contact_count; i++) {
+      const memory_export_contact_t *c = &s->contacts[i];
+      row_open(o, i);
+      char num[NUMBER_MAX];
+      if (c->entity) {
+         out_put(o, num,
+                 (size_t)snprintf(num, sizeof(num), "\"entity\":%lld,", (long long)c->entity));
+      }
+      out_put(o, "\"field_type\":", 13);
+      out_json_str(o, c->field_type);
+      field_str(o, "value", c->value);
+      field_str(o, "label", c->label);
+      field_int(o, "created_at", c->created_at);
+      out_put(o, "}", 1);
+   }
+   out_put(o, "]", 1);
+}
+
+static void write_json(out_t *o, const memory_export_snapshot_t *s) {
+   char head[NUMBER_MAX * 2];
+   const int len = snprintf(head, sizeof(head),
+                            "{\"format\":\"dawn_memory\",\"version\":%d,\"exported_at\":%lld",
+                            MEMORY_EXPORT_VERSION, (long long)time(NULL));
+   out_put(o, head, (size_t)len);
+   write_entities(o, s);
+   write_facts(o, s);
+   write_prefs(o, s);
+   write_summaries(o, s);
+   write_relations(o, s);
+   write_contacts(o, s);
+   out_put(o, "}\n", 2);
+}
+
+/* @p s on one line (a line break as a space): the text export is one memory
+ * per line, and its import reads it so. */
+static void out_one_line(out_t *o, const char *s) {
+   for (const char *c = s; *c; c++) {
+      const char b = *c == '\n' || *c == '\r' ? ' ' : *c;
+      out_put(o, &b, 1);
+   }
+}
+
+/* Current facts, most confident first (the order the text export always had). */
+static int cmp_confidence(const void *a, const void *b) {
+   const memory_export_fact_t *x = *(const memory_export_fact_t *const *)a;
+   const memory_export_fact_t *y = *(const memory_export_fact_t *const *)b;
+   if (x->confidence != y->confidence) {
+      return x->confidence > y->confidence ? -1 : 1;
+   }
+   return (x->id > y->id) - (x->id < y->id);
+}
+
+static bool write_text(out_t *o, const memory_export_snapshot_t *s) {
+   const int n = s->current_count;
+   const memory_export_fact_t **order = malloc((size_t)(n > 0 ? n : 1) * sizeof(*order));
+   if (!order) {
+      return false;
+   }
+   for (int i = 0; i < n; i++) {
+      order[i] = &s->facts[i];
+   }
+   qsort(order, (size_t)n, sizeof(*order), cmp_confidence);
+   out_str(o, MEMORY_EXPORT_TEXT_TITLE "\n\n");
+   if (n > 0) {
+      out_str(o, "## Facts\n");
+      for (int i = 0; i < n; i++) {
+         out_put(o, "- ", 2);
+         out_one_line(o, order[i]->text);
+         out_put(o, "\n", 1);
+      }
+      out_put(o, "\n", 1);
+   }
+   free(order);
+   if (s->pref_count > 0) {
+      out_str(o, "## Preferences\n");
+      for (int i = 0; i < s->pref_count; i++) {
+         out_put(o, "- ", 2);
+         out_one_line(o, s->prefs[i].category);
+         out_put(o, ": ", 2);
+         out_one_line(o, s->prefs[i].value);
+         out_put(o, "\n", 1);
+      }
+   }
+   return true;
+}
+
+int memory_export_write(int user_id,
+                        memory_export_format_t format,
+                        int fd,
+                        memory_export_counts_t *counts) {
+   if (counts) {
+      memset(counts, 0, sizeof(*counts));
+   }
+   memory_export_snapshot_t snap;
+   if (memory_db_export_snapshot(user_id, &snap) != MEMORY_DB_SUCCESS) {
+      return FAILURE;
+   }
+   out_t *o = malloc(sizeof(*o));
+   bool ok = o != NULL;
+   if (ok) {
+      o->fd = fd;
+      o->n = 0;
+      o->failed = false;
+      if (format == MEMORY_EXPORT_TEXT) {
+         ok = write_text(o, &snap);
       } else {
-         hi = mid;
+         write_json(o, &snap);
       }
+      out_flush(o);
+      ok = ok && !o->failed;
    }
-   return lo;
+   free(o);
+   if (ok && counts) {
+      const bool text = format == MEMORY_EXPORT_TEXT;
+      counts->facts = text ? snap.current_count : snap.fact_count;
+      counts->preferences = snap.pref_count;
+      counts->entities = text ? 0 : snap.entity_count;
+      counts->summaries = text ? 0 : snap.summary_count;
+      counts->relations = text ? 0 : snap.relation_count;
+      counts->contacts = text ? 0 : snap.contact_count;
+   }
+   memory_db_export_snapshot_free(&snap);
+   if (!ok) {
+      OLOG_ERROR("memory_export: writing user %d's export failed", user_id);
+   }
+   return ok ? SUCCESS : FAILURE;
 }
 
-/* The facts are read as they are stored (whole, any number).  The other lists
- * are sized from the stored counts plus one: a list that fills it grew between
- * the two reads, and the export fails rather than leave rows out of a file the
- * user keeps.  Returns NULL, or the error to send. */
-static const char *export_set_load(int user_id, bool with_graph, export_set_t *set) {
-   memset(set, 0, sizeof(*set));
-   memory_stats_t stats;
-   if (memory_db_get_stats(user_id, &stats) != MEMORY_DB_SUCCESS) {
-      return "Failed to read memories";
+/* <data_dir>/memory-exports into @p out, made (0700) when missing and
+ * @p make (else false when missing). */
+static bool export_dir(char *out, size_t size, bool make) {
+   const char *data = g_config.paths.data_dir_resolved;
+   if (!data[0]) {
+      OLOG_ERROR("memory_export: no data directory");
+      return false;
    }
-   const int pref_max = stats.pref_count + 1;
-   const int entity_max = with_graph ? stats.entity_count + 1 : 0;
-   set->prefs = calloc((size_t)pref_max, sizeof(memory_preference_t));
-   set->entities = with_graph ? calloc((size_t)entity_max, sizeof(memory_entity_t)) : NULL;
-   if (!set->prefs || (with_graph && !set->entities)) {
-      export_set_free(set);
-      return "Memory allocation failed";
+   const int len = snprintf(out, size, "%s/" MEMORY_EXPORT_DIR_NAME, data);
+   if (len < 0 || (size_t)len >= size) {
+      return false;
    }
-
-   if (memory_db_fact_export_list(user_id, &set->facts, &set->fact_count) != MEMORY_DB_SUCCESS ||
-       memory_db_pref_list(user_id, set->prefs, pref_max, 0, &set->pref_count) !=
-           MEMORY_DB_SUCCESS ||
-       (with_graph && memory_db_entity_list(user_id, set->entities, entity_max, 0,
-                                            &set->entity_count) != MEMORY_DB_SUCCESS)) {
-      export_set_free(set);
-      return "Failed to read memories";
+   if (!make) {
+      struct stat st;
+      return stat(out, &st) == 0 && S_ISDIR(st.st_mode);
    }
-   if (set->pref_count == pref_max || (with_graph && set->entity_count == entity_max)) {
-      export_set_free(set);
-      return "Memories changed during the export; try again";
+   if (mkdir(out, 0700) != 0 && errno != EEXIST) {
+      OLOG_ERROR("memory_export: can't make %s: %s", out, strerror(errno));
+      return false;
    }
-   if (!with_graph || set->entity_count == 0) {
-      return NULL;
+   /* A directory someone made wider than ours is narrowed to ours. */
+   struct stat st;
+   if (stat(out, &st) != 0 || !S_ISDIR(st.st_mode) ||
+       ((st.st_mode & 0077) != 0 && chmod(out, 0700) != 0)) {
+      OLOG_ERROR("memory_export: %s isn't a private directory", out);
+      return false;
    }
-
-   int64_t *ids = malloc((size_t)set->entity_count * sizeof(int64_t));
-   if (!ids) {
-      export_set_free(set);
-      return "Memory allocation failed";
-   }
-   for (int i = 0; i < set->entity_count; i++) {
-      ids[i] = set->entities[i].id;
-   }
-   const int rc = memory_db_relation_list_for_entities(user_id, ids, set->entity_count, 0, false,
-                                                       &set->rels, &set->rel_count);
-   free(ids);
-   if (rc != MEMORY_DB_SUCCESS) {
-      export_set_free(set);
-      return "Failed to read memories";
-   }
-   return NULL;
+   return true;
 }
 
-/* @p text on one line (a line break as a space): the text export is one
- * memory per line, and its import reads it so. */
-static void one_line(char *text) {
-   for (char *c = text; *c; c++) {
-      if (*c == '\n' || *c == '\r') {
-         *c = ' ';
-      }
+int memory_export_temp_file(int user_id,
+                            memory_export_format_t format,
+                            char *path,
+                            size_t size,
+                            memory_export_counts_t *counts) {
+   char dir[CONFIG_PATH_MAX];
+   if (user_id <= 0 || !export_dir(dir, sizeof(dir), true)) {
+      return FAILURE;
    }
+   const int len = snprintf(path, size, "%s/" TEMP_PREFIX "u%d-XXXXXX", dir, user_id);
+   if (len < 0 || (size_t)len >= size) {
+      return FAILURE;
+   }
+   const int fd = mkstemp(path); /* 0600 */
+   if (fd < 0) {
+      OLOG_ERROR("memory_export: can't make a file in %s: %s", dir, strerror(errno));
+      return FAILURE;
+   }
+   memory_export_counts_t written = { 0 };
+   int rc = memory_export_write(user_id, format, fd, &written);
+   if (counts) {
+      *counts = written;
+   }
+   struct stat st;
+   const long long rows = (long long)written.facts + written.preferences + written.entities +
+                          written.summaries + written.relations + written.contacts;
+   if (rc == SUCCESS && fstat(fd, &st) == 0 &&
+       (st.st_size > (off_t)MEMORY_IMPORT_MAX_BYTES || rows > MEMORY_IMPORT_MAX_ROWS)) {
+      /* Still written whole: a backup is never cut. */
+      OLOG_WARNING("memory_export: user %d's export (%lld bytes, %lld rows) is past what an "
+                   "import reads (%u bytes, %d rows)",
+                   user_id, (long long)st.st_size, rows, MEMORY_IMPORT_MAX_BYTES,
+                   MEMORY_IMPORT_MAX_ROWS);
+   }
+   if (close(fd) != 0) {
+      rc = FAILURE;
+   }
+   if (rc != SUCCESS) {
+      unlink(path);
+   }
+   return rc;
 }
 
-void memory_export_fill(int user_id, bool as_text, json_object *resp_payload) {
-   export_set_t set;
-   const char *load_err = export_set_load(user_id, !as_text, &set);
-   if (load_err) {
-      json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
-      json_object_object_add(resp_payload, "error", json_object_new_string(load_err));
+void memory_export_sweep(void) {
+   char dir[CONFIG_PATH_MAX];
+   if (!export_dir(dir, sizeof(dir), false)) {
       return;
    }
-   const memory_export_fact_t *facts = set.facts;
-   const int fact_count = set.fact_count;
-   const memory_preference_t *prefs = set.prefs;
-   const int pref_count = set.pref_count;
-
-   if (as_text) {
-      /* --- Human-readable text export --- */
-      /* Build text output: one line per memory, sized exactly from the
-       * loaded rows (headers and line framing included), so the whole store
-       * fits in one allocation and no fixed cap cuts a large one off.  Each
-       * term is bounded by its field's array size, so the sum can't wrap. */
-      size_t need = 64;
-      for (int i = 0; i < fact_count; i++) {
-         need += strlen(facts[i].text) + 3;
-      }
-      for (int i = 0; i < pref_count; i++) {
-         need += strlen(prefs[i].category) + strlen(prefs[i].value) + 5;
-      }
-      strbuf_t sb;
-      strbuf_init_with_max(&sb, need, need);
-
-      strbuf_append(&sb, MEMORY_EXPORT_TEXT_TITLE "\n\n");
-
-      if (fact_count > 0) {
-         strbuf_append(&sb, "## Facts\n");
-         for (int i = 0; i < fact_count; i++) {
-            one_line(set.facts[i].text);
-            if (strbuf_appendf(&sb, "- %s\n", facts[i].text) < 0)
-               break;
-         }
-         strbuf_append(&sb, "\n");
-      }
-
-      if (pref_count > 0) {
-         strbuf_append(&sb, "## Preferences\n");
-         for (int i = 0; i < pref_count; i++) {
-            one_line(set.prefs[i].category);
-            one_line(set.prefs[i].value);
-            if (strbuf_appendf(&sb, "- %s: %s\n", prefs[i].category, prefs[i].value) < 0)
-               break;
-         }
-      }
-
-      const char *text_err = NULL;
-      char *text_buf = NULL;
-      if (strbuf_oom(&sb)) {
-         strbuf_free(&sb);
-         text_err = "Memory allocation failed";
-      } else if (!(text_buf = strbuf_steal(&sb))) {
-         text_err = "Memory allocation failed";
-      }
-
-      if (text_err) {
-         json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
-         json_object_object_add(resp_payload, "error", json_object_new_string(text_err));
-      } else {
-         json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
-         json_object_object_add(resp_payload, "format", json_object_new_string("text"));
-         json_object_object_add(resp_payload, "data", json_object_new_string(text_buf));
-         json_object_object_add(resp_payload, "fact_count", json_object_new_int(fact_count));
-         json_object_object_add(resp_payload, "pref_count", json_object_new_int(pref_count));
-      }
-      free(text_buf);
-
-   } else {
-      /* --- DAWN JSON export --- */
-      const memory_entity_t *entities = set.entities;
-      const int entity_count = set.entity_count;
-
-      /* Build export JSON */
-      json_object *export_obj = json_object_new_object();
-      json_object_object_add(export_obj, "version", json_object_new_int(1));
-      json_object_object_add(export_obj, "format", json_object_new_string("dawn_memory"));
-      json_object_object_add(export_obj, "exported_at", json_object_new_int64((int64_t)time(NULL)));
-
-      /* Facts array */
-      json_object *facts_arr = json_object_new_array();
-      for (int i = 0; i < fact_count; i++) {
-         json_object *f = json_object_new_object();
-         json_object_object_add(f, "fact_text", json_object_new_string(facts[i].text));
-         json_object_object_add(f, "confidence", json_object_new_double(facts[i].confidence));
-         json_object_object_add(f, "source", json_object_new_string(facts[i].source));
-         json_object_object_add(f, "created_at", json_object_new_int64(facts[i].created_at));
-         json_object_object_add(f, "origin", json_object_new_int(facts[i].origin));
-         json_object_object_add(f, "outside", json_object_new_int(facts[i].outside));
-         if (facts[i].expires_at > 0) {
-            json_object_object_add(f, "expires_at", json_object_new_int64(facts[i].expires_at));
-         }
-         json_object_array_add(facts_arr, f);
-      }
-      json_object_object_add(export_obj, "facts", facts_arr);
-
-      /* Preferences array */
-      json_object *prefs_arr = json_object_new_array();
-      for (int i = 0; i < pref_count; i++) {
-         json_object *p = json_object_new_object();
-         json_object_object_add(p, "category", json_object_new_string(prefs[i].category));
-         json_object_object_add(p, "value", json_object_new_string(prefs[i].value));
-         json_object_object_add(p, "confidence", json_object_new_double(prefs[i].confidence));
-         json_object_object_add(p, "source", json_object_new_string(prefs[i].source));
-         json_object_object_add(p, "created_at", json_object_new_int64(prefs[i].created_at));
-         json_object_object_add(p, "outside", json_object_new_int(prefs[i].outside));
-         json_object_array_add(prefs_arr, p);
-      }
-      json_object_object_add(export_obj, "preferences", prefs_arr);
-
-      /* Entities array */
-      json_object *entities_arr = json_object_new_array();
-      for (int i = 0; i < entity_count; i++) {
-         json_object *e = json_object_new_object();
-         json_object_object_add(e, "name", json_object_new_string(entities[i].name));
-         json_object_object_add(e, "entity_type", json_object_new_string(entities[i].entity_type));
-         json_object_object_add(e, "mention_count", json_object_new_int(entities[i].mention_count));
-         json_object_object_add(e, "first_seen", json_object_new_int64(entities[i].first_seen));
-
-         /* Its card's outgoing relations, aliases' included (an alias
-          * entity's own list is empty: its rows belong to its canonical). */
-         json_object *rels_arr = json_object_new_array();
-         for (int r = first_card_row(set.rels, set.rel_count, entities[i].id);
-              r < set.rel_count && set.rels[r].card_id == entities[i].id; r++) {
-            const memory_relation_t *row = &set.rels[r].rel;
-            json_object *rel = json_object_new_object();
-            json_object_object_add(rel, "relation", json_object_new_string(row->relation));
-            json_object_object_add(rel, "object_name", json_object_new_string(row->object_name));
-            json_object_object_add(rel, "confidence", json_object_new_double(row->confidence));
-            json_object_object_add(rel, "mention_count", json_object_new_int(row->mention_count));
-            json_object_array_add(rels_arr, rel);
-         }
-         json_object_object_add(e, "relations", rels_arr);
-
-         json_object_array_add(entities_arr, e);
-      }
-      json_object_object_add(export_obj, "entities", entities_arr);
-
-      json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
-      json_object_object_add(resp_payload, "format", json_object_new_string("json"));
-      json_object_object_add(resp_payload, "data", export_obj);
-      json_object_object_add(resp_payload, "fact_count", json_object_new_int(fact_count));
-      json_object_object_add(resp_payload, "pref_count", json_object_new_int(pref_count));
-      json_object_object_add(resp_payload, "entity_count", json_object_new_int(entity_count));
+   DIR *d = opendir(dir);
+   if (!d) {
+      return;
    }
-   export_set_free(&set);
+   const struct dirent *ent;
+   while ((ent = readdir(d)) != NULL) {
+      if (strncmp(ent->d_name, TEMP_PREFIX, strlen(TEMP_PREFIX)) != 0) {
+         continue;
+      }
+      char path[CONFIG_PATH_MAX + NAME_MAX + 2];
+      snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
+      struct stat st;
+      if (lstat(path, &st) == 0 && S_ISREG(st.st_mode) && unlink(path) == 0) {
+         OLOG_INFO("memory_export: removed a leftover export file");
+      }
+   }
+   closedir(d);
 }

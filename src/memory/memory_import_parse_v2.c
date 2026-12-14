@@ -128,7 +128,8 @@ static bool parse_entity(memory_import_state_t *imp, json_object *item, int64_t 
    }
    x->file_id = json_ref(item, "id");
    x->refs[MEMORY_IMPORT_REF_ALIAS] = json_ref(item, "alias_of");
-   x->text = memory_import_bounded_copy(name, MEMORY_IMPORT_NAME_MAX, &x->shortened);
+   x->text = memory_import_bounded_copy(name, memory_import_file_bound(imp, MEMORY_IMPORT_NAME_MAX),
+                                        &x->shortened);
    char canonical[MEMORY_ENTITY_NAME_MAX];
    canonical[0] = '\0';
    if (x->text) {
@@ -149,6 +150,12 @@ static bool parse_entity(memory_import_state_t *imp, json_object *item, int64_t 
    e->first_seen = first > 0 ? first : now;
    e->last_seen = last >= e->first_seen ? last : e->first_seen;
    e->mention_count = file_count(imp, item, "mention_count");
+   if (imp->trust) {
+      /* The user's own backup, as stored: a row the store seeded (the user's
+       * own entity) has no mention and was never seen. */
+      e->mention_count = json_count(item, "mention_count", 0, 1);
+      e->last_seen = last == 0 ? 0 : e->last_seen;
+   }
    e->is_self = json_true(item, "is_user_self");
    row->created_at = e->first_seen;
    if (refs_bad(x)) {
@@ -223,7 +230,9 @@ static bool parse_summary(memory_import_state_t *imp, json_object *item, int64_t
       return true;
    }
    memory_import_parse_common(imp, i, item, now);
-   x->text = memory_import_bounded_copy(text, MEMORY_IMPORT_SUMMARY_MAX, &x->shortened);
+   x->text = memory_import_bounded_copy(text,
+                                        memory_import_file_bound(imp, MEMORY_IMPORT_SUMMARY_MAX),
+                                        &x->shortened);
    if (x->shortened) {
       /* Also matched as given: the store keeps a summary whole. */
       x->fold_full = strdup(text);
@@ -285,7 +294,8 @@ static bool parse_relation(memory_import_state_t *imp, json_object *item, int64_
    memory_db_import_relation_t *r = &row->relation;
    r->relation = x->category;
    if (x->refs[MEMORY_IMPORT_REF_OBJECT] == 0) {
-      if (!bounded_field(x, item, "value", MEMORY_IMPORT_NAME_MAX, &x->text)) {
+      if (!bounded_field(x, item, "value", memory_import_file_bound(imp, MEMORY_IMPORT_NAME_MAX),
+                         &x->text)) {
          return false;
       }
       if (!x->text || !x->text[0]) {
@@ -328,7 +338,18 @@ static bool parse_contact(memory_import_state_t *imp, json_object *item, int64_t
    memory_db_import_row_t *row = &imp->rows[i];
    memory_import_row_extra_t *x = &imp->extra[i];
    const bool is_obj = json_object_is_type(item, json_type_object);
-   const char *field = is_obj ? contact_field(memory_import_json_str(item, "field_type")) : NULL;
+   const char *raw_field = is_obj ? memory_import_json_str(item, "field_type") : NULL;
+   const char *field = contact_field(raw_field);
+   if (!field && imp->trust && raw_field && raw_field[0] &&
+       strlen(raw_field) < MEMORY_IMPORT_CONTACT_FIELD_MAX) {
+      /* The user's own backup: a field the model's save_contact stored (fax,
+       * ...), kept as it is. */
+      x->category = strdup(raw_field);
+      if (!x->category) {
+         return false;
+      }
+      field = x->category;
+   }
    const char *value = is_obj ? memory_import_json_str(item, "value") : NULL;
    if (!field || !value || !value[0]) {
       row->outcome = MEMORY_IMPORT_INVALID;
