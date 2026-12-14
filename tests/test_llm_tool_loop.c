@@ -58,6 +58,8 @@
 #define TEST_NOTE "Last step: save what you found."
 /* Input tokens each provider call adds to the session's total. */
 #define TEST_TOKENS_PER_CALL 100
+#define TEST_THINK_MS 3250   /* a reasoning time the stream measured */
+#define TEST_THINK_TOKENS 42 /* a reasoning token count with no text */
 
 /* The calls a scripted reply can make. */
 #define TOOL_LOOKUP "lookup" /* fetch kind */
@@ -89,6 +91,12 @@ static char s_batch_args[LLM_TOOLS_ARGS_LEN]; /* the last batch's first call */
 static int s_last_error;
 static bool s_quiet;
 static int s_cache_iteration;
+/* The reasoning the provider's first reply carries, and the saved reasoning JSON
+ * the turn wrote for it (NULL = none). */
+static const char *s_think_text;
+static int s_think_ms;
+static int s_think_tokens;
+static struct json_object *s_saved_reasoning;
 
 /* ── the scripted provider ───────────────────────────────────────────────── */
 
@@ -140,6 +148,11 @@ static int scripted_provider(struct json_object *history,
       return 0;
    }
    const int step = call + 1;
+   if (call == 0) {
+      result->thinking_content = s_think_text ? strdup(s_think_text) : NULL;
+      result->thinking_ms = s_think_ms;
+      result->reasoning_tokens = s_think_tokens;
+   }
    if (s_script == SCRIPT_TEXT_AT && step == s_at) {
       result->text = strdup("Done");
       return 0;
@@ -288,9 +301,10 @@ void llm_tool_history_persist(struct session *s,
    (void)s;
    (void)history;
    (void)before_len;
-   (void)reasoning_json;
-   (void)iteration;
    (void)results;
+   if (iteration == 0 && reasoning_json) {
+      s_saved_reasoning = json_tokener_parse(reasoning_json);
+   }
 }
 
 struct json_object *llm_tool_history_blocks_as_run(const llm_tool_response_t *response,
@@ -620,12 +634,18 @@ void setUp(void) {
    memset(s_flag_in_batch, 0, sizeof(s_flag_in_batch));
    s_prev_args[0] = '\0';
    s_batch_args[0] = '\0';
+   s_think_text = NULL;
+   s_think_ms = 0;
+   s_think_tokens = 0;
+   s_saved_reasoning = NULL;
    s_history = json_object_new_array();
 }
 
 void tearDown(void) {
    json_object_put(s_history);
    s_history = NULL;
+   json_object_put(s_saved_reasoning);
+   s_saved_reasoning = NULL;
 }
 
 /* A background turn, as research rounds run. */
@@ -771,6 +791,44 @@ static void test_ceiling_at_last_step_makes_no_call(void) {
    TEST_ASSERT_EQUAL_INT(0, history_notes());
 }
 
+/* A tool step with reasoning: run one step, then an answer, and return the
+ * reasoning JSON saved with the step (NULL if none). */
+static struct json_object *saved_reasoning_for(const char *text, int ms, int tokens) {
+   s_script = SCRIPT_TEXT_AT;
+   s_at = 2;
+   s_think_text = text;
+   s_think_ms = ms;
+   s_think_tokens = tokens;
+   free(run_loop(NULL, 0));
+   return s_saved_reasoning;
+}
+
+/* A step whose reasoning was timed saves its time beside its text. */
+static void test_reasoning_saves_its_duration(void) {
+   struct json_object *r = saved_reasoning_for("weighing it", TEST_THINK_MS, 0);
+   TEST_ASSERT_NOT_NULL(r);
+   struct json_object *v = NULL;
+   TEST_ASSERT_TRUE(json_object_object_get_ex(r, "duration_ms", &v));
+   TEST_ASSERT_EQUAL_INT(TEST_THINK_MS, json_object_get_int(v));
+   TEST_ASSERT_TRUE(json_object_object_get_ex(r, "content", &v));
+}
+
+/* Reasoning text the stream could not time saves no duration. */
+static void test_untimed_reasoning_saves_no_duration(void) {
+   struct json_object *r = saved_reasoning_for("weighing it", 0, 0);
+   TEST_ASSERT_NOT_NULL(r);
+   TEST_ASSERT_FALSE(json_object_object_get_ex(r, "duration_ms", NULL));
+}
+
+/* Reasoning reported only as a token count saves no duration, even with a time. */
+static void test_token_only_reasoning_saves_no_duration(void) {
+   struct json_object *r = saved_reasoning_for(NULL, TEST_THINK_MS, TEST_THINK_TOKENS);
+   TEST_ASSERT_NOT_NULL(r);
+   TEST_ASSERT_TRUE(json_object_object_get_ex(r, "tokens", NULL));
+   TEST_ASSERT_FALSE(json_object_object_get_ex(r, "duration_ms", NULL));
+   TEST_ASSERT_FALSE(json_object_object_get_ex(r, "content", NULL));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_default_turn_ends_on_an_answer);
@@ -781,5 +839,8 @@ int main(void) {
    RUN_TEST(test_finish_ends_the_turn_at_its_step);
    RUN_TEST(test_finish_reply_is_kept_in_an_answer_turn);
    RUN_TEST(test_ceiling_at_last_step_makes_no_call);
+   RUN_TEST(test_reasoning_saves_its_duration);
+   RUN_TEST(test_untimed_reasoning_saves_no_duration);
+   RUN_TEST(test_token_only_reasoning_saves_no_duration);
    return UNITY_END();
 }

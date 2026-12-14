@@ -694,7 +694,8 @@ static void responses_handle_event(const char *event_type, const char *event_dat
                }
             } else if (t && strcmp(t, "reasoning") == 0) {
                /* Reasoning items are captured on .done (encrypted_content
-                * isn't populated until the item closes). No-op here. */
+                * isn't populated until the item closes); only its time starts here. */
+               llm_stream_thinking_began(rctx->stream_ctx);
             }
          }
       }
@@ -747,6 +748,8 @@ static void responses_handle_event(const char *event_type, const char *event_dat
             const char *t = json_object_get_string(type_obj);
             if (t && strcmp(t, "function_call") == 0) {
                rctx->active_fc_index = -1;
+            } else if (t && strcmp(t, "reasoning") == 0) {
+               llm_stream_thinking_ended(rctx->stream_ctx);
             }
             if (t) {
                responses_capture_item(rctx, t, item);
@@ -1136,6 +1139,7 @@ int llm_openai_responses_streaming_single_shot(struct json_object *conversation_
    }
    result->text = llm_stream_get_response(rctx.stream_ctx);
    result->thinking_content = llm_stream_get_thinking(rctx.stream_ctx);
+   result->thinking_ms = llm_stream_get_thinking_ms(rctx.stream_ctx);
    result->reasoning_tokens = rctx.reasoning_tokens;
    if (rctx.stream_ctx->finish_reason[0] != '\0') {
       safe_strscpy(result->finish_reason, rctx.stream_ctx->finish_reason);
