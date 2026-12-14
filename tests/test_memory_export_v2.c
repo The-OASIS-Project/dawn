@@ -42,6 +42,7 @@
 #include "config/dawn_config.h"
 #include "dawn_error.h"
 #include "memory/memory_db.h"
+#include "memory/memory_db_aliases.h"
 #include "memory/memory_db_entities.h"
 #include "memory/memory_db_export.h"
 #include "memory/memory_export.h"
@@ -264,6 +265,12 @@ static seeded_t seed(int user) {
          "created_at, message_count, duration_seconds, consolidated, outside) VALUES (%d, 's1', "
          "'Planned a trip to Oslo.', 'travel', 'positive', %lld, 14, 600, 1, 0)",
          user, (long long)(s_now - 3 * DAY));
+   /* Past the store's summary retention: the nightly prune removes it, so
+    * the export leaves it out (a restore wouldn't bring it back). */
+   execf("INSERT INTO memory_summaries (user_id, session_id, summary, topics, sentiment, "
+         "created_at, outside) VALUES (%d, 's0', 'Planned a trip long ago.', '', 'neutral', %lld, "
+         "0)",
+         user, (long long)(s_now - (g_config.memory.summary_retention_days + 5) * DAY));
    /* Topics and sentiment as the store's writer always fills them (it writes
     * "" and "neutral" for none). */
    char *long_summary = long_text(4400, " end of a long summary");
@@ -302,9 +309,11 @@ static seeded_t seed(int user) {
 
    execf("INSERT INTO contacts (user_id, entity_id, field_type, value, label, created_at) VALUES "
          "(%d, %lld, 'phone', '555-0100', 'mobile " ODD "', %lld), "
-         "(%d, %lld, 'email', 'pal@example.com', '', %lld)",
+         "(%d, %lld, 'email', 'pal@example.com', '', %lld), "
+         /* A field the model's save_contact may store beyond the WebUI's three. */
+         "(%d, %lld, 'fax', '555-0199', '', %lld)",
          user, (long long)s.self_alias, (long long)(s_now - 70 * DAY), user, (long long)s.pal,
-         (long long)(s_now - 65 * DAY));
+         (long long)(s_now - 65 * DAY), user, (long long)s.pal, (long long)(s_now - 64 * DAY));
    return s;
 }
 
@@ -547,6 +556,7 @@ static void test_round_trip_through_an_empty_user(void) {
    TEST_ASSERT_EQUAL_INT(4, occurrences(second, k_odd));
    TEST_ASSERT_NOT_NULL(strstr(first, "\"confidence\":0.33333334,"));
    TEST_ASSERT_NOT_NULL(strstr(first, "\"confidence\":0,"));
+   TEST_ASSERT_NULL(strstr(first, "long ago"));
    TEST_ASSERT_NOT_NULL(strstr(first, "\"Quiet Lighthouse\""));
    TEST_ASSERT_NULL(strstr(second, "\"Quiet Lighthouse\""));
    TEST_ASSERT_EQUAL_INT(2, occurrences(first, "\"fact_text\":\"Example Pal likes jazz\""));
@@ -652,6 +662,38 @@ static void test_expired_history_round_trips(void) {
    TEST_ASSERT_EQUAL_INT(0, missing_from(lb, nb, la, na, "gained"));
    TEST_ASSERT_NULL(strstr(first, "blue car"));
    TEST_ASSERT_NULL(strstr(first, "green car"));
+   free_lines(la, na);
+   free_lines(lb, nb);
+   json_object_put(a);
+   json_object_put(b);
+   free(first);
+   free(second);
+}
+
+/* The user's own entity as the store seeds it (no mention yet, never seen):
+ * the user's own backup brings it back as it was, not as a first mention. */
+static void test_seeded_self_entity_round_trips(void) {
+   execf("UPDATE users SET real_name = 'Another Example' WHERE id = %d", s_third);
+   memory_alias_link_user_self_result_t res;
+   memset(&res, 0, sizeof(res));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_alias_link_user_self_run(s_third, false, &res));
+   TEST_ASSERT_TRUE(res.self_was_seeded);
+   fact(s_third, "Another person likes kites", 0.8f, res.self_entity_id);
+   const int fourth = user_named("fourth");
+   char *first = export_of(s_third, MEMORY_EXPORT_JSON);
+   json_object_put(import_into(fourth, first, true));
+   char *second = export_of(fourth, MEMORY_EXPORT_JSON);
+   json_object *a = json_tokener_parse(first);
+   json_object *b = json_tokener_parse(second);
+   size_t na = 0;
+   size_t nb = 0;
+   char **la = content_lines(a, "entities", &na);
+   char **lb = content_lines(b, "entities", &nb);
+   TEST_ASSERT_EQUAL_INT(1, (int)na);
+   TEST_ASSERT_NOT_NULL(strstr(la[0], "\"mention_count\":0"));
+   TEST_ASSERT_NULL(strstr(la[0], "last_seen"));
+   TEST_ASSERT_EQUAL_INT(0, missing_from(la, na, lb, nb, "lost"));
+   TEST_ASSERT_EQUAL_INT(0, missing_from(lb, nb, la, na, "gained"));
    free_lines(la, na);
    free_lines(lb, nb);
    json_object_put(a);
@@ -861,5 +903,6 @@ int main(void) {
    RUN_TEST(test_every_column_is_classified);
    RUN_TEST(test_expired_history_round_trips);
    RUN_TEST(test_numbers_ignore_the_locale);
+   RUN_TEST(test_seeded_self_entity_round_trips);
    return UNITY_END();
 }

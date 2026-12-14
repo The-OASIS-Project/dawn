@@ -2509,8 +2509,9 @@ Cookie: <the login cookie>
   (`flagged`) but keeps the file's tag. Without it (the default), whatever the file's version,
   confidence is capped at 0.8, origin is import, and flagged text is stored as outside text. A
   row whose file tag is already outside text stays so either way. A version 2 file's `mention_count`
-  and `reinforcement_count` are kept only with it (else a new row starts at 1), and its "you"
-  (`is_user_self`) is honoured only with it. It changes nothing for pasted text, which carries none
+  and `reinforcement_count` are kept only with it (else a new row starts at 1; with it an
+  entity's `mention_count` of 0 and an absent `last_seen` stay so, as on the user's own entity
+  DAWN seeds), and its "you" (`is_user_self`) is honoured only with it. It changes nothing for pasted text, which carries none
   of these. It is applied only when every row the memory filter flags can be listed: a file with
   more flagged rows than a list holds (100, counted before anything is matched, so whatever
   `forgotten` is) is read without it, preview and import alike, and those rows are stored as
@@ -2616,7 +2617,11 @@ twice changes nothing):
     whose fact it flagged, is stored as outside text (as `as_in_file` decides for other rows).
     New relations on an entity that was already here are listed (`existing_links`).
   - Contacts are matched by entity, field and value (case aside), the entity as it is here (two
-    entities of the file can be one here); one whose entity didn't come in is `detached`. Every
+    entities of the file can be one here); one whose entity didn't come in is `detached`. The
+    label is not part of the match: the same value twice on one entity under two labels comes in
+    once, with the first label. A
+    `field_type` other than email, phone or address is `invalid`, except with `as_in_file`, where
+    any the store held (up to 31 bytes, as the memory tool's `save_contact` stores) is kept. Every
     new contact is listed (`new_contacts`), those on an entity already here first: DAWN calls,
     texts and emails them.
   - Every new summary is listed (`new_summaries`): the latest open each conversation.
@@ -2671,7 +2676,9 @@ seconds) and six lists, in this order:
   list) and their history, a history row only when it is not expired either (by the same
   setting) and the fact that replaced it is in the file. An
   entity is written row by row, an alias with its own counts and `alias_of`. A reference to a
-  row not in the file (a fact since deleted, an expired fact, a note gloss) is left out. Texts
+  row not in the file (a fact since deleted, an expired fact, a note gloss) is left out.
+  Summaries older than `[memory] summary_retention_days` are left out (the nightly prune removes
+  them, and an import skips them as `too_old`). Texts
   are whole. Two exports of an unchanged store differ only in `exported_at`.
 
 #### `memory_import` (push)

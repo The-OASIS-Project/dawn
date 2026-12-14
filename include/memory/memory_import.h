@@ -78,6 +78,10 @@ extern "C" {
 #define MEMORY_IMPORT_CONTACT_VALUE_MAX 256
 #define MEMORY_IMPORT_CONTACT_LABEL_MAX 64
 
+/** A trusted file's contact field type other than email, phone or address, with
+ *  the NUL (as the memory tool's save_contact stores one). */
+#define MEMORY_IMPORT_CONTACT_FIELD_MAX 32
+
 /** Confidence for an imported fact or preference that doesn't give one, and the
  *  most a file's own may claim (it may give less). */
 #define MEMORY_IMPORT_DEFAULT_CONFIDENCE 0.8f

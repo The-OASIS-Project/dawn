@@ -28,13 +28,17 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "auth/auth_db_internal.h"
+#include "config/dawn_config.h"
 #include "logging.h"
 #include "memory/memory_db.h"
 
 /* Arena chunk size; a longer text gets a chunk of its own. */
 #define ARENA_CHUNK (64u * 1024u)
+/* Seconds in a day (summary retention is set in days). */
+#define SUMMARY_DAY_SECONDS 86400
 /* First length of each list (it doubles as it fills). */
 #define LIST_INITIAL 64
 
@@ -123,7 +127,7 @@ static const char PREFS_SQL[] =
 static const char SUMMARIES_SQL[] =
     "SELECT summary, topics, sentiment, created_at, COALESCE(message_count, 0), "
     "COALESCE(duration_seconds, 0), COALESCE(consolidated, 0), outside FROM memory_summaries "
-    "WHERE user_id = ?1 ORDER BY created_at, id";
+    "WHERE user_id = ?1 AND created_at >= ?2 ORDER BY created_at, id";
 static const char ENTITIES_SQL[] =
     "SELECT id, name, entity_type, first_seen, COALESCE(last_seen, 0), "
     "COALESCE(mention_count, 1), COALESCE(canonical_id, 0), is_user_self FROM memory_entities "
@@ -253,18 +257,26 @@ static bool read_contact(memory_export_snapshot_t *s, sqlite3_stmt *st, int *cap
 
 typedef bool (*read_row_fn)(memory_export_snapshot_t *s, sqlite3_stmt *st, int *cap);
 
-/* Every row of @p sql for @p user_id (?2 the expiry cutoff, when used).  The
- * database lock is held. */
+/* The oldest summary the store keeps: the nightly prune deletes older ones
+ * (memory_db_prune_old_summaries) and an import skips them as too old. */
+static int64_t summary_cutoff(void) {
+   const int days = g_config.memory.summary_retention_days;
+   return days > 0 ? (int64_t)time(NULL) - (int64_t)days * SUMMARY_DAY_SECONDS : 0;
+}
+
+/* Every row of @p sql for @p user_id (?2 @p cutoff, when used).  The database
+ * lock is held. */
 static bool read_table_locked(memory_export_snapshot_t *s,
                               const char *sql,
                               int user_id,
+                              int64_t cutoff,
                               read_row_fn read_row) {
    sqlite3_stmt *st = NULL;
    int rc = sqlite3_prepare_v2(s_db.db, sql, -1, &st, NULL);
    if (rc == SQLITE_OK) {
       sqlite3_bind_int(st, 1, user_id);
       if (sqlite3_bind_parameter_count(st) >= 2) {
-         sqlite3_bind_int64(st, 2, memory_db_fact_expiry_cutoff());
+         sqlite3_bind_int64(st, 2, cutoff);
       }
    }
    int cap = 0;
@@ -467,12 +479,14 @@ int memory_db_export_snapshot(int user_id, memory_export_snapshot_t *out) {
       return MEMORY_DB_FAILURE;
    }
    AUTH_DB_LOCK_OR_FAIL();
-   const bool read = read_table_locked(out, ENTITIES_SQL, user_id, read_entity) &&
-                     read_table_locked(out, FACTS_SQL, user_id, read_fact) &&
-                     read_table_locked(out, PREFS_SQL, user_id, read_pref) &&
-                     read_table_locked(out, SUMMARIES_SQL, user_id, read_summary) &&
-                     read_table_locked(out, RELATIONS_SQL, user_id, read_relation) &&
-                     read_table_locked(out, CONTACTS_SQL, user_id, read_contact);
+   const bool read = read_table_locked(out, ENTITIES_SQL, user_id, 0, read_entity) &&
+                     read_table_locked(out, FACTS_SQL, user_id, memory_db_fact_expiry_cutoff(),
+                                       read_fact) &&
+                     read_table_locked(out, PREFS_SQL, user_id, 0, read_pref) &&
+                     read_table_locked(out, SUMMARIES_SQL, user_id, summary_cutoff(),
+                                       read_summary) &&
+                     read_table_locked(out, RELATIONS_SQL, user_id, 0, read_relation) &&
+                     read_table_locked(out, CONTACTS_SQL, user_id, 0, read_contact);
    AUTH_DB_UNLOCK();
    if (!read || !settle_facts(out) || !settle_references(out)) {
       OLOG_ERROR("memory_db: reading user %d's memory to export failed", user_id);
