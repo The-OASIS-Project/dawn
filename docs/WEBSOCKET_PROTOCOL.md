@@ -1414,6 +1414,9 @@ A user row that asked about an attached email carries `email_ref` (an object:
 have no such field.  An assistant row the user stopped before it finished carries
 `stopped: true` (flag `stopped_replies_saved`); other rows have no such field.
 
+An assistant row with reasoning carries `reasoning`, its saved reasoning object (see Extended
+Thinking, Saved reasoning); other rows have no such field.
+
 `context_items` (flag `context_items`): an array of item ids (`fact:8502`, in the
 vocabulary of `context_injection`'s `items[].item_id`), every memory item the restored
 history shows the model, each once; `[]` when it shows none (or the conversation is
@@ -4852,7 +4855,8 @@ attached) or the message batch on attach (already-finished job). `complete` carr
 
 `stream_id` (unsigned integer) is the stream the reply was delivered on; 0 = none (a user
 message, a research report). It counts per session, so two sessions of one user on the same
-conversation can both have a stream N. `reasoning` (string) carries the reply's reasoning, and is
+conversation can both have a stream N. `reasoning` (string) carries the reply's reasoning, the
+saved reasoning object as JSON text (see Extended Thinking, Saved reasoning), and is
 present only when there is some. `session_id` (unsigned integer, the value the `session`
 frame sends) names the session whose turn wrote the row. It is present if and only if a non-job
 session's turn wrote the row (a typed or spoken WebUI message and its reply, a job result
@@ -5464,6 +5468,21 @@ End of thinking block.
    }
 }
 ```
+
+#### Saved reasoning
+A reply's reasoning is saved with its row, for a client that did not see it stream (a reload,
+another tab):
+```json
+{ "provider": "claude", "content": "Let me consider...", "tokens": 812, "duration_ms": 3250 }
+```
+- `provider`: which provider produced it (`claude`, `openai`, `gemini`, `openrouter`, `local`).
+- `content`: the reasoning text; absent when the provider sent none.
+- `tokens`: the reasoning token count; absent when the provider reported none.
+- `duration_ms` (integer, milliseconds): how long the model call reasoned, measured by the
+  daemon over the span a live client times from `thinking_start` to `thinking_end`; with several
+  reasoning blocks in one call, their lengths summed. Absent when there is no `content`, or no
+  reasoning block ended (a reply stopped mid-reasoning), and on rows saved before it existed.
+  Older rows a client saved itself may carry `duration` (seconds, as a string) instead.
 
 #### `reasoning_summary`
 OpenAI o-series reasoning token summary (content not available).

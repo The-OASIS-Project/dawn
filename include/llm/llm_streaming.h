@@ -23,6 +23,7 @@
 #define LLM_STREAMING_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/time.h>
 
 #include "llm/llm_claude_binding.h"
@@ -168,6 +169,8 @@ typedef struct {
    int thinking_active;        /**< 1 if thinking content is being received */
    int has_thinking;           /**< 1 if any thinking content was received */
    int reasoning_tokens;       /**< OpenAI o-series reasoning tokens (from usage) */
+   uint64_t thinking_open_ms;  /**< Monotonic ms the open reasoning block began; 0 = none open */
+   uint64_t thinking_total_ms; /**< Summed length of the call's closed reasoning blocks */
 
    /* Inline <think> tag filtering state (for models that emit think tags in content) */
    int inside_think_tag;       /**< 1 if currently inside inline <think> block */
@@ -262,6 +265,21 @@ void llm_stream_append_text(llm_stream_context_t *ctx, const char *text);
  * @brief Append text to a stream context's accumulated thinking buffer.
  */
 void llm_stream_append_thinking(llm_stream_context_t *ctx, const char *text);
+
+/**
+ * @brief Mark a reasoning block's start or end, where thinking_start / thinking_end
+ * are sent to a client, so the saved duration is the span a live client times.
+ * A start while a block is open, or an end with none open, is ignored.
+ */
+void llm_stream_thinking_began(llm_stream_context_t *ctx);
+void llm_stream_thinking_ended(llm_stream_context_t *ctx);
+
+/**
+ * @brief The call's reasoning time in milliseconds: the summed length of its closed
+ * reasoning blocks (a block a stop or error cut is not counted), clamped to INT_MAX.
+ * 0 when there is nothing to report: no reasoning text, or no block closed.
+ */
+int llm_stream_get_thinking_ms(llm_stream_context_t *ctx);
 
 /**
  * @brief Get the complete accumulated response

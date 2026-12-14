@@ -133,6 +133,8 @@ static void feed(llm_stream_context_t *ctx, const char *const *events) {
 #define THINK                                                                              \
    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\"," \
    "\"thinking\":\"Mulling.\"}}"
+#define STOP_BLOCK "{\"type\":\"content_block_stop\",\"index\":0}"
+#define TEST_REASONING_MS 2000 /* how long ago the reasoning block is made to have begun */
 
 /* A stop in the answer: its text so far, with the signed reasoning before it
  * as the only block. */
@@ -182,6 +184,7 @@ static void test_a_stop_in_the_reasoning_keeps_nothing(void) {
    static const char *const events[] = { START_THINKING, THINK, NULL };
    llm_stream_context_t *ctx = llm_stream_create_messages(CLOUD_PROVIDER_CLAUDE, on_text, NULL);
    feed(ctx, events);
+   ctx->thinking_open_ms -= TEST_REASONING_MS;
    llm_tool_response_t result;
    memset(&result, 0, sizeof(result));
    llm_stream_fill_stopped(ctx, &result);
@@ -189,16 +192,41 @@ static void test_a_stop_in_the_reasoning_keeps_nothing(void) {
    llm_stream_free(ctx);
 
    TEST_ASSERT_TRUE(result.stopped);
-   TEST_ASSERT_NULL(result.text); /* never the thinking in the reply's place */
+   TEST_ASSERT_NULL(result.text);                /* never the thinking in the reply's place */
+   TEST_ASSERT_EQUAL_INT(0, result.thinking_ms); /* a block still open is not timed */
    TEST_ASSERT_EQUAL_INT(0, native ? (int)json_object_array_length(native) : 0);
    json_object_put(native);
    free(result.text);
    free(result.thinking_content);
 }
 
+/* A closed reasoning block is timed from its start to its stop; with no
+ * reasoning text, nothing is reported. */
+static void test_a_closed_reasoning_block_is_timed(void) {
+   static const char *const opened[] = { START_THINKING, THINK, NULL };
+   static const char *const closed[] = { STOP_BLOCK, NULL };
+   llm_stream_context_t *ctx = llm_stream_create_messages(CLOUD_PROVIDER_CLAUDE, on_text, NULL);
+   feed(ctx, opened);
+   ctx->thinking_open_ms -= TEST_REASONING_MS;
+   feed(ctx, closed);
+   int ms = llm_stream_get_thinking_ms(ctx);
+   TEST_ASSERT_GREATER_OR_EQUAL_INT(TEST_REASONING_MS, ms);
+   TEST_ASSERT_LESS_THAN_INT(TEST_REASONING_MS * 2, ms);
+   llm_stream_free(ctx);
+
+   static const char *const textless[] = { START_THINKING, NULL };
+   ctx = llm_stream_create_messages(CLOUD_PROVIDER_CLAUDE, on_text, NULL);
+   feed(ctx, textless);
+   ctx->thinking_open_ms -= TEST_REASONING_MS;
+   feed(ctx, closed);
+   TEST_ASSERT_EQUAL_INT(0, llm_stream_get_thinking_ms(ctx));
+   llm_stream_free(ctx);
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_a_stop_in_the_text_keeps_the_signed_reasoning);
    RUN_TEST(test_a_stop_in_the_reasoning_keeps_nothing);
+   RUN_TEST(test_a_closed_reasoning_block_is_timed);
    return UNITY_END();
 }

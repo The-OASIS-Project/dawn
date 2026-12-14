@@ -244,6 +244,7 @@ typedef struct llm_tool_response {
                                 *   (llm_turn_blocks.h; NULL if the path has none).
                                 *   Freed with the response. */
    int reasoning_tokens; /**< Reasoning token count (OpenAI o-series / Responses); 0 if none */
+   int thinking_ms;      /**< Reasoning time, ms (llm_stream_get_thinking_ms); 0 if none */
    /* OpenAI Responses API round-trip fields (NULL for chat-completions / Claude paths) */
    char *response_id; /**< response.id from /v1/responses (Mode A future use) */
    bool stopped;      /**< The transfer was cut by a stop: the call failed (its rc says
