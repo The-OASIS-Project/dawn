@@ -146,7 +146,7 @@ typedef struct {
    const char *entity_type;
    const char *canonical_name; /**< memory_make_canonical_name(name), made by the caller */
    int64_t first_seen;         /**< epoch s */
-   int64_t last_seen;          /**< epoch s */
+   int64_t last_seen;          /**< epoch s; 0 stores none */
    int mention_count;
    bool is_user_self;
 } memory_db_entity_insert_t;

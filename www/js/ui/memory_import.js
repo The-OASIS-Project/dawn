@@ -1,8 +1,8 @@
 /**
  * DAWN Memory — Import / Export surface
  *
- * Owns the memory Export modal and the Import modal (paste / file /
- * preview / commit), their private state, the export response handler,
+ * Owns the memory Export modal (the download, GET /api/memory/export) and
+ * the Import modal (paste / file / preview / commit), their private state,
  * the memory_import frame handler, and the answer to a retired
  * import_memories request (handleImportResponse: "reload the page").
  * Split out of memory.js on 2026-06-16 because that file exceeded the
@@ -10,9 +10,9 @@
  *
  * Loaded BEFORE memory.js in index.html so memory.js's init() can call
  * DawnMemoryImport.init(ctx) once the parent module's state is ready.
- * The DawnMemory.handleExportResponse / handleImportResponse surface
- * is preserved via thin forwarders in memory.js so dawn.js's dispatch
- * switch stays pointed at DawnMemory.*.
+ * The DawnMemory.handleImportResponse surface is preserved via a thin
+ * forwarder in memory.js so dawn.js's dispatch switch stays pointed at
+ * DawnMemory.*.
  */
 (function () {
    'use strict';
@@ -94,8 +94,10 @@
     * Export Handling
     * ============================================================================= */
 
+   /* An export is on its way down (a second click meanwhile is ignored). */
+   let exporting = false;
+
    function handleExport() {
-      if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) return;
       const modal = document.getElementById('memory-export-modal');
       if (modal) modal.classList.remove('hidden');
    }
@@ -105,12 +107,55 @@
       if (modal) modal.classList.add('hidden');
    }
 
-   function doExport(format) {
+   /* The file name the daemon gave (Content-Disposition), else today's. */
+   function exportFilename(response, format) {
+      const disposition = response.headers.get('Content-Disposition') || '';
+      const named = /filename="([^"]+)"/.exec(disposition);
+      if (named) return named[1];
+      const ext = format === 'text' ? 'txt' : 'json';
+      return `dawn-memory-${DawnTime.dayKey(DawnTime.nowSec())}.${ext}`;
+   }
+
+   /* The file comes over HTTP (GET /api/memory/export), not the WebSocket: it
+    * works while the socket is down, as long as the login is good.  It is
+    * fetched rather than linked to so a refusal shows as a message, and saved
+    * as the bytes the daemon wrote. */
+   async function doExport(format) {
       closeExportModal();
-      DawnWS.send({
-         type: 'export_memories',
-         payload: { format: format },
-      });
+      if (exporting) return;
+      exporting = true;
+      try {
+         let response;
+         try {
+            response = await fetch(`/api/memory/export?format=${encodeURIComponent(format)}`, {
+               credentials: 'include',
+            });
+         } catch {
+            DawnToast.show('Could not reach DAWN; try again.', 'error');
+            return;
+         }
+         if (!response.ok) {
+            const reply = await response.json().catch(() => null);
+            let msg = reply?.error || 'Export failed';
+            if (response.status === 401) msg = 'Your login has ended; sign in again to export.';
+            DawnToast.show(msg, 'error');
+            return;
+         }
+         const blob = await response.blob();
+         const url = URL.createObjectURL(blob);
+         const a = document.createElement('a');
+         a.href = url;
+         a.download = exportFilename(response, format);
+         document.body.appendChild(a);
+         a.click();
+         document.body.removeChild(a);
+         setTimeout(() => URL.revokeObjectURL(url), 0);
+         DawnToast.show('Memories exported', 'success');
+      } catch {
+         DawnToast.show('Export failed', 'error');
+      } finally {
+         exporting = false;
+      }
    }
 
    function initExportModal() {
@@ -128,40 +173,6 @@
       modal.addEventListener('click', (e) => {
          if (e.target === modal) closeExportModal();
       });
-   }
-
-   function handleExportResponse(payload) {
-      if (!payload || !payload.success) {
-         if (typeof DawnToast !== 'undefined') {
-            DawnToast.show(payload?.error || 'Export failed', 'error');
-         }
-         return;
-      }
-
-      let blob, filename;
-      if (payload.format === 'text') {
-         blob = new Blob([payload.data], { type: 'text/plain' });
-         filename = `dawn-memories-${DawnTime.dayKey(DawnTime.nowSec())}.txt`;
-      } else {
-         const jsonStr = JSON.stringify(payload.data, null, 2);
-         blob = new Blob([jsonStr], { type: 'application/json' });
-         filename = `dawn-memories-${DawnTime.dayKey(DawnTime.nowSec())}.json`;
-      }
-
-      // Trigger download
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      const total = (payload.fact_count || 0) + (payload.pref_count || 0);
-      if (typeof DawnToast !== 'undefined') {
-         DawnToast.show(`Exported ${total} memories`, 'success');
-      }
    }
 
    /* =============================================================================
@@ -850,9 +861,8 @@
 
    window.DawnMemoryImport = {
       init,
-      /* WebSocket response handlers (dispatched from dawn.js via the
-       * DawnMemory.handle*Response thin-forwarders in memory.js). */
-      handleExportResponse,
+      /* The retired import_memories' answer (dispatched from dawn.js via the
+       * DawnMemory.handleImportResponse thin-forwarder in memory.js). */
       handleImportResponse,
       /* The memory_import frame (dispatched from dawn.js). */
       handleImportFrame,

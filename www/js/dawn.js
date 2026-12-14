@@ -996,9 +996,6 @@
             case 'delete_all_memories_response':
                DawnMemory.handleDeleteAllResponse(msg.payload);
                break;
-            case 'export_memories_response':
-               DawnMemory.handleExportResponse(msg.payload);
-               break;
             case 'import_memories_response':
                DawnMemory.handleImportResponse(msg.payload);
                break;

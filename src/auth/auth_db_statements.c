@@ -906,7 +906,7 @@ static const auth_db_stmt_def_t s_stmts[] = {
     * count bump or name change (memory_db_internal_entity_insert_locked). */
    { "memory_entity_insert_new",
      "INSERT INTO memory_entities (user_id, name, entity_type, canonical_name, first_seen, "
-     "last_seen, mention_count, is_user_self) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
+     "last_seen, mention_count, is_user_self) VALUES (?1, ?2, ?3, ?4, ?5, NULLIF(?6, 0), ?7, ?8) "
      "ON CONFLICT(user_id, canonical_name) DO NOTHING",
      &s_db.stmt_memory_entity_insert_new },
 

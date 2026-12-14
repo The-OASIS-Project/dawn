@@ -12,6 +12,23 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-11 — Memory export: make a new backup
+
+**What changed.** The memory panel's Export now downloads a complete file: entities, facts with
+their history, preferences, conversation summaries, relations (past ones too) and contacts. Files
+exported before this version hold only current facts, preferences and entities with their
+current relations; importing one can't bring back entity links, relation history, summaries or
+contacts, because they aren't in it.
+
+**What you need to do.** After upgrading, export your memory again (Memory panel, Export, DAWN
+JSON) and keep that file as your backup in place of any older one. Reload any open DAWN tabs
+first: a tab opened before the upgrade answers Export with "This page is out of date. Reload it
+to export memories." The file now comes as an ordinary browser download
+(`dawn-memory-YYYY-MM-DD.json`), and it works while the live connection is down as long as you
+are logged in.
+
+---
+
 ## 2026-12-10 — Agent gateway: Copilot reviews the pull requests it opens
 
 **What changed.** The agent gateway can ask GitHub's Copilot to review each pull request it opens,
