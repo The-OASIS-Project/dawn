@@ -137,7 +137,7 @@ type = "cloud"        # "cloud" or "local"
 
 [llm.cloud]
 provider = "openai"   # "openai", "claude", "gemini" or "openrouter"
-openai_models = ["gpt-6-luna", "gpt-6.1-terra"]   # models to choose from
+openai_models = ["<model>", "<another model>"]    # models to choose from, by their API names
 openai_default_model_idx = 0                      # the one used by default
 
 [webui]

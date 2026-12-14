@@ -359,7 +359,7 @@ weight_recency = 0.30      # Recency contribution
 
 The memory viewer provides a browser-based interface for inspecting and managing all memory types:
 
-- **Tabs**: Facts, Preferences, Summaries, Graph (entities), Contacts; facts and preferences show how each is known (told / inferred / imported / noted)
+- **Tabs**: Facts, Preferences, Summaries, Graph (entities), Contacts, Learned (each conversation's consolidation batch, with undo and keep); facts and preferences show how each is known (told / inferred / imported / noted)
 - **Stats bar**: real-time counts for each memory type including contacts; entity counts now reflect equivalence-class totals across canonical + aliases (Bundle 2, May 2026)
 - **Search**: filter memories by keyword across all tabs
 - **Graph tab**: entity cards with type badges, expandable relations (→ outgoing, ← incoming), contact count badge on person entities, two-click entity merge (select source → click target → confirm — defaults to soft `alias_link`). Entity `first_seen` / `last_seen` now span the original conversation timespan instead of "today" (Bug 2 follow-up to Bundle 1 — `memory_db_entity_upsert_at()` accepts `first_seen` / `last_seen` overrides so reextract preserves natural temporal spread).
@@ -369,7 +369,7 @@ The memory viewer provides a browser-based interface for inspecting and managing
 - **Delete**: per-item delete with confirmation, bulk "Forget Everything"
 - **Import / Export**: transfer memories between DAWN instances or other AI assistants
 - **Keyboard accessible**: tabindex, ARIA roles, Enter/Space activation, `aria-label` updates alongside `title` so screen-reader users learn about pending proposals
-- **Endpoints**: WebSocket `list_memory_{facts,preferences,summaries,entities}`, `get_memory_stats`, `search_memory`, `delete_memory_{fact,preference,summary,entity}`; HTTP `/api/memory/entities/...` and `/api/memory/entity-merge-proposals` for aliases and merges
+- **Endpoints**: WebSocket `list_memory_{facts,preferences,summaries,entities}`, `get_memory_stats`, `search_memory`, `delete_memory_{fact,preference,summary,entity}`, `list_memory_batches`, `undo_memory_batch`, `keep_memory_op`, `get_memory_graph`; HTTP `/api/memory/entities/...` and `/api/memory/entity-merge-proposals` for aliases and merges
 
 ## Memory Graph Read
 
