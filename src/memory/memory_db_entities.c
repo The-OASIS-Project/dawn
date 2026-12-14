@@ -665,13 +665,12 @@ int memory_db_entity_delete(int64_t entity_id, int user_id) {
 /* clang-format on */
 
 /* Delete user @p user_id's entities that @p sql (binding ?2) picks and
- * nothing names; @p bind_text or @p bind_int is ?2. */
-static int delete_orphans(int user_id,
-                          const char *sql,
-                          const char *bind_text,
-                          int64_t bind_int,
-                          int *deleted_out) {
-   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+ * nothing names; @p bind_text or @p bind_int is ?2.  The lock is held. */
+static int delete_orphans_locked(int user_id,
+                                 const char *sql,
+                                 const char *bind_text,
+                                 int64_t bind_int,
+                                 int *deleted_out) {
    sqlite3_stmt *st = NULL;
    int rc = sqlite3_prepare_v2(s_db.db, sql, -1, &st, NULL);
    if (rc == SQLITE_OK) {
@@ -688,14 +687,50 @@ static int delete_orphans(int user_id,
       OLOG_ERROR("memory_db: removing unnamed entities failed: %s", sqlite3_errmsg(s_db.db));
    }
    sqlite3_finalize(st);
-   AUTH_DB_UNLOCK();
-   if (changes > 0) {
-      memory_embeddings_invalidate_entity_cache_for_user(user_id);
-   }
    if (deleted_out) {
       *deleted_out = changes;
    }
    return rc == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+}
+
+static int delete_orphans(int user_id,
+                          const char *sql,
+                          const char *bind_text,
+                          int64_t bind_int,
+                          int *deleted_out) {
+   int deleted = 0;
+   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+   const int rc = delete_orphans_locked(user_id, sql, bind_text, bind_int, &deleted);
+   AUTH_DB_UNLOCK();
+   if (deleted > 0) {
+      memory_embeddings_invalidate_entity_cache_for_user(user_id);
+   }
+   if (deleted_out) {
+      *deleted_out = deleted;
+   }
+   return rc;
+}
+
+/* The entities of @p ids that nothing names: ?2 the ids as a JSON list. */
+#define ORPHANS_OF_IDS_SQL                                     \
+   "DELETE FROM memory_entities WHERE user_id = ?1 AND id IN " \
+   "(SELECT value FROM json_each(?2)) AND " ENTITY_ORPHAN_SQL
+
+int memory_db_internal_entity_delete_orphans_locked(int user_id,
+                                                    const int64_t *ids,
+                                                    int n,
+                                                    int *deleted_out) {
+   *deleted_out = 0;
+   if (n <= 0 || !ids) {
+      return MEMORY_DB_SUCCESS;
+   }
+   char *list = auth_db_internal_ids_json(ids, n);
+   if (!list) {
+      return MEMORY_DB_FAILURE;
+   }
+   const int rc = delete_orphans_locked(user_id, ORPHANS_OF_IDS_SQL, list, 0, deleted_out);
+   free(list);
+   return rc;
 }
 
 int memory_db_entity_delete_orphans(int user_id, const int64_t *ids, int n, int *deleted_out) {
@@ -710,10 +745,7 @@ int memory_db_entity_delete_orphans(int user_id, const int64_t *ids, int n, int 
       return MEMORY_DB_FAILURE;
    }
    int deleted = 0;
-   const int rc = delete_orphans(user_id,
-                                 "DELETE FROM memory_entities WHERE user_id = ?1 AND id IN "
-                                 "(SELECT value FROM json_each(?2)) AND " ENTITY_ORPHAN_SQL,
-                                 list, 0, &deleted);
+   const int rc = delete_orphans(user_id, ORPHANS_OF_IDS_SQL, list, 0, &deleted);
    free(list);
    if (deleted > 0) {
       OLOG_INFO("memory_db: removed %d unnamed entities of user %d", deleted, user_id);

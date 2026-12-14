@@ -520,6 +520,13 @@
                         msg.payload.features.includes('memory_batches')
                   );
                }
+               // A complete memory export can replace the user's memory.
+               if (window.DawnMemoryImportReplace) {
+                  DawnMemoryImportReplace.setEnabled(
+                     Array.isArray(msg.payload.features) &&
+                        msg.payload.features.includes('memory_replace')
+                  );
+               }
                // A turn may wait for another on its conversation, and say so.
                if (window.DawnTurnWait) {
                   DawnTurnWait.setEnabled(

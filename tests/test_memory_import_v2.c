@@ -664,6 +664,38 @@ static void test_relation_references_that_did_not_come_in(void) {
                               s_user, NULL));
 }
 
+/* A relation whose fact the user forgot follows the forget even when the
+ * fact has expired since (expiry on): forgotten and listed, not brought in
+ * without its fact; a preview says the same. */
+static void test_relation_of_a_forgotten_expired_fact(void) {
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_fact_forget(fact(s_user, "Example Person is in town"), s_user,
+                                               NULL));
+   char file[1024];
+   snprintf(file, sizeof(file),
+            V2("\"entities\":[{\"id\":7,\"name\":\"Example Person\"}],"
+               "\"facts\":[{\"id\":1,\"fact_text\":\"Example Person is in town\","
+               "\"expires_at\":%lld,\"subject\":7}],"
+               "\"relations\":[{\"subject\":7,\"relation\":\"visits\",\"value\":\"town\","
+               "\"fact\":1}]"),
+            (long long)time(NULL) - 60);
+   g_config.memory.expire_enabled = true;
+   json_object *p = import(file, false);
+   json_object *r = import(file, true);
+   TEST_ASSERT_EQUAL_INT(1, count(r, "relations", "forgotten"));
+   TEST_ASSERT_EQUAL_INT(0, count(r, "relations", "added"));
+   TEST_ASSERT_EQUAL_INT(1, (int)json_object_array_length(list(r, "forgotten_links")));
+   TEST_ASSERT_EQUAL_INT(count(r, "relations", "forgotten"), count(p, "relations", "forgotten"));
+   TEST_ASSERT_EQUAL_INT(count(r, "relations", "added"), count(p, "relations", "added"));
+   json_object_put(p);
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT(0, rows_of("memory_relations", s_user));
+   /* Asked for: it comes in as before, with no fact behind it. */
+   r = import_how(s_user, file, (how_t){ .commit = true, .forgotten = true });
+   TEST_ASSERT_EQUAL_INT(1, count(r, "relations", "added"));
+   json_object_put(r);
+}
+
 /* One value at a time across the subject's alias class, kept and listed. */
 static void test_one_at_a_time_relation_kept_current_across_aliases(void) {
    const int64_t person = entity(s_user, "Example Person", false, 0);
@@ -1649,6 +1681,7 @@ int main(void) {
    RUN_TEST(test_missing_or_cyclic_keeper_is_invalid);
    RUN_TEST(test_relation_on_a_forgotten_fact_and_unused_entity);
    RUN_TEST(test_relation_references_that_did_not_come_in);
+   RUN_TEST(test_relation_of_a_forgotten_expired_fact);
    RUN_TEST(test_one_at_a_time_relation_kept_current_across_aliases);
    RUN_TEST(test_two_one_at_a_time_rows_in_one_file);
    RUN_TEST(test_closed_relation_count_rule);

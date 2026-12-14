@@ -1154,6 +1154,28 @@ int memory_db_summary_list_without_embedding(int user_id,
  */
 int memory_db_delete_user_memories(int user_id);
 
+/** memory_db_delete_user_memories_ex(): the forget records stay. */
+#define MEMORY_DELETE_KEEP_FORGOTTEN 0x1u
+/** memory_db_delete_user_memories_ex(): conversations are not marked extracted. */
+#define MEMORY_DELETE_KEEP_MARKS 0x2u
+
+/**
+ * @brief Delete all of a user's memories, keeping what @p flags names
+ *
+ * Every memory row of the user goes in one transaction: consolidation
+ * records, relations, alias records, facts with their keyword-index rows,
+ * entities (their contacts and merge proposals with them), preferences,
+ * summaries; and, unless @p flags keeps them, the forget records, after which
+ * every conversation of the user is marked extracted.  Other users' rows are
+ * never touched.  The embedding caches are dropped.  Takes the lock.
+ *
+ * @param user_id User ID
+ * @param flags   MEMORY_DELETE_KEEP_FORGOTTEN, MEMORY_DELETE_KEEP_MARKS (or 0:
+ *                memory_db_delete_user_memories)
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE (nothing deleted)
+ */
+int memory_db_delete_user_memories_ex(int user_id, unsigned flags);
+
 /**
  * @brief Get memory statistics for a user
  *

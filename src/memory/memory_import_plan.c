@@ -734,6 +734,10 @@ static bool resolve_relation(memory_import_state_t *imp, int i) {
    r->subject_name = subject->entity.name;
    r->forgotten_fact = fact && fact_forgets(fact);
    r->fact_id = relation_fact(fact, &by_fact);
+   if (by_fact == MEMORY_IMPORT_PENDING && fact && !came_in(fact) && r->forgotten_fact &&
+       !imp->opts->include_forgotten) {
+      by_fact = MEMORY_IMPORT_FORGOTTEN; /* its fact expired or invalid, and forgotten */
+   }
    if (by_fact != MEMORY_IMPORT_PENDING) {
       row->outcome = by_fact;
       return false;
@@ -878,7 +882,7 @@ static void name_entity(const memory_import_state_t *imp,
    }
 }
 
-bool memory_import_predict_unused(memory_import_state_t *imp) {
+bool memory_import_predict_unused(memory_import_state_t *imp, const bool *kept) {
    bool *named = calloc((size_t)(imp->n ? imp->n : 1), sizeof(*named));
    if (!named) {
       return false;
@@ -915,7 +919,7 @@ bool memory_import_predict_unused(memory_import_state_t *imp) {
    for (int i = 0; i < imp->applied; i++) {
       memory_db_import_row_t *row = &imp->rows[i];
       if (row->kind == MEMORY_IMPORT_ROW_ENTITY && row->outcome == MEMORY_IMPORT_ADDED &&
-          !row->repeat && !row->entity.is_self && !named[i]) {
+          !row->repeat && !row->entity.is_self && !named[i] && !(kept && kept[i])) {
          row->outcome = MEMORY_IMPORT_UNUSED;
       }
    }

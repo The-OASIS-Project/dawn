@@ -1834,8 +1834,10 @@ int webui_server_init(int port, const char *www_path) {
    }
    pthread_mutex_unlock(&s_mutex);
 
-   /* A memory export a stop left between writing and serving it. */
+   /* A memory export a stop left between writing and serving it, and a
+    * Replace's copy a stop left before it was put in place. */
    memory_export_sweep();
+   memory_export_saved_recover();
 
    /* Determine port */
    if (port <= 0) {

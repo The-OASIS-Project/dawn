@@ -71,8 +71,8 @@ typedef struct {
 
 /**
  * @brief Insert one fact with its normalized hash, its keyword-index entry and
- *        its source, in a savepoint of its own (inside the caller's
- *        transaction, or alone)
+ *        its source, atomically: in the caller's transaction, or in a
+ *        savepoint of its own when there is none
  *
  * The ids @p row gives (subject_entity_id, superseded_by) must be rows of
  * @p user_id: the helper does not check.  memory_facts has no unique index, so
@@ -277,6 +277,16 @@ int memory_db_internal_fact_find_similar_locked(int user_id,
                                                 memory_fact_t *out_facts,
                                                 int max_facts,
                                                 int *count_out);
+
+/* memory_db_entity_delete_orphans with the lock held (no cache dropped). */
+int memory_db_internal_entity_delete_orphans_locked(int user_id,
+                                                    const int64_t *ids,
+                                                    int n,
+                                                    int *deleted_out);
+
+/* memory_db_delete_user_memories_ex's deletes inside the caller's
+ * transaction (no cache dropped).  Caller holds the lock. */
+int memory_db_internal_delete_user_memories_locked(int user_id, unsigned flags);
 
 /* Remove a fact's keyword-index (FTS5) entry.  Needs the stems it was indexed
  * with (stem the fact text outside the lock).  Caller must hold AUTH_DB_LOCK.

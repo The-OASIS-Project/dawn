@@ -419,8 +419,11 @@ DAWN keeps the thread count small. The main thread owns the voice state machine,
 │                    uploaded file read and matched, and │
 │                    on commit written with the user's   │
 │                    extraction held, the auth_db lock   │
-│                    taken per chunk; its report pushed  │
-│                    to the user's tabs                  │
+│                    taken per chunk (a Replace: once,   │
+│                    for the delete, the write and its   │
+│                    saved copy, about 1 s on a large    │
+│                    store); its report pushed to the    │
+│                    user's tabs                         │
 │  Memory graph    — detached, one per user with a       │
 │                    get_memory_graph in flight: reads   │
 │                    the graph off the lws thread;       │
@@ -629,7 +632,12 @@ Per-module locks (scoped to a single subsystem):
                                                     it for write across config_write_toml(), which takes
                                                     tool_registry::s_registry_mutex, so it comes BEFORE that mutex;
                                                     never take it while holding the registry mutex
-  auth_db mutex (src/auth/auth_db_core.c)         — SQLite serialization
+  auth_db mutex (src/auth/auth_db_core.c)         — SQLite serialization.  Held briefly, but for one long
+                                                    hold: a memory Replace (memory_db_replace_begin/_end), which
+                                                    reads, deletes and writes the user's memory and writes and
+                                                    fsyncs the saved copy in one hold; it grows with the store's
+                                                    rows (about 1 s at 16,500 rows on an Orin) and past about 5 s
+                                                    clients start to time out
   tool_registry::s_registry_mutex                 — tool lookup table
   embedding_engine::s_embed_mutex                 — embed provider serialization
   scheduler_mutex, ringing_mutex (scheduler.c)    — scheduler event queue
@@ -765,7 +773,11 @@ Per-module locks (scoped to a single subsystem):
                                                                      All, an import).  LEAF: held only to claim or free a slot.  The
                                                                      slot is taken before the user's extraction hold, the hold before
                                                                      the auth_db lock (an import holds the hold across its chunks and
-                                                                     takes the auth_db lock once per chunk)
+                                                                     takes the auth_db lock once per chunk; a Replace takes it once,
+                                                                     in a session (memory_db_replace_begin/_end) that owns the lock and
+                                                                     one transaction across the read, the delete, the write and the
+                                                                     saved copy's file write and fsync; the user-wide delete stems the
+                                                                     facts' keyword-index rows under it, the stemmer's mutex a leaf)
   memory_consolidation_undo::s_inflight_mutex (src/memory/memory_consolidation_undo.c) — users with an undo or
                                                                      Keep running (LEAF: held only to claim or free a slot)
   memory_graph::s_slots_mutex + s_sort_mutex (src/memory/memory_graph.c) — users with a graph build in flight and the

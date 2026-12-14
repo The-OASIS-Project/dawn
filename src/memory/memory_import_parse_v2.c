@@ -112,6 +112,9 @@ static int file_count(const memory_import_state_t *imp, json_object *item, const
    return imp->trust ? json_count(item, key, 1, 1) : 1;
 }
 
+/* Longest image id a saved copy's "photo" may hold (with the NUL). */
+#define IMPORT_PHOTO_ID_MAX 64
+
 static bool parse_entity(memory_import_state_t *imp, json_object *item, int64_t now) {
    int i = 0;
    if (!memory_import_add_row(imp, MEMORY_IMPORT_ROW_ENTITY, &i)) {
@@ -157,6 +160,13 @@ static bool parse_entity(memory_import_state_t *imp, json_object *item, int64_t 
       e->last_seen = last == 0 ? 0 : e->last_seen;
    }
    e->is_self = json_true(item, "is_user_self");
+   /* The photo id only DAWN's own saved copy carries, read only when it is
+    * put back: an image id of this install, of no meaning in another file. */
+   const char *photo = imp->opts->from_saved ? memory_import_json_str(item, "photo") : NULL;
+   if (photo && photo[0] && strlen(photo) < IMPORT_PHOTO_ID_MAX) {
+      x->str2 = strdup(photo);
+      e->photo = x->str2;
+   }
    row->created_at = e->first_seen;
    if (refs_bad(x)) {
       row->outcome = MEMORY_IMPORT_INVALID;

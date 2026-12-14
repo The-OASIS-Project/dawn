@@ -34,6 +34,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "memory/memory_db_import.h"
 #include "memory/memory_import.h"
@@ -101,6 +102,15 @@ typedef struct {
    struct memory_import_forget *forgets; /**< sorted by fold */
    int64_t *forget_ids;                  /**< in the same order */
    int n_forgets;
+   /** A Replace's database session while its transaction is open (NULL
+    *  otherwise): every write runs in it. */
+   memory_db_import_session_t *session;
+   memory_replace_counts_t removes; /**< a Replace: what is (was) there */
+   bool replaced;                   /**< a Replace committed */
+   bool saved;                      /**< its copy of what was there is in place */
+   /** A Replace's preview: when the copy it would replace was saved; after it,
+    *  when its own was (0: none). */
+   time_t copy_at;
    int applied; /**< rows decided before the import stopped (n when it didn't) */
    bool stopped;
    const char *error;
@@ -407,10 +417,12 @@ bool memory_import_plan_contacts(memory_import_state_t *imp, int from, int to);
  * @brief A preview: entities it would add that nothing it adds names, which
  *        a commit removes again (unused)
  *
- * @param imp The import
+ * @param imp  The import
+ * @param kept Per row, an entity a commit keeps whatever names it: one a
+ *             Replace gives a photo (NULL: none)
  * @return false when out of memory
  */
-bool memory_import_predict_unused(memory_import_state_t *imp);
+bool memory_import_predict_unused(memory_import_state_t *imp, const bool *kept);
 
 /* memory_import_report.c */
 

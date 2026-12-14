@@ -202,7 +202,7 @@ static void list_open(out_t *o, const char *name) {
    out_put(o, "\":[", 3);
 }
 
-static void write_entities(out_t *o, const memory_export_snapshot_t *s) {
+static void write_entities(out_t *o, const memory_export_snapshot_t *s, bool photos) {
    list_open(o, "entities");
    for (int i = 0; i < s->entity_count; i++) {
       const memory_export_entity_t *e = &s->entities[i];
@@ -217,6 +217,9 @@ static void write_entities(out_t *o, const memory_export_snapshot_t *s) {
       field_opt(o, "alias_of", e->alias_of);
       if (e->is_user_self) {
          out_str(o, ",\"is_user_self\":true");
+      }
+      if (photos && e->photo_id) {
+         field_str(o, "photo", e->photo_id);
       }
       out_put(o, "}", 1);
    }
@@ -342,13 +345,19 @@ static void write_contacts(out_t *o, const memory_export_snapshot_t *s) {
    out_put(o, "]", 1);
 }
 
-static void write_json(out_t *o, const memory_export_snapshot_t *s) {
+static void write_json(out_t *o, const memory_export_snapshot_t *s, const char *copy_token) {
    char head[NUMBER_MAX * 2];
    const int len = snprintf(head, sizeof(head),
                             "{\"format\":\"dawn_memory\",\"version\":%d,\"exported_at\":%lld",
                             MEMORY_EXPORT_VERSION, (long long)time(NULL));
    out_put(o, head, (size_t)len);
-   write_entities(o, s);
+   if (copy_token) {
+      /* A saved copy's mark of the Replace that wrote it (first line, so the
+       * start's recovery reads it without parsing the file). */
+      out_str(o, ",\"copy\":");
+      out_json_str(o, copy_token);
+   }
+   write_entities(o, s, copy_token != NULL);
    write_facts(o, s);
    write_prefs(o, s);
    write_summaries(o, s);
@@ -410,6 +419,41 @@ static bool write_text(out_t *o, const memory_export_snapshot_t *s) {
    return true;
 }
 
+int memory_export_write_snapshot(const memory_export_snapshot_t *snap,
+                                 memory_export_format_t format,
+                                 const char *copy_token,
+                                 int fd,
+                                 memory_export_counts_t *counts) {
+   if (counts) {
+      memset(counts, 0, sizeof(*counts));
+   }
+   out_t *o = malloc(sizeof(*o));
+   bool ok = o != NULL;
+   if (ok) {
+      o->fd = fd;
+      o->n = 0;
+      o->failed = false;
+      if (format == MEMORY_EXPORT_TEXT) {
+         ok = write_text(o, snap);
+      } else {
+         write_json(o, snap, copy_token);
+      }
+      out_flush(o);
+      ok = ok && !o->failed;
+   }
+   free(o);
+   if (ok && counts) {
+      const bool text = format == MEMORY_EXPORT_TEXT;
+      counts->facts = text ? snap->current_count : snap->fact_count;
+      counts->preferences = snap->pref_count;
+      counts->entities = text ? 0 : snap->entity_count;
+      counts->summaries = text ? 0 : snap->summary_count;
+      counts->relations = text ? 0 : snap->relation_count;
+      counts->contacts = text ? 0 : snap->contact_count;
+   }
+   return ok ? SUCCESS : FAILURE;
+}
+
 int memory_export_write(int user_id,
                         memory_export_format_t format,
                         int fd,
@@ -421,40 +465,15 @@ int memory_export_write(int user_id,
    if (memory_db_export_snapshot(user_id, &snap) != MEMORY_DB_SUCCESS) {
       return FAILURE;
    }
-   out_t *o = malloc(sizeof(*o));
-   bool ok = o != NULL;
-   if (ok) {
-      o->fd = fd;
-      o->n = 0;
-      o->failed = false;
-      if (format == MEMORY_EXPORT_TEXT) {
-         ok = write_text(o, &snap);
-      } else {
-         write_json(o, &snap);
-      }
-      out_flush(o);
-      ok = ok && !o->failed;
-   }
-   free(o);
-   if (ok && counts) {
-      const bool text = format == MEMORY_EXPORT_TEXT;
-      counts->facts = text ? snap.current_count : snap.fact_count;
-      counts->preferences = snap.pref_count;
-      counts->entities = text ? 0 : snap.entity_count;
-      counts->summaries = text ? 0 : snap.summary_count;
-      counts->relations = text ? 0 : snap.relation_count;
-      counts->contacts = text ? 0 : snap.contact_count;
-   }
+   const int rc = memory_export_write_snapshot(&snap, format, NULL, fd, counts);
    memory_db_export_snapshot_free(&snap);
-   if (!ok) {
+   if (rc != SUCCESS) {
       OLOG_ERROR("memory_export: writing user %d's export failed", user_id);
    }
-   return ok ? SUCCESS : FAILURE;
+   return rc;
 }
 
-/* <data_dir>/memory-exports into @p out, made (0700) when missing and
- * @p make (else false when missing). */
-static bool export_dir(char *out, size_t size, bool make) {
+bool memory_export_dir(char *out, size_t size, bool make) {
    const char *data = g_config.paths.data_dir_resolved;
    if (!data[0]) {
       OLOG_ERROR("memory_export: no data directory");
@@ -488,7 +507,7 @@ int memory_export_temp_file(int user_id,
                             size_t size,
                             memory_export_counts_t *counts) {
    char dir[CONFIG_PATH_MAX];
-   if (user_id <= 0 || !export_dir(dir, sizeof(dir), true)) {
+   if (user_id <= 0 || !memory_export_dir(dir, sizeof(dir), true)) {
       return FAILURE;
    }
    const int len = snprintf(path, size, "%s/" TEMP_PREFIX "u%d-XXXXXX", dir, user_id);
@@ -527,7 +546,7 @@ int memory_export_temp_file(int user_id,
 
 void memory_export_sweep(void) {
    char dir[CONFIG_PATH_MAX];
-   if (!export_dir(dir, sizeof(dir), false)) {
+   if (!memory_export_dir(dir, sizeof(dir), false)) {
       return;
    }
    DIR *d = opendir(dir);

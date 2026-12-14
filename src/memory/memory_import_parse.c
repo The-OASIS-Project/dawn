@@ -253,8 +253,10 @@ bool memory_import_parse_fact(memory_import_state_t *imp,
    if (expires > 0 && imp->rows[i].outcome == MEMORY_IMPORT_PENDING) {
       imp->rows[i].fact.expires_at = expires;
       /* Passed by the store's own rule: with expiry switched off a fact past
-       * its expires_at is still current here, so it is matched and kept. */
-      if (memory_db_fact_expiry_hidden(expires)) {
+       * its expires_at is still current here, so it is matched and kept.  A
+       * saved copy put back restores it as it was (hidden while expiry is
+       * on, until the store's prune). */
+      if (memory_db_fact_expiry_hidden(expires) && !imp->opts->from_saved) {
          imp->rows[i].outcome = MEMORY_IMPORT_EXPIRED;
       }
    }
