@@ -103,10 +103,11 @@ static const char *reasoning_provider_label(llm_type_t llm_type, cloud_provider_
    }
 }
 
-/* Build the display-only reasoning JSON ({provider, content?, tokens?}) for an iteration's
- * assistant message, or NULL if there's nothing to show.  Duration is intentionally omitted
- * (the daemon doesn't track per-iteration thinking wall-clock; the panel degrades to
- * "(N tokens)").  Caller frees with free(). */
+/* Build the display-only reasoning JSON ({provider, content?, tokens?, duration_ms?}) for an
+ * iteration's assistant message, or NULL if there's nothing to show.  duration_ms is the
+ * call's summed reasoning-block time (llm_stream_get_thinking_ms), the span a live client
+ * times between thinking_start and thinking_end; absent when there was no reasoning text or
+ * no block closed.  Caller frees with free(). */
 static char *build_reasoning_json(const llm_tool_response_t *result, const char *provider_label) {
    bool has_content = result->thinking_content && result->thinking_content[0] != '\0';
    if (!has_content && result->reasoning_tokens <= 0) {
@@ -122,6 +123,9 @@ static char *build_reasoning_json(const llm_tool_response_t *result, const char 
    }
    if (result->reasoning_tokens > 0) {
       json_object_object_add(obj, "tokens", json_object_new_int(result->reasoning_tokens));
+   }
+   if (has_content && result->thinking_ms > 0) {
+      json_object_object_add(obj, "duration_ms", json_object_new_int(result->thinking_ms));
    }
    /* PLAIN: no inter-token whitespace — trims the persisted blob (reasoning content can
     * be multi-KB). Re-parsed as JSON on reload, so the formatting is immaterial. */

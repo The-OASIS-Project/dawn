@@ -745,6 +745,7 @@ static int claude_single_shot_once(struct json_object *conversation_history,
 
    /* Extract thinking content and signature for follow-up history */
    result->thinking_content = llm_stream_get_thinking(stream_ctx);
+   result->thinking_ms = llm_stream_get_thinking_ms(stream_ctx);
    /* The turn's blocks exactly as sent: what the next request replays. */
    struct json_object *native = llm_stream_take_claude_content(stream_ctx);
    result->blocks = llm_turn_blocks_from_claude(native, carrier, model);
