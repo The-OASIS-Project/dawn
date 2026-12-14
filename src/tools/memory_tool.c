@@ -100,7 +100,9 @@ static const treg_param_t memory_params[] = {
            "tokens are ignored.\n"
            "  forget:          NUMERIC ID(s) — one fact ID, or a comma-separated list to "
            "bulk-delete, e.g. '4711' or '4711,4712,4713' (max 50). IDs come from a prior "
-           "search/recent/find_duplicates result; non-numeric tokens are ignored.\n"
+           "search/recent/find_duplicates result; non-numeric tokens are ignored. A delete "
+           "also takes every stored copy in the same words, and the reply lists similar "
+           "memories it kept.\n"
            "  find_duplicates: OPTIONAL NUMERIC — cosine similarity threshold 0.50-1.00 "
            "(default 0.85). Omit to use the default; raise it for stricter (more-identical) "
            "matches. To clean up, pass the redundant IDs to 'forget' (max 50 per call — "
@@ -366,30 +368,9 @@ static bool keeper_given(const char *value, const char *name, int64_t *id_out) {
    return true;
 }
 
-/* What a forget of @p ids takes beyond them and brings back, summed over the
- * ids (the confirm's numbers): merged duplicates, values back, the first. */
-static void forget_preview(const int64_t *ids,
-                           int n,
-                           int user_id,
-                           int *merged,
-                           int *back,
-                           int64_t *first_back) {
-   *merged = 0;
-   *back = 0;
-   *first_back = 0;
-   for (int i = 0; i < n; i++) {
-      int m = 0;
-      int r = 0;
-      int64_t first = 0;
-      if (memory_db_fact_forget_preview(ids[i], user_id, &m, &r, &first) == MEMORY_DB_SUCCESS) {
-         *merged += m;
-         *back += r;
-         if (!*first_back) {
-            *first_back = first;
-         }
-      }
-   }
-}
+/* The confirm's ", with N merged duplicates and M stored copies in the same
+ * words": room for both counts at their widest. */
+#define FORGET_COUNTS_SZ 96
 
 /* 'forget' as the person confirming needs it: ids alone mean nothing, so the
  * first fact's text and how many more; for a merge or replace, the fact kept
@@ -440,13 +421,21 @@ static int describe_forget(const char *value, char *out, size_t out_len) {
                    kept_text);
    } else {
       int merged = 0;
+      int copies = 0;
       int back = 0;
       int64_t first_back = 0;
-      forget_preview(ids, n, user_id, &merged, &back, &first_back);
-      char extra[64] = "";
+      /* All the ids at once: two that are copies of each other, or share a
+       * duplicate, count it once. */
+      (void)memory_db_fact_forget_preview(ids, n, user_id, &merged, &copies, &back, &first_back);
+      char extra[FORGET_COUNTS_SZ] = "";
+      int at = 0;
       if (merged > 0) {
-         snprintf(extra, sizeof(extra), ", with %d merged duplicate%s", merged,
-                  merged == 1 ? "" : "s");
+         at = snprintf(extra, sizeof(extra), ", with %d merged duplicate%s", merged,
+                       merged == 1 ? "" : "s");
+      }
+      if (copies > 0 && at >= 0 && (size_t)at < sizeof(extra)) {
+         snprintf(extra + at, sizeof(extra) - (size_t)at, "%s %d stored cop%s in the same words",
+                  at > 0 ? " and" : ", with", copies, copies == 1 ? "y" : "ies");
       }
       char back_text[200] = "";
       memory_fact_t bf;
@@ -536,7 +525,9 @@ static const tool_metadata_t memory_metadata = {
                   "Use 'forget' to remove memories by numeric ID (you MUST use 'search', 'recent', "
                   "or 'find_duplicates' first to find the ID); pass a comma-separated list for "
                   "several. 'forget' has THREE modes — pick deliberately: (1) DELETE (default, "
-                  "permanent) for facts that are wrong or unwanted; (2) MERGE (recoverable) for "
+                  "permanent) for facts that are wrong or unwanted; it also deletes every stored "
+                  "copy in the same words, and the reply lists similar memories it kept, for you "
+                  "to forget those that state the same thing; (2) MERGE (recoverable) for "
                   "duplicates — when the user asks to merge/consolidate/dedupe while keeping one, "
                   "OR you are cleaning duplicates, set 'duplicate_of' to the keeper's ID; (3) "
                   "REPLACE for an older value the user says changed (new number, moved, new job): "

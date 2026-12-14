@@ -9,9 +9,9 @@ Tested on Ubuntu 24.04 LTS (x86_64) with NVIDIA GPU (optional).
 
 ## Ubuntu Package (.deb)
 
-On Ubuntu 24.04 or 26.04 (x86-64), each release has a ready-made package of the CPU server build:
-nothing to compile. See **[INSTALL_UBUNTU_PACKAGE.md](INSTALL_UBUNTU_PACKAGE.md)**. To build the
-package yourself, see `packaging/deb/README.md`.
+On Ubuntu 24.04 or 26.04 (x86-64), a release carries a ready-made package of the CPU server
+build: nothing to compile. See **[INSTALL_UBUNTU_PACKAGE.md](INSTALL_UBUNTU_PACKAGE.md)**. If the
+latest release has no package attached, or to build it yourself, see `packaging/deb/README.md`.
 
 ---
 
@@ -118,7 +118,7 @@ sudo apt install libcurl4-openssl-dev libjson-c-dev libssl-dev libsqlite3-dev \
    libabsl-dev libstemmer-dev
 ```
 
-> **`libstemmer-dev` note**: Required as of May 2026 — the memory subsystem's BM25 keyword index (`memory_stem.c`) links against it unconditionally, so the build fails without it. Not optional even in server mode.
+> **`libstemmer-dev` note**: Required: the memory subsystem's BM25 keyword index (`memory_stem.c`) links against it unconditionally, so the build fails without it. Not optional even in server mode.
 
 > **Package name note**: On Ubuntu 22.04, the abseil package is `libabsl-dev`. On Ubuntu 24.04+, it may be named `libabseil-dev`.
 
@@ -135,7 +135,7 @@ sudo apt install libasound2-dev libpulse-dev
 sudo apt install libmpg123-dev libvorbis-dev
 
 # Document processing (RAG — PDF and DOCX support)
-sudo apt install libmupdf-dev libfreetype-dev libharfbuzz-dev libzip-dev libxml2-dev
+sudo apt install libmupdf-dev libjpeg-dev libfreetype-dev libharfbuzz-dev libzip-dev libxml2-dev
 
 # MuPDF transitive dependencies (static linking)
 sudo apt install libmujs-dev libgumbo-dev libopenjp2-7-dev libjbig2dec0-dev
@@ -316,8 +316,8 @@ make -C build-server-debug -j$(nproc)
 ```
 
 This downloads:
-- Whisper ASR model (`base.en`, ~142MB)
-- Embedding model for semantic memory search (~23MB)
+- Whisper ASR model (`base`)
+- Embedding model for semantic memory search
 - Creates symlinks in all build directories
 
 TTS (Piper) and VAD (Silero) models are committed to git — no download needed.
@@ -392,7 +392,6 @@ provider. Key settings for server mode:
 ```toml
 [general]
 ai_name = "friday"
-mode = "server"       # Equivalent to --server CLI flag
 
 [webui]
 enabled = true        # Default: false
@@ -419,12 +418,12 @@ port = 1883
 ## 10. Run
 
 ```bash
-# Server mode via CLI flag (no dawn.toml mode setting needed)
 LD_LIBRARY_PATH=/usr/local/lib ./build-debug/dawn --server
-
-# Or if mode = "server" is set in dawn.toml
-LD_LIBRARY_PATH=/usr/local/lib ./build-debug/dawn
 ```
+
+Pass `--server` on every start (the systemd unit in `services/dawn-server/` does). `[general]
+mode = "server"` in `dawn.toml` has the same effect, but saving settings in the Web UI rewrites
+the file without it.
 
 Access WebUI at `https://your-server:3000`.
 
