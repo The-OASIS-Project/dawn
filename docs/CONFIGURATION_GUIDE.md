@@ -82,7 +82,7 @@ this guide is about this path.
 ## The checklist
 
 For a scalar setting in an **existing** section. Traced from a known-good setting
-(`attention.max_alerts_per_hour`), so this list is complete as of schema v73.
+(`attention.max_alerts_per_hour`).
 
 | # | File | What to add | Miss it and… |
 |---|------|-------------|--------------|

@@ -496,7 +496,7 @@ static void entity_pairs(mc_batch_t *b) {
 static void show_asked(mc_batch_t *b, const memory_forgotten_list_t *fl) {
    for (int i = 0; fl && i < fl->count && b->n_f < MC_MAX_FORGOTTEN; i++) {
       const memory_forgotten_t *f = &fl->items[i];
-      bool shown = f->known || !f->asked;
+      bool shown = !f->asked;
       for (int k = 0; k < b->n_f && !shown; k++) {
          shown = f->id > 0 && b->f[k]->id == f->id; /* in both lists */
       }

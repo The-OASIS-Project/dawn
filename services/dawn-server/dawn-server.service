@@ -23,7 +23,7 @@ WorkingDirectory=/var/lib/dawn
 EnvironmentFile=/usr/local/etc/dawn/dawn-server.conf
 
 # Startup
-ExecStart=/usr/local/bin/dawn --config /usr/local/etc/dawn/dawn.toml
+ExecStart=/usr/local/bin/dawn --server --config /usr/local/etc/dawn/dawn.toml
 
 # Logging
 StandardOutput=append:/var/log/dawn/server.log

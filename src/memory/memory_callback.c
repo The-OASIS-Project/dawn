@@ -541,9 +541,7 @@ static void append_tool_citation_hint(strbuf_t *sb) {
                   " (comma-separated, no spaces).\n");
 }
 
-/* One fact as search and recent list it: "- [ID:12] (told) text", the word
- * saying how it was learned when there is one. */
-static void append_fact_line(strbuf_t *sb, const memory_fact_t *fact) {
+void memory_append_fact_line(strbuf_t *sb, const memory_fact_t *fact) {
    const char *kind = memory_fact_kind_word(fact);
    if (kind) {
       strbuf_appendf(sb, "- " SURFACED_ID_FMT " (%s) %s\n", (long long)fact->id, kind,
@@ -684,7 +682,7 @@ char *memory_action_search(int user_id,
 
       for (int i = 0; i < fact_count; i++) {
          /* The date stays in fact_text when extraction included it. */
-         append_fact_line(&sb, &facts[i]);
+         memory_append_fact_line(&sb, &facts[i]);
          memory_citation_record_tool_fact_current(facts[i].id);
          if (with_source && fact_conv[i] > 0 && src_count < SOURCE_TOP_FACTS) {
             src_conv[src_count] = fact_conv[i];
@@ -965,9 +963,9 @@ static char *memory_action_remember_single(int user_id,
       /* Failure (cache load / dim mismatch) degrades to no advisory — neighbor_count
        * stays 0, so the cast-away return is intentional, not an unchecked call. */
       (void)memory_embeddings_band_neighbors(user_id, query_vec, query_dims,
-                                             MEMORY_REMEMBER_BAND_LOW, high, neighbor_ids,
+                                             MEMORY_REMEMBER_BAND_LOW, high, NULL, 0, neighbor_ids,
                                              neighbor_scores, MEMORY_BAND_NEIGHBORS_MAX,
-                                             &neighbor_count);
+                                             &neighbor_count, NULL);
    }
 
    /* No duplicates found - store the new fact, then record the conversation it
@@ -1197,7 +1195,7 @@ static char *memory_action_get(int user_id, const char *value) {
       /* memory_db_fact_get is user-scoped at the SQL layer, so a foreign or
        * absent ID simply misses — no cross-user leak. */
       if (memory_db_fact_get(ids[i], user_id, &fact) == MEMORY_DB_SUCCESS) {
-         append_fact_line(&sb, &fact);
+         memory_append_fact_line(&sb, &fact);
          memory_citation_record_tool_fact_current(ids[i]);
          found++;
       } else if (nf_len < sizeof(nf_ids) - 1) {
@@ -1412,7 +1410,7 @@ char *memory_action_recent(int user_id,
       }
 
       for (int i = 0; i < fact_count; i++) {
-         append_fact_line(&sb, &facts[i]);
+         memory_append_fact_line(&sb, &facts[i]);
          memory_citation_record_tool_fact_current(facts[i].id);
          if (with_source && fact_conv[i] > 0 && src_count < SOURCE_TOP_FACTS) {
             src_conv[src_count] = fact_conv[i];

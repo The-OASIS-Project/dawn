@@ -44,21 +44,12 @@ extern "C" {
  */
 #define MEMORY_FORGOTTEN_CANDIDATE 0.70f
 
-/**
- * Cosine at or above which a live fact still says a forgotten one (a copy kept
- * while another was deleted), so it isn't checked.  High on purpose: a changed
- * value scores up to 0.911 against the old one ("favorite animal is a cat" /
- * "... dog", bge-small), a copy with an added clause 0.979.
- */
-#define MEMORY_FORGOTTEN_STILL_KNOWN 0.96f
-
 typedef struct {
    int64_t id;
    int64_t forget_msg_id; /* the newest row id when it was forgotten */
    char text[MEMORY_FACT_TEXT_MAX];
    bool embedded;    /* tried (embedding NULL: couldn't be) */
    bool asked;       /* close to a fact this batch returned (memory_forgotten_near) */
-   bool known;       /* a live fact still says it (another copy kept) */
    float *embedding; /* made on the first check that needs it */
    int dims;
    float norm;
@@ -89,7 +80,7 @@ int memory_forgotten_load(int user_id,
                           int64_t since,
                           memory_forgotten_list_t *out);
 
-/** Release what memory_forgotten_load and memory_forgotten_prepare allocated. */
+/** Release what memory_forgotten_load and the checks allocated. */
 void memory_forgotten_free(memory_forgotten_list_t *list);
 
 /** Whether @p text is, word for word (case and spacing aside), one of @p list's
@@ -97,14 +88,13 @@ void memory_forgotten_free(memory_forgotten_list_t *list);
 bool memory_forgotten_names(const memory_forgotten_list_t *list, const char *text);
 
 /**
- * @brief Make @p list ready for memory_forgotten_near: each forgotten fact
- *        embedded once, and one a live fact still says (another copy kept,
- *        at MEMORY_FORGOTTEN_STILL_KNOWN) set aside as still known
+ * @brief Make @p list ready for a batch's memory_forgotten_near checks: none
+ *        asked about yet (each forgotten fact is embedded on first use)
  */
 void memory_forgotten_prepare(memory_forgotten_list_t *list);
 
 /**
- * @brief Whether @p text is close to a forgotten fact not still known: at
+ * @brief Whether @p text is close to a forgotten fact: at
  *        MEMORY_FORGOTTEN_CANDIDATE cosine, or any one without embeddings.
  *        Marks those it is close to as asked about.
  */
