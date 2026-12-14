@@ -362,11 +362,12 @@ static void test_band_neighbors_scan(void) {
    int64_t out_ids[MEMORY_BAND_NEIGHBORS_MAX];
    float out_scores[MEMORY_BAND_NEIGHBORS_MAX];
    int n = -1;
+   int in_band = -1;
 
    /* band [0.80, 0.92): id13(0.90), id12(0.85), id11(0.82) — descending. */
-   int rc = memory_embeddings_band_neighbors_scan(ids, embs, norms, count, dims, query, 1.0f, 0.80f,
-                                                  0.92f, out_ids, out_scores,
-                                                  MEMORY_BAND_NEIGHBORS_MAX, &n);
+   int rc = memory_embeddings_band_neighbors_scan(ids, NULL, embs, norms, count, dims, query, 1.0f,
+                                                  0.80f, 0.92f, NULL, 0, out_ids, out_scores,
+                                                  MEMORY_BAND_NEIGHBORS_MAX, &n, NULL);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(3, n);
    TEST_ASSERT_EQUAL_INT64(13, out_ids[0]);
@@ -378,50 +379,66 @@ static void test_band_neighbors_scan(void) {
 
    /* max=2 → top-2 by score; the weakest in-band (id11) is dropped. */
    n = -1;
-   rc = memory_embeddings_band_neighbors_scan(ids, embs, norms, count, dims, query, 1.0f, 0.80f,
-                                              0.92f, out_ids, out_scores, 2, &n);
+   rc = memory_embeddings_band_neighbors_scan(ids, NULL, embs, norms, count, dims, query, 1.0f,
+                                              0.80f, 0.92f, NULL, 0, out_ids, out_scores, 2, &n,
+                                              &in_band);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(2, n);
+   TEST_ASSERT_EQUAL_INT(3, in_band); /* the band's count, past the window too */
    TEST_ASSERT_EQUAL_INT64(13, out_ids[0]);
    TEST_ASSERT_EQUAL_INT64(12, out_ids[1]);
 
+   /* A note's gloss (id13) and a skipped fact (id12) are left out before the
+    * window fills: the one place goes to id11, and the band counts it alone. */
+   const int64_t notes[6] = { 0, 0, 0, 5, 0, 0 };
+   const int64_t skip[2] = { 10, 12 };
+   n = -1;
+   rc = memory_embeddings_band_neighbors_scan(ids, notes, embs, norms, count, dims, query, 1.0f,
+                                              0.80f, 0.92f, skip, 2, out_ids, out_scores, 1, &n,
+                                              &in_band);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_EQUAL_INT(1, in_band);
+   TEST_ASSERT_EQUAL_INT64(11, out_ids[0]);
+
    /* Narrow band [0.84, 0.86): only id12(0.85). */
    n = -1;
-   rc = memory_embeddings_band_neighbors_scan(ids, embs, norms, count, dims, query, 1.0f, 0.84f,
-                                              0.86f, out_ids, out_scores, MEMORY_BAND_NEIGHBORS_MAX,
-                                              &n);
+   rc = memory_embeddings_band_neighbors_scan(ids, NULL, embs, norms, count, dims, query, 1.0f,
+                                              0.84f, 0.86f, NULL, 0, out_ids, out_scores,
+                                              MEMORY_BAND_NEIGHBORS_MAX, &n, NULL);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(1, n);
    TEST_ASSERT_EQUAL_INT64(12, out_ids[0]);
 
    /* Zero query norm → no neighbors, but SUCCESS (not an error). */
    n = -1;
-   rc = memory_embeddings_band_neighbors_scan(ids, embs, norms, count, dims, query, 0.0f, 0.80f,
-                                              0.92f, out_ids, out_scores, MEMORY_BAND_NEIGHBORS_MAX,
-                                              &n);
+   rc = memory_embeddings_band_neighbors_scan(ids, NULL, embs, norms, count, dims, query, 0.0f,
+                                              0.80f, 0.92f, NULL, 0, out_ids, out_scores,
+                                              MEMORY_BAND_NEIGHBORS_MAX, &n, NULL);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(0, n);
 
    /* Inverted band (low >= high): no element satisfies [low, high) → 0, SUCCESS. */
    n = -1;
-   rc = memory_embeddings_band_neighbors_scan(ids, embs, norms, count, dims, query, 1.0f, 0.92f,
-                                              0.80f, out_ids, out_scores, MEMORY_BAND_NEIGHBORS_MAX,
-                                              &n);
+   rc = memory_embeddings_band_neighbors_scan(ids, NULL, embs, norms, count, dims, query, 1.0f,
+                                              0.92f, 0.80f, NULL, 0, out_ids, out_scores,
+                                              MEMORY_BAND_NEIGHBORS_MAX, &n, NULL);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(0, n);
 
    /* Empty cache (count == 0): valid args, nothing to scan → 0, SUCCESS. */
    n = -1;
-   rc = memory_embeddings_band_neighbors_scan(ids, embs, norms, 0, dims, query, 1.0f, 0.80f, 0.92f,
-                                              out_ids, out_scores, MEMORY_BAND_NEIGHBORS_MAX, &n);
+   rc = memory_embeddings_band_neighbors_scan(ids, NULL, embs, norms, 0, dims, query, 1.0f, 0.80f,
+                                              0.92f, NULL, 0, out_ids, out_scores,
+                                              MEMORY_BAND_NEIGHBORS_MAX, &n, NULL);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(0, n);
 
    /* NULL guard → FAILURE, count zeroed. */
    n = -1;
-   rc = memory_embeddings_band_neighbors_scan(NULL, embs, norms, count, dims, query, 1.0f, 0.80f,
-                                              0.92f, out_ids, out_scores, MEMORY_BAND_NEIGHBORS_MAX,
-                                              &n);
+   rc = memory_embeddings_band_neighbors_scan(NULL, NULL, embs, norms, count, dims, query, 1.0f,
+                                              0.80f, 0.92f, NULL, 0, out_ids, out_scores,
+                                              MEMORY_BAND_NEIGHBORS_MAX, &n, NULL);
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_FAILURE, rc);
    TEST_ASSERT_EQUAL_INT(0, n);
 }

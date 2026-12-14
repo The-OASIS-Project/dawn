@@ -164,6 +164,31 @@ int memory_db_pref_upsert(int user_id,
    return MEMORY_DB_SUCCESS;
 }
 
+int memory_db_internal_pref_insert_locked(int user_id,
+                                          const memory_db_pref_insert_t *row,
+                                          bool *conflict_out) {
+   *conflict_out = false;
+   sqlite3_stmt *stmt = s_db.stmt_memory_pref_insert_new;
+   sqlite3_reset(stmt);
+   sqlite3_bind_int(stmt, 1, user_id);
+   sqlite3_bind_text(stmt, 2, row->category, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 3, row->value, -1, SQLITE_STATIC);
+   sqlite3_bind_double(stmt, 4, row->confidence);
+   sqlite3_bind_text(stmt, 5, row->source, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 6, row->created_at);
+   sqlite3_bind_int64(stmt, 7, row->updated_at);
+   sqlite3_bind_int(stmt, 8, row->reinforcement_count);
+   sqlite3_bind_int(stmt, 9, row->outside);
+   const int rc = sqlite3_step(stmt);
+   sqlite3_reset(stmt);
+   if (rc != SQLITE_DONE) {
+      OLOG_WARNING("memory_db: preference insert failed: %s", sqlite3_errmsg(s_db.db));
+      return MEMORY_DB_FAILURE;
+   }
+   *conflict_out = sqlite3_changes(s_db.db) == 0;
+   return MEMORY_DB_SUCCESS;
+}
+
 int memory_db_pref_get(int user_id, const char *category, memory_preference_t *out_pref) {
    if (!category || !out_pref) {
       return MEMORY_DB_FAILURE;

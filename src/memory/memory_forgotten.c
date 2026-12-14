@@ -123,7 +123,7 @@ static bool same_text(const char *a, const char *b) {
 /* Whether @p text is, word for word, a forgotten fact. */
 static bool names_forgotten(const memory_forgotten_list_t *list, const char *text) {
    for (int i = 0; text && i < list->count; i++) {
-      if (!list->items[i].known && same_text(text, list->items[i].text)) {
+      if (same_text(text, list->items[i].text)) {
          return true;
       }
    }
@@ -160,9 +160,6 @@ static bool is_candidate(memory_forgotten_list_t *list, const char *text) {
    bool close = false;
    for (int i = 0; i < list->count; i++) {
       memory_forgotten_t *f = &list->items[i];
-      if (f->known) {
-         continue;
-      }
       if (embedded && norm > 0.0f) {
          embed_item(f);
       }
@@ -178,21 +175,12 @@ static bool is_candidate(memory_forgotten_list_t *list, const char *text) {
 }
 
 void memory_forgotten_prepare(memory_forgotten_list_t *list) {
-   /* One copy of a fact deleted while another is kept: still known, so what
-    * says it isn't dropped. */
+   /* Every record is checked, even one a live fact still says (a reworded
+    * copy the forget left for the user to judge, or the value learned again
+    * since): a check only holds a candidate back or shows the model what was
+    * forgotten, and the live fact stays as it is. */
    for (int i = 0; list && i < list->count; i++) {
-      memory_forgotten_t *f = &list->items[i];
-      f->asked = false;
-      if (!f->embedded && memory_embeddings_available()) {
-         embed_item(f);
-         int64_t live = 0;
-         float score = 0.0f;
-         if (f->embedding) {
-            memory_embeddings_nearest_fact(list->user_id, f->embedding, f->dims,
-                                           MEMORY_FORGOTTEN_STILL_KNOWN, &live, &score);
-         }
-         f->known = live > 0;
-      }
+      list->items[i].asked = false;
    }
 }
 

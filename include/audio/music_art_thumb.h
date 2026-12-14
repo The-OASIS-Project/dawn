@@ -18,8 +18,9 @@
  * enhancements, or additions to the project. These contributions become
  * part of the project and are adopted by the project author(s).
  *
- * Album art thumbnails: each cover in the cache at MUSIC_ART_THUMB_SMALL and
- * MUSIC_ART_THUMB_LARGE pixels, made by the music scanner after its sweep.
+ * Album art thumbnails: each cover in the cache at each thumbnail size
+ * (MUSIC_ART_THUMB_SMALL, _LARGE, _XLARGE), made by the music scanner after its
+ * sweep.  A cover that has some sizes gets the rest; those it has are kept.
  */
 
 #ifndef MUSIC_ART_THUMB_H

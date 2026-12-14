@@ -485,8 +485,17 @@ int music_art_sweep(const char *const *in_use, size_t count, int *removed_out) {
    return SUCCESS;
 }
 
+const int music_art_thumb_sizes[MUSIC_ART_THUMB_COUNT] = { MUSIC_ART_THUMB_SMALL,
+                                                           MUSIC_ART_THUMB_LARGE,
+                                                           MUSIC_ART_THUMB_XLARGE };
+
 bool music_art_thumb_size_ok(int size) {
-   return size == MUSIC_ART_THUMB_SMALL || size == MUSIC_ART_THUMB_LARGE;
+   for (int i = 0; i < MUSIC_ART_THUMB_COUNT; i++) {
+      if (size == music_art_thumb_sizes[i]) {
+         return true;
+      }
+   }
+   return false;
 }
 
 bool music_art_has_thumbs(const char *name) {

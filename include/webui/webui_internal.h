@@ -292,6 +292,7 @@ static inline void conn_set_session(ws_connection_t *conn, session_t *s) {
 /* Forward declarations for upload sessions */
 struct http_image_session;
 struct document_upload_session;
+struct memory_import_upload;
 
 struct http_session_data {
    char path[256]; /* Request path */
@@ -300,6 +301,7 @@ struct http_session_data {
    bool is_post;
    struct http_image_session *image_session;         /* For image uploads (NULL if not image) */
    struct document_upload_session *document_session; /* For doc uploads (NULL if not doc) */
+   struct memory_import_upload *memory_import;       /* A memory import (webui_memory_transfer.c) */
    /* Dynamic body buffer for large POST endpoints (e.g., /api/documents/summarize) */
    char *large_body;      /* Dynamically allocated body (NULL if using post_body) */
    size_t large_body_len; /* Current length */

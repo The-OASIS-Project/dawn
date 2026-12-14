@@ -199,6 +199,13 @@ static int count_cover(const char *name, void *ctx) {
 static void test_thumbs_and_sweep(void) {
    TEST_ASSERT_TRUE(music_art_thumb_size_ok(MUSIC_ART_THUMB_SMALL));
    TEST_ASSERT_TRUE(music_art_thumb_size_ok(MUSIC_ART_THUMB_LARGE));
+   TEST_ASSERT_TRUE(music_art_thumb_size_ok(MUSIC_ART_THUMB_XLARGE));
+   /* Covers decode to MUSIC_ART_THUMB_MAX, so it must be the largest size, or
+    * a larger one would be scaled up from a smaller decode */
+   for (int i = 0; i < MUSIC_ART_THUMB_COUNT; i++) {
+      TEST_ASSERT_TRUE(music_art_thumb_sizes[i] <= MUSIC_ART_THUMB_MAX);
+      TEST_ASSERT_TRUE(i == 0 || music_art_thumb_sizes[i] > music_art_thumb_sizes[i - 1]);
+   }
    TEST_ASSERT_FALSE(music_art_thumb_size_ok(96));
 
    char keep[MUSIC_ART_NAME_MAX], drop[MUSIC_ART_NAME_MAX];
@@ -225,12 +232,12 @@ static void test_thumbs_and_sweep(void) {
    TEST_ASSERT_FALSE(music_art_has_thumbs("0123456789abcdef0123456789abcdef.webp"));
 
    /* One cover's thumbnails as JPEGs, the other's as PNGs; found either way */
-   static const int sizes[] = { MUSIC_ART_THUMB_SMALL, MUSIC_ART_THUMB_LARGE };
-   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+   for (int i = 0; i < MUSIC_ART_THUMB_COUNT; i++) {
+      int size = music_art_thumb_sizes[i];
       TEST_ASSERT_EQUAL_INT(SUCCESS,
-                            music_art_store_thumb(keep, sizes[i], "jpg", k_jpg, sizeof(k_jpg)));
+                            music_art_store_thumb(keep, size, "jpg", k_jpg, sizeof(k_jpg)));
       TEST_ASSERT_EQUAL_INT(SUCCESS,
-                            music_art_store_thumb(drop, sizes[i], "png", k_png, sizeof(k_png)));
+                            music_art_store_thumb(drop, size, "png", k_png, sizeof(k_png)));
    }
    const char *ext = NULL;
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_find(keep, MUSIC_ART_THUMB_SMALL, path,
@@ -245,7 +252,8 @@ static void test_thumbs_and_sweep(void) {
    snprintf(upper, sizeof(upper), "cache/%.2s/%.32s.T64.png", keep, keep);
    put(odd, "x", 1);
    put(upper, "x", 1);
-   TEST_ASSERT_EQUAL_INT(8, files_in_cache());
+   /* Two covers, each with every size, and the two that aren't ours */
+   TEST_ASSERT_EQUAL_INT(2 + 2 * MUSIC_ART_THUMB_COUNT + 2, files_in_cache());
 
    /* The walk visits covers, not thumbnails */
    int covers = 0;
@@ -256,12 +264,14 @@ static void test_thumbs_and_sweep(void) {
    const char *in_use[] = { keep };
    int removed = 0;
    TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_sweep(in_use, 1, &removed));
-   TEST_ASSERT_EQUAL_INT(3, removed); /* drop and its two thumbnails */
-   TEST_ASSERT_EQUAL_INT(5, files_in_cache());
-   TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_find(keep, MUSIC_ART_THUMB_LARGE, path,
-                                                       sizeof(path), NULL));
-   TEST_ASSERT_EQUAL_INT(MUSIC_ART_NONE, music_art_thumb_find(drop, MUSIC_ART_THUMB_LARGE, path,
-                                                              sizeof(path), NULL));
+   TEST_ASSERT_EQUAL_INT(1 + MUSIC_ART_THUMB_COUNT, removed); /* drop and its thumbnails */
+   TEST_ASSERT_EQUAL_INT(1 + MUSIC_ART_THUMB_COUNT + 2, files_in_cache());
+   for (int i = 0; i < MUSIC_ART_THUMB_COUNT; i++) {
+      TEST_ASSERT_EQUAL_INT(SUCCESS, music_art_thumb_find(keep, music_art_thumb_sizes[i], path,
+                                                          sizeof(path), NULL));
+      TEST_ASSERT_EQUAL_INT(MUSIC_ART_NONE, music_art_thumb_find(drop, music_art_thumb_sizes[i],
+                                                                 path, sizeof(path), NULL));
+   }
 }
 
 /* Unused images and half-written files go; used ones and other files stay */

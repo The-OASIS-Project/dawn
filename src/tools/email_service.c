@@ -40,6 +40,9 @@
 
 #include "core/crypto_store.h"
 #include "core/pending_slots.h" /* pending_slots_now: expiry on a clock that never steps back */
+#include "core/tool_call_challenge.h"
+#include "core/tz.h"
+#include "core/user_tz.h"
 #include "logging.h"
 #include "tools/calendar_db.h"
 #include "tools/email_account_lease.h"
@@ -352,6 +355,17 @@ bool email_service_account_uses_lease(const email_account_t *acct) {
 bool email_svc_is_gmail_api(const email_account_t *acct) {
    return strcmp(acct->auth_type, "oauth") == 0 &&
           strcasestr(acct->imap_server, "gmail.com") != NULL;
+}
+
+bool email_svc_host_is_gmail(const char *host) {
+   /* googlemail.com: Google's other name for the same servers. */
+   return host && (strcasestr(host, "gmail.com") || strcasestr(host, "googlemail.com"));
+}
+
+bool email_svc_is_gmail_imap(const email_account_t *acct) {
+   /* gmail.com only: a googlemail.com account may name its folders
+    * "[Google Mail]/...", which the role lookup finds on the generic path. */
+   return strcasestr(acct->imap_server, "gmail.com") != NULL;
 }
 
 bool email_service_is_gmail_account(const email_account_t *acct) {
@@ -775,10 +789,11 @@ static int pick_victim(const void *base,
 
 int email_service_create_draft(int user_id,
                                const char *account_name,
-                               const char *to_addr,
-                               const char *to_name,
+                               const email_rcpt_t *rcpts,
+                               int rcpt_count,
                                const char *subject,
                                const char *body,
+                               const email_reply_ref_t *reply,
                                char *draft_id_out,
                                size_t draft_id_len,
                                char *from_account_out,
@@ -797,6 +812,11 @@ int email_service_create_draft(int user_id,
    }
    if (!subject || strlen(subject) > EMAIL_MAX_SUBJECT_LEN)
       return 1;
+   bool has_to = false;
+   for (int i = 0; rcpts && i < rcpt_count; i++)
+      has_to = has_to || (!rcpts[i].cc && rcpts[i].mbox.addr[0]);
+   if (!has_to || rcpt_count > EMAIL_MAX_RECIPIENTS)
+      return EMAIL_RC_FAILURE;
 
    /* Resolve the sending account — required, no implicit default.  Binding the
     * account here (and again verbatim at confirm time) is what prevents a reply
@@ -849,10 +869,13 @@ int email_service_create_draft(int user_id,
    generate_draft_id(d->draft_id, sizeof(d->draft_id));
 
    snprintf(d->from_account, sizeof(d->from_account), "%s", acct.name);
-   snprintf(d->to_address, sizeof(d->to_address), "%s", to_addr ? to_addr : "");
-   snprintf(d->to_name, sizeof(d->to_name), "%s", to_name ? to_name : "");
+   d->rcpt_count = 0;
+   for (int i = 0; rcpts && i < rcpt_count && i < EMAIL_MAX_RECIPIENTS; i++)
+      d->rcpts[d->rcpt_count++] = rcpts[i];
    snprintf(d->subject, sizeof(d->subject), "%s", subject);
    snprintf(d->body, sizeof(d->body), "%s", body);
+   if (reply)
+      d->reply = *reply;
 
    snprintf(draft_id_out, draft_id_len, "%s", d->draft_id);
    if (from_account_out && from_account_len > 0)
@@ -914,6 +937,17 @@ static void record_confirm_failure(int user_id) {
 
 static void expire_pending_trash_locked(void);
 
+/* What of a draft's description is always shown: the reply-code text keeps
+ * TOOL_CALL_CHALLENGE_DESC_MAX less its own 48 (llm_tools_reply_code.c). */
+#define EMAIL_DESCRIBE_WHO_MAX (TOOL_CALL_CHALLENGE_DESC_MAX - 48)
+/* What str_excerpt_line adds past the bytes it keeps (its "more" note). */
+#define EMAIL_EXCERPT_NOTE_MAX 40
+/* Why a draft has no text a reply code can show: its recipients wouldn't fit. */
+#define EMAIL_DESCRIBE_TOO_MANY                                                      \
+   "too many recipients to list in a text message; ask for this email again in the " \
+   "app or by voice (a draft is confirmed where it was made)"
+
+
 int email_service_describe_draft(int user_id,
                                  uint32_t session_id,
                                  const char *draft_id,
@@ -930,16 +964,44 @@ int email_service_describe_draft(int user_id,
       const email_draft_t *d = &s_email.drafts[i];
       if (d->draft_id[0] && !d->used && d->user_id == user_id &&
           d->origin.session_id == session_id && strcmp(d->draft_id, draft_id) == 0) {
-         char subject[160], body[320], name[96];
+         char subject[160], body[320], replying[160], redirected[96];
          str_excerpt_line(d->subject, 100, subject, sizeof(subject));
-         str_excerpt_line(d->body, 200, body, sizeof(body));
-         str_excerpt_line(d->to_name, 48, name, sizeof(name));
-         /* The address first: a display name is the model's to choose. */
+         /* Every recipient's address (a name is the sender's or the model's to
+          * choose), with who it's from, ahead of anything the text may cut: a
+          * list that wouldn't fit whole fails it rather than hide one. */
+         char to[EMAIL_RCPT_SHOWN_MAX];
+         if (!email_rcpt_list_shown(d->rcpts, d->rcpt_count, false, to, sizeof(to))) {
+            snprintf(out, out_len, "%s", EMAIL_DESCRIBE_TOO_MANY);
+            break;
+         }
+         str_excerpt_line(d->reply.shown, 100, replying, sizeof(replying));
+         str_excerpt_line(d->reply.redirected_from, 64, redirected, sizeof(redirected));
+         char as[300]; /* the whole alias, as the recipient address is shown whole */
+         str_excerpt_line(d->reply.send_as, 256, as, sizeof(as));
+         const size_t who_len = strlen("send email to  from ") + strlen(to) +
+                                strlen(d->from_account) + (as[0] ? strlen(" as ") + strlen(as) : 0);
+         if (who_len > EMAIL_DESCRIBE_WHO_MAX) {
+            snprintf(out, out_len, "%s", EMAIL_DESCRIBE_TOO_MANY);
+            break;
+         }
+         /* The body last, in what room is left (it is what the text may cut). */
+         const int n0 = snprintf(
+             out, out_len, "send email to %s from %s%s%s, subject \"%s\"%s%s%s%s%s: \"\"", to,
+             d->from_account, as[0] ? " as " : "", as, subject,
+             d->reply.message_id[0] ? ", replying to " : "", d->reply.message_id[0] ? replying : "",
+             redirected[0] ? " (not to its sender, " : "", redirected, redirected[0] ? ")" : "");
+         const size_t room = (n0 > 0 && (size_t)n0 + EMAIL_EXCERPT_NOTE_MAX + 1 < out_len)
+                                 ? out_len - (size_t)n0 - EMAIL_EXCERPT_NOTE_MAX - 1
+                                 : 0;
+         str_excerpt_line(d->body, room < 200 ? room : 200, body, sizeof(body));
          const int n = snprintf(out, out_len,
-                                "send email to %s%s%s%s from %s, subject \"%s\": "
+                                "send email to %s from %s%s%s, subject \"%s\"%s%s%s%s%s: "
                                 "\"%s\"",
-                                d->to_address, name[0] ? " (" : "", name, name[0] ? ")" : "",
-                                d->from_account, subject, body);
+                                to, d->from_account, as[0] ? " as " : "", as, subject,
+                                d->reply.message_id[0] ? ", replying to " : "",
+                                d->reply.message_id[0] ? replying : "",
+                                redirected[0] ? " (not to its sender, " : "", redirected,
+                                redirected[0] ? ")" : "", body);
          if (valid_for_sec) {
             *valid_for_sec = (int)(EMAIL_DRAFT_EXPIRY_SEC - (pending_slots_now() - d->created_at));
          }
@@ -983,6 +1045,15 @@ int email_service_describe_pending_trash(int user_id,
    }
    pthread_mutex_unlock(&s_email.pending_trash_mutex);
    return rc;
+}
+
+/* The Date header for a mail sent now, on the user's clock (as their listings
+ * and replies show times), never the process's zone. */
+static void date_header_now(int user_id, char *out, size_t out_size) {
+   struct tm tm;
+   tz_local(user_tz(user_id), time(NULL), &tm);
+   if (strftime(out, out_size, "%a, %d %b %Y %H:%M:%S %z", &tm) == 0)
+      out[0] = '\0';
 }
 
 int email_service_confirm_send(int user_id, const char *draft_id, const turn_origin_t *origin) {
@@ -1037,16 +1108,21 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
    found->used = true;
 
    /* Copy draft data to local before releasing mutex */
-   char from_account[128], to_addr[256], to_name[64], subject[256], body[4096];
+   char from_account[128], subject[256], body[4096];
    snprintf(from_account, sizeof(from_account), "%s", found->from_account);
-   snprintf(to_addr, sizeof(to_addr), "%s", found->to_address);
-   snprintf(to_name, sizeof(to_name), "%s", found->to_name);
+   email_rcpt_t rcpts[EMAIL_MAX_RECIPIENTS];
+   const int rcpt_count = found->rcpt_count;
+   memcpy(rcpts, found->rcpts, sizeof(rcpts));
    snprintf(subject, sizeof(subject), "%s", found->subject);
    snprintf(body, sizeof(body), "%s", found->body);
+   const email_reply_ref_t reply = found->reply;
 
    /* Clear the draft slot */
    sodium_memzero(found, sizeof(*found));
    pthread_mutex_unlock(&s_email.draft_mutex);
+
+   char date[64];
+   date_header_now(user_id, date, sizeof(date)); /* user_tz reads the database: no lock held */
 
    /* Send from the account bound to the draft — re-resolved (not re-chosen) so a
     * send always leaves from the account the draft was prepared for.  If it was
@@ -1066,7 +1142,14 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
          sodium_memzero(token, sizeof(token));
          return 1;
       }
-      int rc = gmail_send(token, acct.username, acct.display_name, to_addr, to_name, subject, body);
+      /* From a send-as alias when the reply answers mail sent from one: Gmail
+       * sends it as that alias only if it is a verified one of the account's,
+       * else from the account's own address. */
+      const bool as_alias = reply.send_as[0] != '\0';
+      int rc = gmail_send(token, as_alias ? reply.send_as : acct.username,
+                          as_alias ? reply.send_as_name : acct.display_name, rcpts, rcpt_count,
+                          subject, body, date, reply.in_reply_to, reply.references,
+                          reply.thread_id);
       sodium_memzero(token, sizeof(token));
       return rc;
    }
@@ -1079,7 +1162,13 @@ int email_service_confirm_send(int user_id, const char *draft_id, const turn_ori
       return 1;
    }
 
-   rc = email_send(&conn, to_addr, to_name, subject, body);
+   char *sent = NULL;
+   rc = email_send(&conn, rcpts, rcpt_count, subject, body, date, reply.in_reply_to,
+                   reply.references, &sent);
+   if (rc == 0)
+      email_svc_after_send(&acct, &conn, sent, reply.message_id); /* takes sent */
+   else
+      free(sent);
    sodium_memzero(&conn, sizeof(conn));
    return rc;
 }

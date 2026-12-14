@@ -304,9 +304,11 @@ void handle_forget_conversation_memories(ws_connection_t *conn, struct json_obje
 /**
  * @brief Forget one memory fact on a worker (memory_forget_fact): it waits for
  *        the user's running extraction.  Replies delete_memory_fact_response,
- *        with "restored" (the values it had replaced, current again).
+ *        with "restored" (the values it had replaced, current again), the
+ *        copies that went with it, and the close facts kept ("near"), unless
+ *        @p no_near (a forget from the review of those).
  */
-void webui_forget_memory_fact(ws_connection_t *conn, int64_t fact_id);
+void webui_forget_memory_fact(ws_connection_t *conn, int64_t fact_id, bool no_near);
 
 /**
  * @brief Delete every memory of the connection's user, on a worker
@@ -315,6 +317,24 @@ void webui_forget_memory_fact(ws_connection_t *conn, int64_t fact_id);
  * Answers with delete_all_memories_response.
  */
 void webui_forget_all_memories(ws_connection_t *conn);
+
+/**
+ * @brief Claim the user's one memory-job slot (webui_conv_memory.c): a count
+ *        or forget of a conversation, Delete All, or an import.  false when one
+ *        is already running for the user (or every slot is taken).  Release
+ *        with webui_memory_job_release().
+ *
+ * @param user_id The user
+ * @return true when claimed
+ */
+bool webui_memory_job_claim(int user_id);
+
+/**
+ * @brief Release a slot webui_memory_job_claim() took
+ *
+ * @param user_id The user
+ */
+void webui_memory_job_release(int user_id);
 
 /**
  * @brief Pin or unpin a conversation
@@ -389,6 +409,12 @@ void handle_restore_memory_fact(ws_connection_t *conn, struct json_object *paylo
  *        service thread and answered with the request's req (memory_graph.h)
  */
 void handle_get_memory_graph(ws_connection_t *conn, struct json_object *payload);
+
+/**
+ * @brief get_memory_items: the text and details of up to MEMORY_ITEMS_MAX
+ *        graph items by id, read inline (memory_items.h)
+ */
+void handle_get_memory_items(ws_connection_t *conn, struct json_object *payload);
 
 /**
  * @brief What memory learned per consolidation batch, newest first, a page at
@@ -467,14 +493,15 @@ void handle_delete_all_memories(ws_connection_t *conn, struct json_object *paylo
 /**
  * @brief Export all memories for the current user
  *
- * Supports "json" (DAWN lossless) and "text" (human-readable) formats.
+ * Supports "json" (DAWN's own file: facts, preferences, entities and their
+ * relations) and "text" (human-readable) formats.
  */
 void handle_export_memories(ws_connection_t *conn, struct json_object *payload);
 
 /**
- * @brief Import memories from JSON or plain text
- *
- * Supports preview mode (commit=false) and deduplication.
+ * @brief Answer an import_memories request: an import is an upload now
+ *        (POST /api/memory/import, webui_memory_transfer.c), so a page that
+ *        still sends this is told to reload
  */
 void handle_import_memories(ws_connection_t *conn, struct json_object *payload);
 

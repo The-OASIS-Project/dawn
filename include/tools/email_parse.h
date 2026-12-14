@@ -40,11 +40,11 @@ extern "C" {
  *
  * Handles the "Thu, 13 Mar 2026 10:30:00 +0000" and day-of-week-less
  * "13 Mar 2026 10:30:00 +0000" forms.  A numeric timezone offset (`%z`) is
- * honored so the result is a true UTC instant regardless of the sender's zone;
- * when the string carries no offset the local timezone is assumed (best effort,
- * matching the historical behavior).  Returns 0 (NOT a negative value, and NOT
- * a local-epoch guess) when the string is missing or unparseable, so callers
- * can treat 0 as "unknown" rather than a bogus 1970 timestamp.
+ * honored so the result is a true UTC instant regardless of the sender's zone,
+ * as is an RFC 5322 obsolete zone name (UT, UTC, GMT, EST/EDT, CST/CDT, MST/MDT,
+ * PST/PDT); with neither, the local timezone is assumed (best effort).  Returns 0 (NOT a negative
+ * value, and NOT a local-epoch guess) when the string is missing or unparseable, so callers can
+ * treat 0 as "unknown" rather than a bogus 1970 timestamp.
  */
 time_t email_parse_rfc822_date(const char *date_str);
 
@@ -136,7 +136,8 @@ const char *email_imap_match_paren(const char *open);
  * strings — still RFC 2047-encoded if the sender encoded them — for the caller
  * to decode; from_addr is assembled plain as "mailbox@host".  A NIL field yields
  * an empty output.  A value delivered as an IMAP literal ({N}) — which libcurl's
- * custom-command path discards — is treated as unavailable (empty), never a
+ * custom-command path leaves out of the body; the listing inlines literals first
+ * (email_imap_inline_literals) — is treated as unavailable (empty), never a
  * misparse.  Returns true if an ENVELOPE was found and parsed through the subject
  * field; false if no ENVELOPE is present OR the envelope is malformed before the
  * subject (missing '(', or an unterminated date/subject).
@@ -169,9 +170,9 @@ bool email_parse_envelope(const char *seg,
  *
  * Each message is bounded at its item-list's matching ')' (quote-aware).  When
  * that paren never closes — the ENVELOPE carried an IMAP literal ({N}) the
- * transport discarded, dropping the rest of the line and jumping straight to the
- * next "* <seq> FETCH" — it RESYNCS to that next "* " (searched after the literal
- * marker so a "* " inside an earlier quoted field can't false-match), so a
+ * transport discarded (the listing's fallback; it inlines literals first), dropping the rest of the
+ * line and jumping straight to the next "* <seq> FETCH" — it RESYNCS to that next "* " (searched
+ * after the literal marker so a "* " inside an earlier quoted field can't false-match), so a
  * literal-bearing message never swallows the rest of the batch.  Every returned
  * pointer is strictly past @p p (forward progress guaranteed).
  *
@@ -185,6 +186,21 @@ const char *email_imap_next_fetch(const char *p,
                                   const char **out_seg,
                                   size_t *out_seg_len,
                                   uint32_t *out_uid);
+
+/* A literal longer than this (a sender's subject or name) is inlined as "". */
+#define EMAIL_IMAP_LITERAL_MAX (16 * 1024)
+
+/**
+ * @brief An IMAP reply with each literal ({N} CRLF and N octets, outside a quoted
+ *        string) rewritten as a quoted string: '"' and '\' escaped, CR, LF and
+ *        NUL dropped (which unfolds a folded header), so the reply's lines are
+ *        its own again and a string's text can't start a line
+ * @param in   The reply as the server sent it (@p len bytes)
+ * @param out  Receives it, NUL-terminated (@p cap bytes; 2 * @p len + 1 always fits)
+ * @return false when it can't be done whole (a literal running past @p len, or no
+ *         room); a literal over EMAIL_IMAP_LITERAL_MAX becomes ""
+ */
+bool email_imap_inline_literals(const char *in, size_t len, char *out, size_t cap);
 
 /**
  * @brief Select the @p wanted newest (largest) UIDs from an IMAP UID SEARCH response.
@@ -359,6 +375,36 @@ email_copyuid_rc_t email_imap_copyuid_map(const email_copyuid_t *cap,
                                           int n,
                                           uint32_t *dest,
                                           uint32_t *dest_v);
+
+/**
+ * @brief The first well-formed msg-id in @p src, "<...>" brackets included
+ *
+ * A msg-id here is '<', 1 to EMAIL_MSGID_MAX - 3 printable ASCII characters
+ * other than '<' and '>', then '>': no space, control or 8-bit byte, so one
+ * can never end a header line or start another.  Anything else in @p src
+ * (comments, folding, junk) is skipped.
+ *
+ * @return true with @p out set, or false with @p out ""
+ */
+bool email_msgid_first(const char *src, char *out, size_t out_size);
+
+/**
+ * @brief The well-formed msg-ids of @p src, then @p append, as one References
+ *        value: space-separated, at most @p out_size - 1 bytes
+ *
+ * Malformed tokens are dropped, and @p append is not added again when it is
+ * already the last id.  When the ids don't all fit, the first (the thread's
+ * root) and as many of the newest as fit are kept, oldest of those first.
+ * @p out_size is capped at EMAIL_REFS_MAX so the header stays one line.
+ */
+void email_msgid_list(const char *src, const char *append, char *out, size_t out_size);
+
+/**
+ * @brief A read message's own chain into @p out (EMAIL_REFS_MAX bytes): the ids
+ *        of its References header, or when that has none the first id of its
+ *        In-Reply-To (RFC 5322 section 3.6.4); either may be NULL
+ */
+void email_reply_chain(const char *references, const char *in_reply_to, char *out, size_t out_size);
 
 #ifdef __cplusplus
 }

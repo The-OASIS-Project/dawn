@@ -50,6 +50,7 @@
 #include "logging.h"
 #include "tools/email_mime.h"
 #include "tools/email_parse.h"
+#include "tools/email_reply.h"
 #include "tools/email_transfer.h"
 #include "tools/gmail_client_internal.h"
 #include "tools/html_parser.h"
@@ -824,57 +825,80 @@ int gmail_search(const char *token,
  * Public API: Send
  * ============================================================================= */
 
+bool gmail_send_as_verified(const char *token, const char *alias) {
+   if (!token || !token[0] || !alias || !alias[0])
+      return false;
+   CURL *curl = gmail_create_curl();
+   if (!curl)
+      return false;
+   char *esc = curl_easy_escape(curl, alias, 0);
+   char url[sizeof(GMAIL_API_BASE) + 3 * 256 + 32];
+   const int n = esc ? snprintf(url, sizeof(url), GMAIL_API_BASE "/settings/sendAs/%s", esc) : -1;
+   curl_free(esc);
+   bool ok = false;
+   curl_buffer_t resp;
+   long http_code = 0;
+   CURLcode res = CURLE_OK;
+   if (n > 0 && (size_t)n < sizeof(url) &&
+       gmail_api_get_ex(curl, token, url, &resp, &http_code, &res) == 0) {
+      struct json_object *root = json_tokener_parse(resp.data);
+      curl_buffer_free(&resp);
+      /* verificationStatus is set only on custom "from" aliases; one without it
+       * needs no verification. */
+      const char *status = root ? gmail_json_str(root, "verificationStatus") : NULL;
+      ok = root && (!status || strcmp(status, "accepted") == 0);
+      if (root)
+         json_object_put(root);
+   }
+   curl_easy_cleanup(curl);
+   if (!ok)
+      OLOG_INFO("gmail: %s not confirmed as a verified send-as address (not one, pending, or "
+                "Gmail couldn't be asked); replying from the account's own",
+                alias);
+   return ok;
+}
+
 int gmail_send(const char *token,
                const char *from_addr,
                const char *display_name,
-               const char *to_addr,
-               const char *to_name,
+               const email_rcpt_t *rcpts,
+               int rcpt_count,
                const char *subject,
-               const char *body) {
-   if (!token || !token[0] || !from_addr || !to_addr || !subject || !body)
+               const char *body,
+               const char *date,
+               const char *in_reply_to,
+               const char *references,
+               const char *thread_id) {
+   if (!token || !token[0] || !from_addr || !rcpts || rcpt_count <= 0 ||
+       rcpt_count > EMAIL_MAX_RECIPIENTS || !subject || !body || !date)
       return 1;
 
-   /* Sanitize all header-injectable fields (including from_addr for consistency) */
+   /* Sanitize all header-injectable fields (including from_addr for consistency);
+    * compose builds the To and Cc lines, sanitizing each recipient. */
    char safe_from_addr[256];
-   char safe_subject[256], safe_to_name[64], safe_display_name[64], safe_to_addr[256];
+   char safe_subject[256], safe_display_name[64];
    email_sanitize_header_value(from_addr, safe_from_addr, sizeof(safe_from_addr));
    email_sanitize_header_value(subject, safe_subject, sizeof(safe_subject));
-   email_sanitize_header_value(to_name ? to_name : "", safe_to_name, sizeof(safe_to_name));
    email_sanitize_header_value(display_name ? display_name : "", safe_display_name,
                                sizeof(safe_display_name));
-   email_sanitize_header_value(to_addr, safe_to_addr, sizeof(safe_to_addr));
 
    /* Build From header */
    char from_header[512];
-   email_format_mailbox(safe_display_name, safe_from_addr, from_header, sizeof(from_header));
+   email_header_mailbox(safe_display_name, safe_from_addr, from_header, sizeof(from_header));
 
-   /* Build To header */
-   char to_header[512];
-   email_format_mailbox(safe_to_name, safe_to_addr, to_header, sizeof(to_header));
 
-   /* Build Date header */
-   char date_str[64];
-   time_t now = time(NULL);
-   struct tm tm_info;
-   localtime_r(&now, &tm_info);
-   strftime(date_str, sizeof(date_str), "%a, %d %b %Y %H:%M:%S %z", &tm_info);
-
-   /* Build RFC 2822 message */
-   size_t msg_size = strlen(body) + 1024;
-   char *message = malloc(msg_size);
+   const email_compose_t compose = { .date = date,
+                                     .from = from_header,
+                                     .rcpts = rcpts, /* Gmail sends to every To and Cc */
+                                     .rcpt_count = rcpt_count,
+                                     .subject = safe_subject,
+                                     .in_reply_to = in_reply_to,
+                                     .references = references,
+                                     .body = body,
+                                     .html_part = true };
+   char *message = email_compose_message(&compose);
    if (!message)
       return 1;
-
-   snprintf(message, msg_size,
-            "Date: %s\r\n"
-            "From: %s\r\n"
-            "To: %s\r\n"
-            "Subject: %s\r\n"
-            "Content-Type: text/plain; charset=UTF-8\r\n"
-            "MIME-Version: 1.0\r\n"
-            "\r\n"
-            "%s",
-            date_str, from_header, to_header, safe_subject, body);
 
    /* Base64url-encode the message */
    size_t msg_len = strlen(message);
@@ -891,6 +915,11 @@ int gmail_send(const char *token,
    /* Build JSON payload */
    struct json_object *json_payload = json_object_new_object();
    json_object_object_add(json_payload, "raw", json_object_new_string(b64_msg));
+   /* A reply joins the original's thread (Gmail also wants the In-Reply-To /
+    * References above and a matching subject).  The id is Gmail's own, but it
+    * travels as a JSON string, so json-c escapes it whatever it holds. */
+   if (thread_id && thread_id[0])
+      json_object_object_add(json_payload, "threadId", json_object_new_string(thread_id));
    const char *json_str = json_object_to_json_string(json_payload);
 
    CURL *curl = gmail_create_curl();
@@ -914,7 +943,8 @@ int gmail_send(const char *token,
       return 1;
    }
 
-   OLOG_INFO("gmail: message sent to %s", safe_to_addr);
+   OLOG_INFO("gmail: message sent to %s%s", rcpts[0].mbox.addr,
+             rcpt_count > 1 ? " and others" : "");
    return 0;
 }
 

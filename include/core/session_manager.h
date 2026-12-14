@@ -272,6 +272,10 @@ typedef struct {
  * 96 × 16B ≈ 1.5 KB/session. */
 #define MAX_TOOL_CITED_FACTS 96
 
+/* Close facts a turn's memory forgets may list and remember (two forget
+ * replies' worth); one past it is treated as the user's own ask. */
+#define SESSION_FORGET_OFFERED_MAX 24
+
 /**
  * @brief One fact the model was shown via a memory TOOL result this turn.
  *
@@ -592,6 +596,13 @@ typedef struct session {
    char *turn_attached;            // the note naming an email the user attached to this
                                    // turn (session_turn_attach_email); NULL = none
    uint32_t turn_number;           // turns begun on this session (the running one's number)
+   // The close facts a memory forget's reply listed in turn forget_offered_turn
+   // (memory_callback_forget.c): a forget naming only those lists none, so one
+   // forget can't chain into the next.  A later turn makes them stale.  Guarded by
+   // history_mutex.
+   uint32_t forget_offered_turn;
+   int forget_offered_count;
+   int64_t forget_offered_ids[SESSION_FORGET_OFFERED_MAX];
    // The running turn's conversation lease (conv_turn_lease.h): the token it
    // holds leases under, the conversation it holds (0 none), and whether its
    // wait for that lease was stopped, so the turn ends before its question is

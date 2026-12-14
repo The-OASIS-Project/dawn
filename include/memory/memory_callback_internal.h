@@ -30,6 +30,9 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "core/strbuf.h"
+#include "memory/memory_types.h"
+
 /* Most fact IDs one 'forget' or 'get' takes (bounds the response size). */
 #define MEMORY_FORGET_IDS_MAX 50
 
@@ -37,6 +40,11 @@
  * for @p max); malformed tokens are counted in *invalid_out and skipped, and
  * *capped_out set when more than @p max were given.  The count written. */
 int memory_parse_id_list(const char *s, int64_t *out, int max, int *invalid_out, bool *capped_out);
+
+/* One fact as search and recent list it, and a forget lists the close facts it
+ * kept: "- [ID:12] (told) text", the word saying how it was learned when there
+ * is one (memory_fact_kind_word). */
+void memory_append_fact_line(strbuf_t *sb, const memory_fact_t *fact);
 
 /* 'forget' (memory_callback_forget.c): @p value is the IDs with optional
  * duplicate_of / newer_fact_id (replaced_by: an old name for duplicate_of). */

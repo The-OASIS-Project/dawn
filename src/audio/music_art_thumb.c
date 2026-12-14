@@ -70,9 +70,6 @@
 /* JPEG quality: a 64 px cover averages ~2 KB, with no artefacts at its size */
 #define THUMB_JPEG_QUALITY 85
 
-static const int k_sizes[] = { MUSIC_ART_THUMB_SMALL, MUSIC_ART_THUMB_LARGE };
-#define THUMB_SIZE_COUNT ((int)(sizeof(k_sizes) / sizeof(k_sizes[0])))
-
 /* Scanner thread only */
 static char s_failed[THUMB_FAILED_MAX][MUSIC_ART_NAME_MAX];
 static int s_failed_count;
@@ -155,9 +152,10 @@ static void remember_failed(const char *name) {
 }
 
 static bool has_all_thumbs(const char *name) {
-   for (int i = 0; i < THUMB_SIZE_COUNT; i++) {
+   for (int i = 0; i < MUSIC_ART_THUMB_COUNT; i++) {
       char path[PATH_MAX];
-      if (music_art_thumb_find(name, k_sizes[i], path, sizeof(path), NULL) != SUCCESS) {
+      if (music_art_thumb_find(name, music_art_thumb_sizes[i], path, sizeof(path), NULL) !=
+          SUCCESS) {
          return false;
       }
    }
@@ -299,7 +297,9 @@ static int make_thumbs(fz_context *ctx, const char *name, const unsigned char *d
       }
       int tw = 0;
       int th = 0;
-      music_art_fit(img->w, img->h, MUSIC_ART_THUMB_LARGE, &tw, &th);
+      /* Decoded to at least the largest size (JPEG reduces in the decode);
+       * every size is box-scaled down from that */
+      music_art_fit(img->w, img->h, MUSIC_ART_THUMB_MAX, &tw, &th);
       fz_matrix ctm = fz_scale((float)tw, (float)th);
       int dw = 0;
       int dh = 0;
@@ -313,8 +313,8 @@ static int make_thumbs(fz_context *ctx, const char *name, const unsigned char *d
           (rgb->n != THUMB_RGB_CHANNELS && rgb->n != THUMB_RGBA_CHANNELS)) {
          fz_throw(ctx, FZ_ERROR_GENERIC, "%d channels", rgb->n);
       }
-      for (int i = 0; i < THUMB_SIZE_COUNT; i++) {
-         make_one(ctx, rgb, name, k_sizes[i], &store_failed);
+      for (int i = 0; i < MUSIC_ART_THUMB_COUNT; i++) {
+         make_one(ctx, rgb, name, music_art_thumb_sizes[i], &store_failed);
       }
    }
    fz_always(ctx) {

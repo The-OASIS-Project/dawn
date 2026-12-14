@@ -122,10 +122,11 @@ int webui_images_handle_download(struct lws *wsi, const char *image_id, int user
  *
  * The music library is shared, so the caller only checks that someone is
  * logged in.  Sent with the file's own MIME type and cached for good (the
- * name is the image's hash).  A `size` query argument of MUSIC_ART_THUMB_SMALL
- * or _LARGE serves that thumbnail when it has been made (or the cover when it
- * is the smaller file), for good; otherwise, or for any other size, the full
- * cover cached for an hour only, so a thumbnail made later is asked for again.
+ * name is the image's hash).  A `size` query argument of a thumbnail size
+ * (MUSIC_ART_THUMB_SMALL, _LARGE or _XLARGE) serves that thumbnail when it has
+ * been made (or the cover when it is the smaller file), for good; otherwise,
+ * or for any other size, the full cover cached for an hour only, so a
+ * thumbnail made later is asked for again.
  * A cover that never gets thumbnails (music_art_has_thumbs) is always served
  * whole, for good.
  *

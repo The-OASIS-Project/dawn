@@ -42,9 +42,9 @@
 #include "memory/memory_db_admin.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_extraction_range.h"
-#include "memory/memory_note_bridge.h"
 #include "memory/memory_summarize_missing.h"
 #include "tools/document_db.h"
+#include "tools/document_note_glosses.h"
 
 /* =============================================================================
  * Memory cleanup_meta_facts — bulk-delete interaction-event "meta-facts"
@@ -490,45 +490,10 @@ int handle_memory_backfill_note_glosses(int client_fd, const char *payload, uint
       return send_text_response(client_fd, ADMIN_RESP_FAILURE, "User not found");
    }
 
-   const int batch = 64;
-   document_t *notes = malloc(sizeof(document_t) * (size_t)batch);
-   if (!notes) {
-      return send_text_response(client_fd, ADMIN_RESP_SERVICE_ERROR, "Out of memory");
+   int created = 0, existing = 0, failed = 0;
+   if (document_note_glosses_rebuild(user.id, &created, &existing, &failed) != SUCCESS) {
+      return send_text_response(client_fd, ADMIN_RESP_SERVICE_ERROR, "Note listing failed");
    }
-
-   int created = 0, existing = 0, failed = 0, offset = 0;
-   for (;;) {
-      int count = 0;
-      if (document_db_list_filtered(user.id, DOC_KIND_NOTES, notes, batch, offset, &count) !=
-          SUCCESS) {
-         free(notes);
-         return send_text_response(client_fd, ADMIN_RESP_SERVICE_ERROR, "Note listing failed");
-      }
-      for (int i = 0; i < count; i++) {
-         /* Glosses are per-owner — only backfill the caller's own notes (the
-          * listing also returns global notes that may be owned by others). */
-         if (notes[i].user_id != user.id) {
-            continue;
-         }
-         int64_t gloss_id = 0;
-         memory_db_fact_find_by_note_doc_id(user.id, notes[i].id, &gloss_id);
-         if (gloss_id > 0) {
-            existing++;
-            continue;
-         }
-         if (memory_note_bridge_upsert_gloss(user.id, notes[i].id, notes[i].filename) == SUCCESS) {
-            created++;
-         } else {
-            failed++; /* the bridge logged the reason (e.g. label tripped the filter) */
-         }
-      }
-      if (count < batch) {
-         break;
-      }
-      offset += count;
-   }
-   free(notes);
-   notes = NULL;
 
    char msg[256];
    snprintf(msg, sizeof(msg),
