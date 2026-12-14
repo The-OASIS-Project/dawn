@@ -3596,6 +3596,7 @@ dawn_add_unit_test(test_memory_import
            ${SRC_ROOT}/src/memory/memory_import_report.c
            ${SRC_ROOT}/src/memory/memory_db_import.c
            ${SRC_ROOT}/src/memory/memory_db_import_graph.c
+           ${SRC_ROOT}/src/memory/memory_db_export.c
            ${SRC_ROOT}/src/memory/memory_export.c
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
@@ -3615,9 +3616,29 @@ dawn_add_unit_test(test_memory_import_v2
            ${SRC_ROOT}/src/memory/memory_import_report.c
            ${SRC_ROOT}/src/memory/memory_db_import.c
            ${SRC_ROOT}/src/memory/memory_db_import_graph.c
+           ${SRC_ROOT}/src/memory/memory_db_export.c
            ${SRC_ROOT}/src/memory/memory_export.c
            ${SRC_ROOT}/src/memory/memory_note_bridge.c
            ${SRC_ROOT}/src/tools/document_note_glosses.c
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# The complete memory export: a store with every kind of row round-trips
+# through an empty user; the same file into its store adds nothing and a second
+# export is the same bytes; every column of the memory tables classified.
+dawn_add_unit_test(test_memory_export_v2
+   SOURCES test_memory_export_v2.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+           ${SRC_ROOT}/src/memory/memory_import.c
+           ${SRC_ROOT}/src/memory/memory_import_parse.c
+           ${SRC_ROOT}/src/memory/memory_import_parse_v2.c
+           ${SRC_ROOT}/src/memory/memory_import_plan.c
+           ${SRC_ROOT}/src/memory/memory_import_report.c
+           ${SRC_ROOT}/src/memory/memory_db_import.c
+           ${SRC_ROOT}/src/memory/memory_db_import_graph.c
+           ${SRC_ROOT}/src/memory/memory_db_export.c
+           ${SRC_ROOT}/src/memory/memory_export.c
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)
@@ -3827,6 +3848,7 @@ add_dependencies(test_memory_consolidate models_toml_builtin)
 add_dependencies(test_memory_consolidation_db models_toml_builtin)
 add_dependencies(test_memory_import models_toml_builtin)
 add_dependencies(test_memory_import_v2 models_toml_builtin)
+add_dependencies(test_memory_export_v2 models_toml_builtin)
 add_dependencies(test_memory_db_insert models_toml_builtin)
 add_dependencies(test_memory_extraction_run models_toml_builtin)
 if(ENABLE_WEBUI)

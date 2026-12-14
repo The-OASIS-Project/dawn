@@ -83,6 +83,10 @@ void memory_import_set_error_count(memory_import_state_t *imp,
    memory_import_fail(imp, reason, imp->error_buf);
 }
 
+size_t memory_import_file_bound(const memory_import_state_t *imp, size_t size) {
+   return imp->trust ? SIZE_MAX : size;
+}
+
 char *memory_import_bounded_copy(const char *src, size_t size, bool *shortened) {
    const size_t len = strlen(src);
    const size_t keep = len < size ? len : size - 1;
@@ -227,7 +231,8 @@ bool memory_import_parse_fact(memory_import_state_t *imp,
       return true;
    }
    memory_import_parse_common(imp, i, item, now);
-   memory_import_set_fact_text(imp, i, text, MEMORY_IMPORT_FILE_FACT_MAX);
+   memory_import_set_fact_text(imp, i, text,
+                               memory_import_file_bound(imp, MEMORY_IMPORT_FILE_FACT_MAX));
    json_object *v = NULL;
    if (imp->trust && json_object_object_get_ex(item, "origin", &v) &&
        json_object_is_type(v, json_type_int)) {
@@ -267,8 +272,11 @@ void memory_import_set_preference(memory_import_state_t *imp,
       row->outcome = MEMORY_IMPORT_INVALID;
       return;
    }
-   x->category = memory_import_bounded_copy(category, MEMORY_CATEGORY_MAX, &x->shortened);
-   x->text = memory_import_bounded_copy(value, MEMORY_PREF_VALUE_MAX, &x->shortened);
+   x->category = memory_import_bounded_copy(category,
+                                            memory_import_file_bound(imp, MEMORY_CATEGORY_MAX),
+                                            &x->shortened);
+   x->text = memory_import_bounded_copy(value, memory_import_file_bound(imp, MEMORY_PREF_VALUE_MAX),
+                                        &x->shortened);
    if (!x->category || !x->text || !x->category[0] || !x->text[0]) {
       row->outcome = MEMORY_IMPORT_INVALID;
       return;
@@ -407,16 +415,17 @@ static bool prefs_heading(const char *s, const char *e) {
 }
 
 /* Under the preferences heading, @p line's category when it is a stored
- * preference's shape, "key: value" with a key of no spaces (the text export
- * writes them so), with the separator cut off to end it; else NULL: a line of
- * prose ("Prefers concise answers", "Prefers two editors: vim and emacs") is
- * a fact. */
-static char *pref_category(char *line) {
+ * preference's shape, "key: value", with the separator cut off to end it; else
+ * NULL.  In a pasted list the key has no spaces, so a line of prose ("Prefers
+ * concise answers", "Prefers two editors: vim and emacs") is a fact; in DAWN's
+ * own text export (@p any_key) every line there is a preference, whose
+ * category may hold spaces (the consolidator stores what the model wrote). */
+static char *pref_category(char *line, bool any_key) {
    char *sep = strstr(line, IMPORT_TEXT_PREF_SEP);
    if (!sep || sep == line) {
       return NULL;
    }
-   for (const char *c = line; c < sep; c++) {
+   for (const char *c = line; c < sep && !any_key; c++) {
       if (*c == ' ' || *c == '\t') {
          return NULL;
       }
@@ -429,7 +438,7 @@ static char *pref_category(char *line) {
  * "key: value" line a preference. */
 static void text_row(memory_import_state_t *imp, int i, char *line, bool in_prefs, bool old_cut) {
    imp->rows[i].confidence = MEMORY_IMPORT_TEXT_CONFIDENCE;
-   if (in_prefs && pref_category(line)) {
+   if (in_prefs && pref_category(line, imp->dawn_text)) {
       imp->rows[i].kind = MEMORY_IMPORT_ROW_PREFERENCE;
       memory_import_set_preference(imp, i, line,
                                    line + strlen(line) + strlen(IMPORT_TEXT_PREF_SEP));

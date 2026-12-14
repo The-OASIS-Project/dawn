@@ -16,25 +16,34 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Moving memories in and out of the WebUI.  export_memories answers in one
- * frame (memory_export.c builds it).  An import is an HTTP upload, read on the
- * libwebsockets thread;
- * the import itself (parse, match, write) runs on a detached worker holding
+ * Moving memories in and out of the WebUI.  An export is a download,
+ * GET /api/memory/export: the file is written to a temporary file and served
+ * from it.  It is built on the WebSocket service thread, which serves every
+ * client: about 87 ms for 16,000 rows on a Jetson Orin; a build over
+ * EXPORT_BUILD_BUDGET_MS (about 45,000 rows) is the point to move it to a
+ * worker.  An import is an HTTP upload, read on the libwebsockets
+ * thread; the import itself (parse, match, write) runs on a detached worker holding
  * the user's memory-job slot, which answers with a memory_import frame to the
  * user's browser tabs (by user id: the worker holds no connection).  The
- * WebSocket request this replaced, import_memories, is answered "reload".
+ * WebSocket requests these replaced, export_memories and import_memories,
+ * are answered "reload".
  */
 
 #include "webui/webui_memory_transfer.h"
 
 #include <json-c/json.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
+#include "auth/auth_db.h"
+#include "config/dawn_config.h"
 #include "dawn_error.h"
 #include "logging.h"
 #include "memory/memory_export.h"
@@ -61,9 +70,13 @@
 
 #define ERR_BUSY "Memory is busy with another change; try again shortly."
 #define ERR_RELOAD "This page is out of date. Reload it to import memories."
+#define ERR_EXPORT_BUSY "Memory is busy with another change; export when it has finished."
+#define ERR_RELOAD_EXPORT "This page is out of date. Reload it to export memories."
 
 struct memory_import_upload {
    int user_id;
+   char username[AUTH_USERNAME_MAX]; /* for the audit log */
+   char ip[AUTH_IP_MAX];
    memory_import_opts_t opts;
    char *body;
    size_t len;
@@ -73,6 +86,8 @@ struct memory_import_upload {
 
 typedef struct {
    memory_import_opts_t opts;
+   char username[AUTH_USERNAME_MAX];
+   char ip[AUTH_IP_MAX];
    uint32_t import_id;
    char *body;
    size_t len;
@@ -116,7 +131,10 @@ static bool arg_is(struct lws *wsi, const char *name, const char *value) {
    return v && strcmp(v, value) == 0;
 }
 
-int webui_memory_import_upload_start(struct lws *wsi, memory_import_upload_t **out, int user_id) {
+int webui_memory_import_upload_start(struct lws *wsi,
+                                     memory_import_upload_t **out,
+                                     const auth_session_t *session) {
+   const int user_id = session->user_id;
    *out = NULL;
    char cl[SHORT_HEADER_MAX];
    size_t expect = 0;
@@ -144,6 +162,9 @@ int webui_memory_import_upload_start(struct lws *wsi, memory_import_upload_t **o
       return send_error(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Out of memory");
    }
    up->user_id = user_id;
+   snprintf(up->username, sizeof(up->username), "%s", session->username);
+   snprintf(up->ip, sizeof(up->ip), "unknown");
+   lws_get_peer_simple(wsi, up->ip, sizeof(up->ip));
    up->opts.user_id = user_id;
    up->opts.commit = arg_is(wsi, "commit=", "1");
    up->opts.include_forgotten = arg_is(wsi, "forgotten=", "1");
@@ -227,6 +248,19 @@ static void *import_worker(void *arg) {
       json_object_object_add(payload, "success", json_object_new_boolean(0));
       json_object_object_add(payload, "error", json_object_new_string("Out of memory"));
    }
+   if (job->opts.commit) {
+      /* Counts only: never a memory's text. */
+      json_object *ok = NULL;
+      json_object *stopped = NULL;
+      const bool done = json_object_object_get_ex(payload, "success", &ok) &&
+                        json_object_get_boolean(ok);
+      const bool part = json_object_object_get_ex(payload, "stopped", &stopped) &&
+                        json_object_get_boolean(stopped);
+      char details[64];
+      snprintf(details, sizeof(details), "%s, %d rows added",
+               done ? "complete" : (part ? "stopped" : "failed"), added);
+      auth_db_log_event("MEMORY_IMPORTED", job->username, job->ip, details);
+   }
    json_object_object_add(payload, "import_id", json_object_new_int64(job->import_id));
    json_object_object_add(payload, "committed", json_object_new_boolean(job->opts.commit));
    json_object_object_add(payload, "max_bytes", json_object_new_int64(MEMORY_IMPORT_MAX_BYTES));
@@ -265,6 +299,8 @@ int webui_memory_import_upload_complete(struct lws *wsi, memory_import_upload_t 
    }
    const unsigned int id = atomic_fetch_add(&s_next_import_id, 1) + 1;
    job->opts = up->opts;
+   memcpy(job->username, up->username, sizeof(job->username));
+   memcpy(job->ip, up->ip, sizeof(job->ip));
    job->import_id = id;
    job->body = up->body; /* the worker's now */
    job->len = up->len;
@@ -289,52 +325,130 @@ int webui_memory_import_upload_complete(struct lws *wsi, memory_import_upload_t 
    return send_json(wsi, HTTP_STATUS_IMPORT_ACCEPTED, body);
 }
 
-/**
- * @brief Export all memories for the current user
- *
- * Supports two formats:
- * - "json": DAWN's own file (facts, preferences, entities and their relations)
- * - "text": Human-readable text (portable to other AIs)
- */
+/* Room for the download's extra headers: the security headers (~430 bytes),
+ * its cache policy and its file name. */
+#define EXPORT_HEADERS_MAX 1024
+
+/* An export built on the service thread longer than this holds up every
+ * client: the point to move the build to a worker (ms). */
+#define EXPORT_BUILD_BUDGET_MS 250
+
+static struct timespec mono_now(void) {
+   struct timespec t;
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   return t;
+}
+
+/* The download's extra headers into @p out: the security headers, no caching,
+ * and the attachment named with today's date.  Their length, or 0. */
+static int export_headers(char *out, size_t size, bool text) {
+   char date[sizeof("YYYY-MM-DD")];
+   const time_t now = time(NULL);
+   struct tm tm;
+   if (!localtime_r(&now, &tm) || strftime(date, sizeof(date), "%Y-%m-%d", &tm) == 0) {
+      snprintf(date, sizeof(date), "export");
+   }
+   int sec_len = 0;
+   const char *sec = webui_get_static_security_headers(&sec_len);
+   const int len = snprintf(out, size,
+                            "%.*sCache-Control: no-store\r\n"
+                            "Content-Disposition: attachment; filename=\"dawn-memory-%s.%s\"\r\n",
+                            sec_len, sec, date, text ? "txt" : "json");
+   return len > 0 && (size_t)len < size ? len : 0;
+}
+
+/* The file for @p user_id written to a temporary file (@p path), with the
+ * user's memory-job slot held only while it is built, so it is never read
+ * half way through an import or a delete.  The HTTP status to answer with
+ * when it isn't made (0: made). */
+static unsigned int export_build(int user_id,
+                                 bool text,
+                                 char *path,
+                                 size_t size,
+                                 memory_export_counts_t *counts) {
+   if (!webui_memory_job_claim(user_id)) {
+      return HTTP_STATUS_CONFLICT;
+   }
+   const struct timespec t0 = mono_now();
+   const int rc = memory_export_temp_file(user_id, text ? MEMORY_EXPORT_TEXT : MEMORY_EXPORT_JSON,
+                                          path, size, counts);
+   const struct timespec t1 = mono_now();
+   webui_memory_job_release(user_id);
+   if (rc != SUCCESS) {
+      return HTTP_STATUS_INTERNAL_SERVER_ERROR;
+   }
+   const long ms = (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+   if (ms > EXPORT_BUILD_BUDGET_MS) {
+      OLOG_WARNING("WebUI: memory export for user %d (%d facts, %d relations) built in %ld ms, "
+                   "over the %d ms the service thread can spare",
+                   user_id, counts->facts, counts->relations, ms, EXPORT_BUILD_BUDGET_MS);
+   } else {
+      OLOG_INFO("WebUI: memory export for user %d (%d facts, %d preferences, %d entities, %d "
+                "relations, %d summaries, %d contacts) built in %ld ms",
+                user_id, counts->facts, counts->preferences, counts->entities, counts->relations,
+                counts->summaries, counts->contacts, ms);
+   }
+   return 0;
+}
+
+int webui_memory_export_serve(struct lws *wsi, const auth_session_t *session) {
+   char fmt[SHORT_HEADER_MAX];
+   const char *f = lws_get_urlarg_by_name(wsi, "format=", fmt, sizeof(fmt));
+   if (f && strcmp(f, "json") != 0 && strcmp(f, "text") != 0) {
+      return send_json(wsi, HTTP_STATUS_BAD_REQUEST,
+                       "{\"success\":false,\"error\":\"Invalid format (use 'json' or 'text')\"}");
+   }
+   const bool text = f && strcmp(f, "text") == 0;
+
+   /* Files a stop left between writing and serving (this one's name goes as
+    * soon as it is open). */
+   memory_export_sweep();
+   char path[CONFIG_PATH_MAX + NAME_MAX];
+   memory_export_counts_t counts;
+   const unsigned int refused = export_build(session->user_id, text, path, sizeof(path), &counts);
+   if (refused) {
+      return send_json(wsi, refused,
+                       refused == HTTP_STATUS_CONFLICT
+                           ? "{\"success\":false,\"error\":\"" ERR_EXPORT_BUSY "\"}"
+                           : "{\"success\":false,\"error\":\"Couldn't read your memory; try "
+                             "again.\"}");
+   }
+   char headers[EXPORT_HEADERS_MAX];
+   const int len = export_headers(headers, sizeof(headers), text);
+   const int n = len > 0
+                     ? lws_serve_http_file(wsi, path,
+                                           text ? "text/plain; charset=utf-8" : "application/json",
+                                           headers, len)
+                     : -1;
+   /* lws holds the file open from here: the name goes now, the bytes when it
+    * closes it (a stop before then leaves nothing for the sweep either). */
+   unlink(path);
+   if (n < 0) {
+      OLOG_ERROR("WebUI: memory export for user %d couldn't be served", session->user_id);
+      return LWS_CLOSE_CONNECTION;
+   }
+   char ip[AUTH_IP_MAX] = "unknown";
+   lws_get_peer_simple(wsi, ip, sizeof(ip));
+   auth_db_log_event("MEMORY_EXPORTED", session->username, ip, text ? "text" : "json");
+   if (n > 0 && lws_http_transaction_completed(wsi)) {
+      return LWS_CLOSE_CONNECTION;
+   }
+   return 0;
+}
+
 void handle_export_memories(ws_connection_t *conn, struct json_object *payload) {
+   (void)payload;
    if (!conn_require_auth(conn)) {
       return;
    }
-
    json_object *response = json_object_new_object();
-   json_object_object_add(response, "type", json_object_new_string("export_memories_response"));
    json_object *resp_payload = json_object_new_object();
-
-   /* Parse format (default: "json") */
-   const char *format = "json";
-   if (payload) {
-      json_object *fmt_obj;
-      if (json_object_object_get_ex(payload, "format", &fmt_obj)) {
-         format = json_object_get_string(fmt_obj);
-      }
-   }
-
-   /* Validate format */
-   if (strcmp(format, "json") != 0 && strcmp(format, "text") != 0) {
-      json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
-      json_object_object_add(resp_payload, "error",
-                             json_object_new_string("Invalid format (use 'json' or 'text')"));
-      json_object_object_add(response, "payload", resp_payload);
-      send_json_response(conn, response);
-      json_object_put(response);
-      return;
-   }
-   /* Copy format before response is freed (format may point into payload JSON) */
-   const bool is_text = (strcmp(format, "text") == 0);
-
-   memory_export_fill(conn->auth_user_id, is_text, resp_payload);
-
+   json_object_object_add(response, "type", json_object_new_string("export_memories_response"));
+   json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
+   json_object_object_add(resp_payload, "error", json_object_new_string(ERR_RELOAD_EXPORT));
    json_object_object_add(response, "payload", resp_payload);
    send_json_response(conn, response);
    json_object_put(response);
-
-   OLOG_INFO("WebUI: User %d exported memories (format=%s)", conn->auth_user_id,
-             is_text ? "text" : "json");
 }
 
 void handle_import_memories(ws_connection_t *conn, struct json_object *payload) {

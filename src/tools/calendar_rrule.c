@@ -40,6 +40,13 @@
  * window (a COUNT rule starting long before it). */
 #define CALENDAR_RRULE_MAX_STEPS 10000
 
+/* Candidate times libical may try for one event whose dates are limited: each
+ * listed hour, minute and second of each day (each minute and second of each
+ * hour, for an hourly rule) it walks.  libical tries about
+ * 500,000 a second on a Jetson AGX Orin, so this is about half a second for a
+ * rule whose dates never match (each time rejected inside one step). */
+#define CALENDAR_RRULE_MAX_CANDIDATES 250000
+
 /* A period's approximate length in seconds (months and years rounded down,
  * which only overestimates the count). */
 static long period_seconds(icalrecurrencetype_frequency freq) {
@@ -63,6 +70,13 @@ static int by_count(const short *list, int size) {
    while (n < size && list[n] != ICAL_RECURRENCE_ARRAY_MAX)
       n++;
    return n;
+}
+
+/* Empties a libical BY* list.  Every entry: libical 3.0 still reads a list
+ * whose first entry alone is the end marker. */
+static void by_clear(short *list, int size) {
+   for (int n = 0; n < size; n++)
+      list[n] = ICAL_RECURRENCE_ARRAY_MAX;
 }
 
 /* Periods (years, or months for a monthly rule ×12) the probe looks through:
@@ -231,11 +245,40 @@ static int expand_parsed(const char *rrule,
                          calendar_rrule_emit_fn emit,
                          void *ctx,
                          int *count_out) {
-   /* Rules repeating every second or minute: no calendar app makes them, and
-    * libical tries every second (or minute) between matches.  A non-Gregorian
-    * calendar scale (RSCALE) can make libical's search never end. */
+   /* The rule comes from the calendar's server, so libical's work on it must
+    * stay bounded whatever it says.  Refused here and below:
+    * - repeating every second or minute: no calendar app makes it, and libical
+    *   tries every second (or minute) between matches;
+    * - a non-Gregorian calendar scale (RSCALE), whose search may never end;
+    * - an all-day event repeating hourly (no app makes one): libical doesn't
+    *   move a date by hours, so one step could walk every hour since its
+    *   first day;
+    * - a monthly or yearly rule picking by position (BYSETPOS) among several
+    *   listed times: libical finds none and searches to its own limit, over a
+    *   second whatever the window, and no app writes the pair (one time per
+    *   date, as "the last weekday at 9:00", is picked among dates and kept);
+    * - dates that can never occur (rule_has_a_date);
+    * - a COUNT rule starting too long before the window (counted from there);
+    * - a rule with limited dates and more listed times than libical can try
+    *   quickly in the days it walks.
+    * Times of day listed on an all-day event (RFC 5545 forbids them with a
+    * date start) are ignored: the event repeats on its dates. */
    if (recur.freq == ICAL_NO_RECURRENCE || recur.freq == ICAL_SECONDLY_RECURRENCE ||
        recur.freq == ICAL_MINUTELY_RECURRENCE || recur.rscale)
+      return FAILURE;
+   if (all_day && recur.freq == ICAL_HOURLY_RECURRENCE)
+      return FAILURE;
+   if (all_day) {
+      by_clear(recur.by_hour, ICAL_BY_HOUR_SIZE);
+      by_clear(recur.by_minute, ICAL_BY_MINUTE_SIZE);
+      by_clear(recur.by_second, ICAL_BY_SECOND_SIZE);
+   }
+   const int n_hour = by_count(recur.by_hour, ICAL_BY_HOUR_SIZE);
+   const int n_minute = by_count(recur.by_minute, ICAL_BY_MINUTE_SIZE);
+   const int n_second = by_count(recur.by_second, ICAL_BY_SECOND_SIZE);
+   const int n_setpos = by_count(recur.by_set_pos, ICAL_BY_SETPOS_SIZE);
+   if (n_setpos && (n_hour > 1 || n_minute > 1 || n_second > 1) &&
+       (recur.freq == ICAL_MONTHLY_RECURRENCE || recur.freq == ICAL_YEARLY_RECURRENCE))
       return FAILURE;
 
    icaltimezone *utc = icaltimezone_get_utc_timezone();
@@ -273,6 +316,33 @@ static int expand_parsed(const char *rrule,
       OLOG_WARNING("calendar: RRULE '%s' starts too long before the window", rrule);
       return FAILURE;
    }
+   /* libical tries every listed time of every day (or hour) it walks, and a
+    * time the rule's date parts reject isn't a step: a rule whose dates never
+    * or rarely match does all of them inside one step, past the step cap (a
+    * weekly, monthly or yearly rule too: BYMONTH is checked after the times).
+    * An hourly rule's BYHOUR only limits; below it, each list multiplies.
+    * With no date part every period matches and the occurrence cap ends the
+    * walk at once; so does a weekly rule limited only to its weekdays. */
+   const bool on_days = by_count(recur.by_day, ICAL_BY_DAY_SIZE) > 0;
+   const bool dated = n_setpos || by_count(recur.by_month, ICAL_BY_MONTH_SIZE) ||
+                      by_count(recur.by_month_day, ICAL_BY_MONTHDAY_SIZE) ||
+                      by_count(recur.by_year_day, ICAL_BY_YEARDAY_SIZE) ||
+                      by_count(recur.by_week_no, ICAL_BY_WEEKNO_SIZE) ||
+                      (on_days && recur.freq != ICAL_WEEKLY_RECURRENCE);
+   const time_t walk_from = recur.count > 0 || first_t > window_start ? first_t : window_start;
+   const time_t walk_to = icaltime_as_timet_with_zone(recur.until, utc);
+   const bool hourly = recur.freq == ICAL_HOURLY_RECURRENCE;
+   const long long unit = hourly ? 3600 : 86400;
+   /* One period more: libical may try a whole period that began earlier. */
+   const long long units = (walk_to > walk_from ? (long long)(walk_to - walk_from) / unit : 0) +
+                           period_seconds(recur.freq) / unit + 1;
+   const long long per_unit = (long long)(n_hour && !hourly ? n_hour : 1) *
+                              (n_minute ? n_minute : 1) * (n_second ? n_second : 1);
+   if (dated && units > CALENDAR_RRULE_MAX_CANDIDATES / per_unit) {
+      OLOG_WARNING("calendar: RRULE '%s' lists too many times to try", rrule);
+      return FAILURE;
+   }
+
    /* An hourly rule with no COUNT starts at the window, moved by whole periods
     * of wall-clock hours (what it steps on) so its hours stay where they were
     * across a daylight-saving change (set_start re-aligns them); one period
