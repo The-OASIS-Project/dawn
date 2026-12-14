@@ -128,7 +128,8 @@ static bool parse_entity(memory_import_state_t *imp, json_object *item, int64_t 
    }
    x->file_id = json_ref(item, "id");
    x->refs[MEMORY_IMPORT_REF_ALIAS] = json_ref(item, "alias_of");
-   x->text = memory_import_bounded_copy(name, MEMORY_IMPORT_NAME_MAX, &x->shortened);
+   x->text = memory_import_bounded_copy(name, memory_import_file_bound(imp, MEMORY_IMPORT_NAME_MAX),
+                                        &x->shortened);
    char canonical[MEMORY_ENTITY_NAME_MAX];
    canonical[0] = '\0';
    if (x->text) {
@@ -223,7 +224,9 @@ static bool parse_summary(memory_import_state_t *imp, json_object *item, int64_t
       return true;
    }
    memory_import_parse_common(imp, i, item, now);
-   x->text = memory_import_bounded_copy(text, MEMORY_IMPORT_SUMMARY_MAX, &x->shortened);
+   x->text = memory_import_bounded_copy(text,
+                                        memory_import_file_bound(imp, MEMORY_IMPORT_SUMMARY_MAX),
+                                        &x->shortened);
    if (x->shortened) {
       /* Also matched as given: the store keeps a summary whole. */
       x->fold_full = strdup(text);
@@ -285,7 +288,8 @@ static bool parse_relation(memory_import_state_t *imp, json_object *item, int64_
    memory_db_import_relation_t *r = &row->relation;
    r->relation = x->category;
    if (x->refs[MEMORY_IMPORT_REF_OBJECT] == 0) {
-      if (!bounded_field(x, item, "value", MEMORY_IMPORT_NAME_MAX, &x->text)) {
+      if (!bounded_field(x, item, "value", memory_import_file_bound(imp, MEMORY_IMPORT_NAME_MAX),
+                         &x->text)) {
          return false;
       }
       if (!x->text || !x->text[0]) {

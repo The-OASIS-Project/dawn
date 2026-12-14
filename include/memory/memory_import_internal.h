@@ -174,6 +174,17 @@ bool memory_import_add_row(memory_import_state_t *imp,
 char *memory_import_bounded_copy(const char *src, size_t size, bool *shortened);
 
 /**
+ * @brief The bound for a file's text field: @p size for an outside file; none
+ *        for the user's own backup (trust applied), whose rows the store
+ *        already held at whatever length its writers stored them
+ *
+ * @param imp  The import
+ * @param size The bound for an outside file (with the NUL)
+ * @return The bound to copy with
+ */
+size_t memory_import_file_bound(const memory_import_state_t *imp, size_t size);
+
+/**
  * @brief The injection filter's verdict on @p text for row @p i: a hit is
  *        flagged, and (unless the file is trusted) stored as outside text
  *

@@ -28,6 +28,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <locale.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,6 +44,7 @@
 #include "logging.h"
 #include "memory/memory_db.h"
 #include "memory/memory_db_export.h"
+#include "memory/memory_import.h"
 
 /* Bytes gathered before each write(2). */
 #define OUT_BUFFER_SIZE (64u * 1024u)
@@ -155,22 +157,36 @@ static void field_opt(out_t *o, const char *key, int64_t value) {
    }
 }
 
-/* A confidence in as few digits as bring its float back ("0.95", not
- * 0.949999988079071), so a file reads as written and writes the same twice. */
-static void field_confidence(out_t *o, double value) {
-   if (!isfinite(value)) {
-      value = 0; /* "nan" isn't JSON */
+/* @p num with the locale's decimal point (a comma in some: TUI start-up sets
+ * the user's locale) written as JSON's '.'. */
+static void json_decimal_point(char *num) {
+   const char *dp = localeconv()->decimal_point;
+   const size_t n = dp ? strlen(dp) : 0;
+   char *at = n > 0 && strcmp(dp, ".") != 0 ? strstr(num, dp) : NULL;
+   if (at) {
+      *at = '.';
+      memmove(at + 1, at + n, strlen(at + n) + 1);
    }
+}
+
+/* A confidence as the float the store's readers hold (the nightly decay
+ * leaves a double product), in as few digits as bring that float back ("0.95",
+ * not 0.949999988079071), so a file reads as written and a restored store
+ * writes the same file. */
+static void field_confidence(out_t *o, double value) {
+   const float f = isfinite(value) ? (float)value : 0.0f; /* "nan" isn't JSON */
    char num[NUMBER_MAX];
    int digits = CONFIDENCE_DIGITS_MIN;
    for (; digits < CONFIDENCE_DIGITS_MAX; digits++) {
-      snprintf(num, sizeof(num), "%.*g", digits, value);
-      if ((float)strtod(num, NULL) == (float)value) {
+      snprintf(num, sizeof(num), "%.*g", digits, (double)f);
+      if ((float)strtod(num, NULL) == f) { /* both in the process's locale */
          break;
       }
    }
-   const int len = snprintf(num, sizeof(num), ",\"confidence\":%.*g", digits, value);
-   out_put(o, num, (size_t)len);
+   snprintf(num, sizeof(num), "%.*g", digits, (double)f);
+   json_decimal_point(num);
+   out_str(o, ",\"confidence\":");
+   out_str(o, num);
 }
 
 /* Opens row @p i of a list: "{" after a line break, a comma before all but
@@ -484,7 +500,22 @@ int memory_export_temp_file(int user_id,
       OLOG_ERROR("memory_export: can't make a file in %s: %s", dir, strerror(errno));
       return FAILURE;
    }
-   int rc = memory_export_write(user_id, format, fd, counts);
+   memory_export_counts_t written = { 0 };
+   int rc = memory_export_write(user_id, format, fd, &written);
+   if (counts) {
+      *counts = written;
+   }
+   struct stat st;
+   const long long rows = (long long)written.facts + written.preferences + written.entities +
+                          written.summaries + written.relations + written.contacts;
+   if (rc == SUCCESS && fstat(fd, &st) == 0 &&
+       (st.st_size > (off_t)MEMORY_IMPORT_MAX_BYTES || rows > MEMORY_IMPORT_MAX_ROWS)) {
+      /* Still written whole: a backup is never cut. */
+      OLOG_WARNING("memory_export: user %d's export (%lld bytes, %lld rows) is past what an "
+                   "import reads (%u bytes, %d rows)",
+                   user_id, (long long)st.st_size, rows, MEMORY_IMPORT_MAX_BYTES,
+                   MEMORY_IMPORT_MAX_ROWS);
+   }
    if (close(fd) != 0) {
       rc = FAILURE;
    }

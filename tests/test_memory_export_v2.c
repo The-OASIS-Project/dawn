@@ -28,6 +28,7 @@
 #define AUTH_DB_INTERNAL_ALLOWED
 
 #include <json-c/json.h>
+#include <locale.h>
 #include <sqlite3.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -49,9 +50,6 @@
 
 /* A day (seconds). */
 #define DAY 86400
-/* The import keeps a summary to this many bytes (MEMORY_IMPORT_SUMMARY_MAX
- * with its NUL). */
-#define SUMMARY_KEPT (MEMORY_IMPORT_SUMMARY_MAX - 1)
 
 static int s_user;
 static int s_other;
@@ -77,6 +75,8 @@ void setUp(void) {
 }
 
 void tearDown(void) {
+   g_config.memory.expire_enabled = false;
+   setlocale(LC_NUMERIC, "C");
    auth_db_shutdown();
 }
 
@@ -102,7 +102,7 @@ static int64_t last_id(void) {
 /* An entity of @p user: its canonical name as extraction stores it (lower
  * case), written here by hand so the test checks the import's own key. */
 static int64_t entity(int user, const char *name, const char *type, int64_t alias_of, bool self) {
-   char canonical[128];
+   char canonical[MEMORY_ENTITY_NAME_MAX]; /* the store's key is cut there */
    size_t i = 0;
    for (; name[i] && i < sizeof(canonical) - 1; i++) {
       canonical[i] = (char)(name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]);
@@ -164,7 +164,7 @@ static char *long_text(size_t len, const char *tag) {
 #define ODD "\"Q\" back\\slash\nnew line\ttab caf\u00e9 \u20ac"
 
 typedef struct {
-   int64_t self, corp, corp_alias, self_alias, pal, unnamed, odd;
+   int64_t self, corp, corp_alias, self_alias, pal, unnamed, odd, long_named;
    int64_t gloss_keeper_history;
 } seeded_t;
 
@@ -196,6 +196,9 @@ static seeded_t seed(int user) {
    /* Jazz, then rock, then jazz again. */
    const int64_t jazz = fact(user, "Example Pal likes jazz", 0.7f, s.pal);
    const int64_t rock = fact(user, "Example Pal likes rock", 0.7f, s.pal);
+   /* As the nightly decay leaves a confidence: a double product, not a float. */
+   execf("UPDATE memory_facts SET confidence = %.17g WHERE id = %lld", (double)0.7f * (double)0.95f,
+         (long long)rock);
    const int64_t jazz_before = fact(user, "Example Pal likes jazz", 0.6f, s.pal);
    supersede(rock, jazz, MEMORY_SUPERSEDED_REPLACED);
    supersede(jazz_before, rock, MEMORY_SUPERSEDED_REPLACED);
@@ -208,6 +211,26 @@ static seeded_t seed(int user) {
    char *long_fact = long_text(769, " end of a long fact");
    fact(user, long_fact, 0.8f, 0);
    free(long_fact);
+   /* Longer than an outside file may bring (extraction and consolidation
+    * store what the model wrote): kept whole by the user's own backup. */
+   char *longer = long_text(3000, " end of a longer fact");
+   fact(user, longer, 0.8f, 0);
+   free(longer);
+   char long_name[301];
+   memset(long_name, 'z', sizeof(long_name) - 1);
+   memcpy(long_name, "Example Long", 12);
+   long_name[sizeof(long_name) - 1] = '\0';
+   s.long_named = entity(user, long_name, "thing", 0, false);
+   fact(user, "Example Owner owns the long-named thing", 0.8f, s.long_named);
+   char *long_value = long_text(300, " end of a long value");
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_pref_upsert(user, "a category longer than thirty-one bytes",
+                                               long_value, 0.7f, "inferred", NULL));
+   execf("INSERT INTO memory_relations (user_id, subject_entity_id, relation, object_value, "
+         "confidence, created_at, mention_count, outside) VALUES (%d, %lld, 'remembers', '%s', "
+         "0.7, %lld, 1, 0)",
+         user, (long long)s.self, long_value, (long long)(s_now - 15 * DAY));
+   free(long_value);
    const int64_t trip = fact(user, "Example Owner flies to Oslo next week", 1.0f, s.self);
    execf("UPDATE memory_facts SET expires_at = %lld WHERE id = %lld", (long long)(s_now + 9 * DAY),
          (long long)trip);
@@ -398,11 +421,6 @@ static char **content_lines(json_object *root, const char *list, size_t *n_out) 
          if (to) {
             json_object_object_add(
                 line, key, json_object_new_string(named(root, to, json_object_get_int64(val))));
-         } else if (strcmp(list, "summaries") == 0 && strcmp(key, "summary") == 0) {
-            /* The import keeps a summary to SUMMARY_KEPT bytes (compared so). */
-            const char *t = json_object_get_string(val);
-            const size_t len = strlen(t) < SUMMARY_KEPT ? strlen(t) : SUMMARY_KEPT;
-            json_object_object_add(line, key, json_object_new_string_len(t, (int)len));
          } else {
             json_object_object_add(line, key, json_object_get(val));
          }
@@ -465,7 +483,7 @@ static void test_canonical_name_recomputed_equals_stored(void) {
       n++;
    }
    sqlite3_finalize(st);
-   TEST_ASSERT_EQUAL_INT(7, n);
+   TEST_ASSERT_EQUAL_INT(8, n);
 }
 
 /* Occurrences of @p needle in @p hay. */
@@ -574,10 +592,10 @@ static void test_snapshot_leaves_out_glosses_strangers_and_orphan_history(void) 
       TEST_ASSERT_TRUE(snap.facts[i].id != s.gloss_keeper_history);
       TEST_ASSERT_EQUAL(i >= snap.current_count, snap.facts[i].superseded_by != 0);
    }
-   TEST_ASSERT_EQUAL_INT(15 - 2, snap.fact_count); /* 15 stored, a gloss and its history out */
-   TEST_ASSERT_EQUAL_INT(8, snap.current_count);
-   TEST_ASSERT_EQUAL_INT(7, snap.entity_count);
-   TEST_ASSERT_EQUAL_INT(3, snap.pref_count);
+   TEST_ASSERT_EQUAL_INT(17 - 2, snap.fact_count); /* 17 stored, a gloss and its history out */
+   TEST_ASSERT_EQUAL_INT(10, snap.current_count);
+   TEST_ASSERT_EQUAL_INT(8, snap.entity_count);
+   TEST_ASSERT_EQUAL_INT(4, snap.pref_count);
    for (int i = 0; i < snap.pref_count; i++) {
       TEST_ASSERT_TRUE(strcmp(snap.prefs[i].category, "elsewhere") != 0);
    }
@@ -599,13 +617,63 @@ static void test_text_export_preference_category_with_spaces(void) {
    char *text = export_of(s_user, MEMORY_EXPORT_TEXT);
    TEST_ASSERT_NOT_NULL(strstr(text, "- favorite drink: green tea\n"));
    json_object *r = import_into(s_other, text, false);
-   TEST_ASSERT_EQUAL_INT(3, count(r, "preferences", "added"));
-   TEST_ASSERT_EQUAL_INT(8, count(r, "facts", "added"));
+   TEST_ASSERT_EQUAL_INT(4, count(r, "preferences", "added"));
+   TEST_ASSERT_EQUAL_INT(10, count(r, "facts", "added"));
    json_object_put(r);
    memory_preference_t pref;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_pref_get(s_other, "favorite drink", &pref));
    TEST_ASSERT_EQUAL_STRING("green tea", pref.value);
    free(text);
+}
+
+/* With expiry on, an expired history row is on its way out of the store (the
+ * nightly prune removes it with what it replaced), as the import treats it:
+ * the export leaves it and the rows under it out, so a restore of the file
+ * gives back what the file holds. */
+static void test_expired_history_round_trips(void) {
+   g_config.memory.expire_enabled = true;
+   const int64_t red = fact(s_user, "Example Owner drives a red car", 0.9f, 0);
+   const int64_t blue = fact(s_user, "Example Owner drives a blue car", 0.9f, 0);
+   const int64_t green = fact(s_user, "Example Owner drives a green car", 0.9f, 0);
+   supersede(blue, red, MEMORY_SUPERSEDED_REPLACED);
+   supersede(green, blue, MEMORY_SUPERSEDED_REPLACED);
+   execf("UPDATE memory_facts SET expires_at = %lld WHERE id = %lld", (long long)(s_now - DAY),
+         (long long)blue);
+   char *first = export_of(s_user, MEMORY_EXPORT_JSON);
+   json_object_put(import_into(s_other, first, true));
+   char *second = export_of(s_other, MEMORY_EXPORT_JSON);
+   json_object *a = json_tokener_parse(first);
+   json_object *b = json_tokener_parse(second);
+   size_t na = 0;
+   size_t nb = 0;
+   char **la = content_lines(a, "facts", &na);
+   char **lb = content_lines(b, "facts", &nb);
+   TEST_ASSERT_EQUAL_INT(0, missing_from(la, na, lb, nb, "lost"));
+   TEST_ASSERT_EQUAL_INT(0, missing_from(lb, nb, la, na, "gained"));
+   TEST_ASSERT_NULL(strstr(first, "blue car"));
+   TEST_ASSERT_NULL(strstr(first, "green car"));
+   free_lines(la, na);
+   free_lines(lb, nb);
+   json_object_put(a);
+   json_object_put(b);
+   free(first);
+   free(second);
+}
+
+/* The file is JSON whatever the process's locale: TUI start-up sets the
+ * user's, and some write a decimal comma. */
+static void test_numbers_ignore_the_locale(void) {
+   if (!setlocale(LC_NUMERIC, "en_DK.utf8") && !setlocale(LC_NUMERIC, "de_DE.utf8")) {
+      TEST_IGNORE_MESSAGE("no locale with a decimal comma installed");
+   }
+   TEST_ASSERT_EQUAL_STRING(",", localeconv()->decimal_point);
+   fact(s_user, "Example Owner likes tea", 0.95f, 0);
+   char *file = export_of(s_user, MEMORY_EXPORT_JSON);
+   TEST_ASSERT_NOT_NULL(strstr(file, "\"confidence\":0.95,"));
+   json_object *root = json_tokener_parse(file);
+   TEST_ASSERT_NOT_NULL(root);
+   json_object_put(root);
+   free(file);
 }
 
 /* Every column of the six memory tables, classified: exported (with the
@@ -791,5 +859,7 @@ int main(void) {
    RUN_TEST(test_snapshot_leaves_out_glosses_strangers_and_orphan_history);
    RUN_TEST(test_text_export_preference_category_with_spaces);
    RUN_TEST(test_every_column_is_classified);
+   RUN_TEST(test_expired_history_round_trips);
+   RUN_TEST(test_numbers_ignore_the_locale);
    return UNITY_END();
 }

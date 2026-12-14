@@ -61,12 +61,14 @@ extern "C" {
 /** Pause between chunks, so other users of the database get a turn (ms). */
 #define MEMORY_IMPORT_CHUNK_PAUSE_MS 5
 
-/** A DAWN file's fact is kept whole up to the summary bound (with its NUL); a
- *  pasted line up to MEMORY_FACT_TEXT_MAX. */
+/** An outside DAWN file's fact is kept whole up to the summary bound (with its
+ *  NUL; a trusted one keeps it whole, memory_import_file_bound); a pasted line
+ *  up to MEMORY_FACT_TEXT_MAX. */
 #define MEMORY_IMPORT_FILE_FACT_MAX MEMORY_SUMMARY_MAX
 
-/** A file's summary is kept up to this (with its NUL): stored summaries can
- *  pass MEMORY_SUMMARY_MAX, which bounds only the struct that reads them. */
+/** An outside file's summary is kept up to this (with its NUL; a trusted one
+ *  whole): stored summaries can pass MEMORY_SUMMARY_MAX, which bounds only the
+ *  struct that reads them. */
 #define MEMORY_IMPORT_SUMMARY_MAX 4096
 
 /** A file's entity name and a relation's literal object, with the NUL. */

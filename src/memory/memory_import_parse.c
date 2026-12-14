@@ -83,6 +83,10 @@ void memory_import_set_error_count(memory_import_state_t *imp,
    memory_import_fail(imp, reason, imp->error_buf);
 }
 
+size_t memory_import_file_bound(const memory_import_state_t *imp, size_t size) {
+   return imp->trust ? SIZE_MAX : size;
+}
+
 char *memory_import_bounded_copy(const char *src, size_t size, bool *shortened) {
    const size_t len = strlen(src);
    const size_t keep = len < size ? len : size - 1;
@@ -227,7 +231,8 @@ bool memory_import_parse_fact(memory_import_state_t *imp,
       return true;
    }
    memory_import_parse_common(imp, i, item, now);
-   memory_import_set_fact_text(imp, i, text, MEMORY_IMPORT_FILE_FACT_MAX);
+   memory_import_set_fact_text(imp, i, text,
+                               memory_import_file_bound(imp, MEMORY_IMPORT_FILE_FACT_MAX));
    json_object *v = NULL;
    if (imp->trust && json_object_object_get_ex(item, "origin", &v) &&
        json_object_is_type(v, json_type_int)) {
@@ -267,8 +272,11 @@ void memory_import_set_preference(memory_import_state_t *imp,
       row->outcome = MEMORY_IMPORT_INVALID;
       return;
    }
-   x->category = memory_import_bounded_copy(category, MEMORY_CATEGORY_MAX, &x->shortened);
-   x->text = memory_import_bounded_copy(value, MEMORY_PREF_VALUE_MAX, &x->shortened);
+   x->category = memory_import_bounded_copy(category,
+                                            memory_import_file_bound(imp, MEMORY_CATEGORY_MAX),
+                                            &x->shortened);
+   x->text = memory_import_bounded_copy(value, memory_import_file_bound(imp, MEMORY_PREF_VALUE_MAX),
+                                        &x->shortened);
    if (!x->category || !x->text || !x->category[0] || !x->text[0]) {
       row->outcome = MEMORY_IMPORT_INVALID;
       return;

@@ -138,10 +138,10 @@ typedef struct {
  * @brief Read @p user_id's memory into @p out, in one hold of the database lock
  *
  * Facts: the current ones the store lists (its expiry setting decides, as the
- * Memory panel's list does), and their history; a history row only when the
- * fact that replaced it is in the snapshot.  Note glosses are left out (their
- * notes make them).  Entities are read row by row (an alias as its own row,
- * with its own counts).  Call with no lock held.
+ * Memory panel's list does), and their history; a history row only when it is
+ * not expired either and the fact that replaced it is in the snapshot.  Note glosses are left out
+ * (their notes make them).  Entities are read row by row (an alias as its own row, with its own
+ * counts).  Call with no lock held.
  *
  * @param user_id Owner
  * @param out     Receives the snapshot (free with memory_db_export_snapshot_free)

@@ -2437,13 +2437,14 @@ Cookie: <the login cookie>
   Save the body as it comes: it is the file.
 - `json`: DAWN's complete memory file, version 2 (see The version 2 file below). Imported back
   into the same store it adds nothing; imported into an empty one with `as_in_file` it gives the
-  same memory, but for what the import's own rules leave out (an entity nothing names; a summary
-  past 4,095 bytes, cut).
+  same memory, but for what the import's own rules leave out (an entity nothing names).
 - `text`: a `# My Memories` heading, a `## Facts` list (`- <fact>`, the current facts, most
   confident first, each on one line) and a `## Preferences` list (`- <category>: <value>`).
   Imported back, its preferences are preferences (a category may hold spaces). No history,
   entities, relations, summaries or contacts. The JSON file is the one to restore from: a
   preference whose category contains `: ` doesn't survive the text form.
+- A store past what an import reads (32 MiB or 200,000 rows) still exports whole, with a warning
+  in the daemon's log, but this version can't import that file back.
 - `409 {"success":false,"error":"Memory is busy with another change; export when it has
   finished."}` while another memory job of the user's runs (an import, Delete All, forgetting a
   conversation's memories), so a file is never read half way through one.
@@ -2532,7 +2533,9 @@ twice changes nothing):
   without `exported_at`) is skipped as `forgotten` and listed, unless `forgotten=1`.
 - Text the memory filter flags is kept and stored as outside text (`marked_outside`, listed).
 - A file's fact is kept whole up to 2,047 bytes, a pasted line up to 511, a preference to a
-  31-byte category and 255-byte value; longer is cut and counted `shortened`.
+  31-byte category and 255-byte value; longer is cut and counted `shortened`. A JSON file read
+  with `as_in_file` applied is the user's own backup: its facts, preferences, entity names,
+  relation literals and summaries are kept whole, at whatever length the store held them.
 - Pasted text: a blank line is skipped; a leading `- ` or `* ` is dropped. A heading line
   (starting `#`) is skipped and sets what follows it: under `Preferences` (the text export's
   `## Preferences`) a `key: value` line whose key has no spaces is a preference; every other line,
@@ -2580,7 +2583,8 @@ twice changes nothing):
   - Preferences take `updated_at` and `reinforcement_count` from the file.
   - Summaries are matched by `created_at` and text; one older than the store keeps
     (`[memory] summary_retention_days`) is `too_old`; one without `created_at` is `invalid`. The
-    memory filter reads them as it does facts. Text is kept up to 4,095 bytes.
+    memory filter reads them as it does facts. Text is kept up to 4,095 bytes (whole with
+    `as_in_file`).
   - Relations: an open one already open here is `known`. A one-at-a-time relation (married_to,
     born_in, born_on, favorite_color, favorite_food, primary_language) with another value open
     anywhere in the subject's alias class, or earlier in the same file, is `kept_current`
@@ -2645,7 +2649,8 @@ seconds) and six lists, in this order:
 - The export writes one row per line: entities by id; facts current first, then history, each
   by id; preferences by category; summaries by `created_at`; relations and contacts by id.
   Facts are the current ones the store lists (its expiry setting decides, as the Memory panel's
-  list) and their history, a history row only when the fact that replaced it is in the file. An
+  list) and their history, a history row only when it is not expired either (by the same
+  setting) and the fact that replaced it is in the file. An
   entity is written row by row, an alias with its own counts and `alias_of`. A reference to a
   row not in the file (a fact since deleted, an expired fact, a note gloss) is left out. Texts
   are whole. Two exports of an unchanged store differ only in `exported_at`.

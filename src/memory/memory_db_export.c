@@ -106,14 +106,16 @@ static bool grow(void **list, int *cap, int n, size_t size) {
    return true;
 }
 
-/* Note glosses are left out; a superseded fact is kept here and dropped later
- * unless what replaced it is kept. */
+/* Note glosses are left out, and every fact past the store's expiry guard
+ * (MEMORY_FACT_LISTED_SQL's, for history too: the nightly prune removes an
+ * expired row with what it replaced, and an import skips it); a superseded
+ * fact is kept here and dropped later unless what replaced it is kept. */
 static const char FACTS_SQL[] =
     "SELECT id, fact_text, confidence, COALESCE(source, ''), created_at, "
     "COALESCE(expires_at, 0), origin, outside, COALESCE(subject_entity_id, 0), "
     "COALESCE(superseded_by, 0), superseded_kind, COALESCE(superseded_at, 0), "
     "COALESCE(merged_from_id, 0) FROM memory_facts WHERE user_id = ?1 AND note_doc_id IS NULL "
-    "AND (superseded_by IS NOT NULL OR " MEMORY_FACT_LISTED_SQL("", "?2") ") ORDER BY id";
+    "AND (expires_at IS NULL OR expires_at >= ?2) ORDER BY id";
 static const char PREFS_SQL[] =
     "SELECT category, value, confidence, COALESCE(source, ''), created_at, updated_at, "
     "COALESCE(reinforcement_count, 1), outside FROM memory_preferences WHERE user_id = ?1 "
