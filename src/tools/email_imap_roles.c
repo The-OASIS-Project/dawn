@@ -31,6 +31,33 @@
 static const char *const k_trash_names[] = { "Trash",   "Deleted Items", "Deleted Messages",
                                              "Deleted", "Bin",           NULL };
 static const char *const k_archive_names[] = { "Archive", "Archives", "Archived", NULL };
+static const char *const k_sent_names[] = { "Sent", "Sent Items", "Sent Messages", "Sent Mail",
+                                            NULL };
+static const char *const k_drafts_names[] = { "Drafts", "Draft", NULL };
+static const char *const k_junk_names[] = { "Junk",       "Spam",      "Junk E-mail",
+                                            "Junk Email", "Bulk Mail", NULL };
+
+/* A folder role: its RFC 6154 marker, and the names a server that doesn't mark
+ * it uses, best first. */
+typedef struct {
+   const char *attr;
+   const char *const *names;
+} role_spec_t;
+
+enum {
+   ROLE_TRASH,
+   ROLE_ARCHIVE,
+   ROLE_SENT,
+   ROLE_DRAFTS,
+   ROLE_JUNK,
+   ROLE_COUNT
+};
+
+static const role_spec_t k_roles[ROLE_COUNT] = {
+   [ROLE_TRASH] = { "\\Trash", k_trash_names }, [ROLE_ARCHIVE] = { "\\Archive", k_archive_names },
+   [ROLE_SENT] = { "\\Sent", k_sent_names },    [ROLE_DRAFTS] = { "\\Drafts", k_drafts_names },
+   [ROLE_JUNK] = { "\\Junk", k_junk_names },
+};
 
 /* The next line of *cursor, without its line break (length in *len); NULL at
  * the end. */
@@ -290,15 +317,19 @@ void email_imap_roles_from_list(const char *response,
                                 email_imap_roles_t *out) {
    if (!out)
       return;
-   out->trash[0] = '\0';
-   out->archive[0] = '\0';
+   char *const dst[ROLE_COUNT] = {
+      [ROLE_TRASH] = out->trash,   [ROLE_ARCHIVE] = out->archive, [ROLE_SENT] = out->sent,
+      [ROLE_DRAFTS] = out->drafts, [ROLE_JUNK] = out->junk,
+   };
+   bool marked[ROLE_COUNT] = { false };
+   int rank[ROLE_COUNT];
+   char by_name[ROLE_COUNT][EMAIL_IMAP_ROLE_FOLDER_MAX];
+   for (int r = 0; r < ROLE_COUNT; r++) {
+      dst[r][0] = '\0';
+      rank[r] = -1;
+      by_name[r][0] = '\0';
+   }
    out->all[0] = '\0';
-   bool trash_marked = false;
-   bool archive_marked = false;
-   int trash_rank = -1;
-   int archive_rank = -1;
-   char trash_by_name[EMAIL_IMAP_ROLE_FOLDER_MAX] = "";
-   char archive_by_name[EMAIL_IMAP_ROLE_FOLDER_MAX] = "";
 
    const char *cursor = response;
    size_t len;
@@ -309,37 +340,28 @@ void email_imap_roles_from_list(const char *response,
       if (!parse_list_line(line, len, attrs, sizeof(attrs), &delim, name, sizeof(name)) ||
           has_attr(attrs, "\\Noselect") || has_attr(attrs, "\\NonExistent") || not_users(name, ns))
          continue;
-      if (!trash_marked && has_attr(attrs, "\\Trash")) {
-         snprintf(out->trash, sizeof(out->trash), "%s", name);
-         trash_marked = true;
-      }
-      if (!archive_marked && has_attr(attrs, "\\Archive")) {
-         snprintf(out->archive, sizeof(out->archive), "%s", name);
-         archive_marked = true;
-      }
-      if (!out->all[0] && has_attr(attrs, "\\All")) {
+      if (!out->all[0] && has_attr(attrs, "\\All"))
          snprintf(out->all, sizeof(out->all), "%s", name);
-      }
-      const int tr = name_rank(name, delim, ns, k_trash_names);
-      if (tr >= 0 && (trash_rank < 0 || tr < trash_rank)) {
-         trash_rank = tr;
-         snprintf(trash_by_name, sizeof(trash_by_name), "%s", name);
-      }
-      const int ar = name_rank(name, delim, ns, k_archive_names);
-      if (ar >= 0 && (archive_rank < 0 || ar < archive_rank)) {
-         archive_rank = ar;
-         snprintf(archive_by_name, sizeof(archive_by_name), "%s", name);
+      for (int r = 0; r < ROLE_COUNT; r++) {
+         if (!marked[r] && has_attr(attrs, k_roles[r].attr)) {
+            snprintf(dst[r], EMAIL_IMAP_ROLE_FOLDER_MAX, "%s", name);
+            marked[r] = true;
+         }
+         const int k = name_rank(name, delim, ns, k_roles[r].names);
+         if (k >= 0 && (rank[r] < 0 || k < rank[r])) {
+            rank[r] = k;
+            snprintf(by_name[r], sizeof(by_name[r]), "%s", name);
+         }
       }
    }
-   /* A marked folder wins; then Gmail's All Mail for archive; then a name. */
-   if (!trash_marked) {
-      snprintf(out->trash, sizeof(out->trash), "%s", trash_by_name);
-   }
-   if (!archive_marked) {
+   /* A marked folder wins; then (archive) Gmail's All Mail; then a name. */
+   for (int r = 0; r < ROLE_COUNT; r++) {
+      if (marked[r])
+         continue;
       /* Archive into \All only on Gmail, where it means "out of the inbox";
        * elsewhere a copy there would be a second copy. */
-      snprintf(out->archive, sizeof(out->archive), "%s",
-               out->gmail && out->all[0] ? out->all : archive_by_name);
+      const char *pick = r == ROLE_ARCHIVE && out->gmail && out->all[0] ? out->all : by_name[r];
+      snprintf(dst[r], EMAIL_IMAP_ROLE_FOLDER_MAX, "%s", pick);
    }
 }
 

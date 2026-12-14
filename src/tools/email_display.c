@@ -107,7 +107,8 @@ size_t email_display_sanitize(const char *src,
             i++;
          } else {
             const unsigned cp = decode(s + i, n);
-            if ((cp >= 0x80 && cp <= 0x9F) || invisible(cp)) {
+            if ((cp >= 0x80 && cp <= 0x9F) ||
+                (!(flags & EMAIL_DISPLAY_KEEP_FORMAT) && invisible(cp))) {
                i += n;
                continue;
             }

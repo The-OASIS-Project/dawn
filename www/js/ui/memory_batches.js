@@ -737,20 +737,12 @@
       else toast(payload.error || "Couldn't keep this.", 'error');
    }
 
-   /* delete_memory_fact_response for a Forget sent from here: the suggestion
-    * leaves every view (the forget removed its row), the keyboard kept near. */
-   function handleFactDeleted(payload) {
-      if (!payload || payload.fact_id == null) return;
-      const factId = String(payload.fact_id);
-      if (!pendingForgets.delete(factId)) return;
+   /* A suggestion's row leaves every view (its fact is gone), the keyboard
+    * kept near when it was on the row. */
+   function removeSuggestion(factId) {
       document
          .querySelectorAll(`.memory-batch-op[data-op="suggested_forget"][data-fact-id="${factId}"]`)
          .forEach((row) => {
-            if (!payload.success) {
-               const btn = row.querySelector('.memory-batch-action');
-               if (btn) setBusy(btn, false);
-               return;
-            }
             const focused = row.contains(document.activeElement);
             const next = row.nextElementSibling || row.previousElementSibling;
             const batch = row.closest('.memory-batch');
@@ -768,6 +760,28 @@
                }
             }
          });
+   }
+
+   /* Every delete_memory_fact_response: a Forget sent from here gets its button
+    * back when it failed.  One that worked takes its suggestion and those of
+    * the copies that went with it, wherever it was sent from; past the copies
+    * it names, the tab is loaded again so no row is left for a gone fact. */
+   function handleFactDeleted(payload) {
+      if (!payload || payload.fact_id == null) return;
+      const factId = String(payload.fact_id);
+      const mine = pendingForgets.delete(factId);
+      if (!payload.success) {
+         if (!mine) return;
+         document
+            .querySelectorAll(
+               `.memory-batch-op[data-op="suggested_forget"][data-fact-id="${factId}"] .memory-batch-action`
+            )
+            .forEach((btn) => setBusy(btn, false));
+         return;
+      }
+      const copies = Array.isArray(payload.copy_ids) ? payload.copy_ids.map(String) : [];
+      [factId, ...copies].forEach(removeSuggestion);
+      if ((payload.copies || 0) > copies.length && tab.active && !tab.loading) request();
    }
 
    /* ---- actions ---- */

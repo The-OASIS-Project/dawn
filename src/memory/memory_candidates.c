@@ -194,13 +194,22 @@ static int parse_relations(struct json_object *fact, int user_id, memory_candida
    return SUCCESS;
 }
 
+const char *memory_candidates_entity_type(const char *type) {
+   static const char *const k_types[] = { "person", "pet", "place", "org", "thing", NULL };
+   for (int t = 0; type && k_types[t]; t++) {
+      if (strcmp(type, k_types[t]) == 0) {
+         return k_types[t];
+      }
+   }
+   return "thing";
+}
+
 static int parse_entities(struct json_object *root, memory_candidates_t *out) {
    struct json_object *arr = NULL;
    if (!json_object_object_get_ex(root, "entities", &arr) ||
        !json_object_is_type(arr, json_type_array)) {
       return SUCCESS;
    }
-   static const char *const k_types[] = { "person", "pet", "place", "org", "thing", NULL };
    const int count = (int)json_object_array_length(arr);
    for (int i = 0; i < count; i++) {
       struct json_object *entity = json_object_array_get_idx(arr, i);
@@ -209,16 +218,12 @@ static int parse_entities(struct json_object *root, memory_candidates_t *out) {
       if (!name || !type) {
          continue;
       }
-      bool valid = false;
-      for (int t = 0; k_types[t]; t++) {
-         valid = valid || strcmp(type, k_types[t]) == 0;
-      }
       if (grow((void **)&out->entities, &out->entity_cap, out->n_entities, 1,
                sizeof(*out->entities)) != SUCCESS) {
          return FAILURE;
       }
       out->entities[out->n_entities].name = name;
-      out->entities[out->n_entities].type = valid ? type : "thing";
+      out->entities[out->n_entities].type = memory_candidates_entity_type(type);
       out->n_entities++;
    }
    return SUCCESS;

@@ -13,7 +13,9 @@ requires physical hardware.
 
 CUDA is auto-detected on any platform via the shared `cmake/DawnCUDA.cmake` module. It searches
 for the CUDA toolkit at `/usr/local/cuda*`, `/opt/cuda`, or `nvcc` on PATH. If found, Whisper
-uses GPU-accelerated inference. Use `-DENABLE_CUDA=OFF` to disable explicitly.
+uses GPU-accelerated inference, compiled with that toolkit's `nvcc`, so CUDA needn't be on
+PATH. To use another, set `CUDACXX` or `CUDA_PATH` for a new build directory, or pass
+`-DCMAKE_CUDA_COMPILER`. Use `-DENABLE_CUDA=OFF` to disable explicitly.
 
 ### ARM NEON — Optional
 

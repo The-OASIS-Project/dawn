@@ -449,13 +449,15 @@ static const auth_db_stmt_def_t s_stmts[] = {
    /* Memory fact statements.  The SELECTs share one projection
     * (MEMORY_FACT_COLS, read by populate_fact_from_row).  source_* columns
     * (v40) are bound 7-9, NULL when no provenance, then origin and outside
-    * (v113); the category column takes its DEFAULT. */
+    * (v113), then expires_at (NULL: durable); the category column takes its
+    * DEFAULT. */
    { "memory_fact_create",
      "INSERT INTO memory_facts (user_id, fact_text, confidence, source, "
      "created_at, normalized_hash, "
      "source_conversation_id, source_msg_id_start, source_msg_id_end, "
-     "origin_unsourced, origin, outside) "
-     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?7 IS NULL, ?10, ?11)",
+     "origin_unsourced, origin, outside, expires_at, "
+     "subject_entity_id, superseded_by, superseded_kind, superseded_at) "
+     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?7 IS NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
      &s_db.stmt_memory_fact_create },
 
    /* CWE-639 defense-in-depth: SQL filters on (id, user_id) so a foreign
@@ -690,6 +692,14 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "source_msg_id_end=excluded.source_msg_id_end, "
      "reinforcement_count=reinforcement_count+1",
      &s_db.stmt_memory_pref_upsert },
+   /* An import's preference: added only when the category is new (never
+    * reinforces or replaces); unsourced. */
+   { "memory_pref_insert_new",
+     "INSERT INTO memory_preferences (user_id, category, value, confidence, source, created_at, "
+     "updated_at, reinforcement_count, origin_unsourced, outside) "
+     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9) "
+     "ON CONFLICT(user_id, category) DO NOTHING",
+     &s_db.stmt_memory_pref_insert_new },
    { "memory_pref_get",
      "SELECT id, user_id, category, value, confidence, source, created_at, updated_at, "
      "reinforcement_count, outside FROM memory_preferences WHERE user_id = ? AND category = ?",
@@ -718,8 +728,8 @@ static const auth_db_stmt_def_t s_stmts[] = {
    { "memory_summary_create",
      "INSERT INTO memory_summaries (user_id, session_id, summary, topics, sentiment, "
      "created_at, message_count, duration_seconds, "
-     "source_conversation_id, source_msg_id_start, source_msg_id_end, outside) "
-     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+     "source_conversation_id, source_msg_id_start, source_msg_id_end, outside, consolidated) "
+     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
      &s_db.stmt_memory_summary_create },
    { "memory_summary_list",
      "SELECT id, user_id, session_id, summary, topics, sentiment, created_at, "
@@ -876,9 +886,9 @@ static const auth_db_stmt_def_t s_stmts[] = {
      &s_db.stmt_memory_summary_scan_embeddings },
    { "memory_summary_list_without_embedding",
      "SELECT id, summary FROM memory_summaries "
-     "WHERE user_id = ? "
+     "WHERE user_id = ? AND id > ? AND summary != '' "
      "AND (embedding IS NULL OR length(embedding)/4 != ?) "
-     "ORDER BY created_at ASC LIMIT ?",
+     "ORDER BY id ASC LIMIT ?",
      &s_db.stmt_memory_summary_list_without_embedding },
 
    /* Entity graph statements.  Three timestamp slots (?5 ?6 ?7) bound by
@@ -892,6 +902,13 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "name = CASE WHEN length(excluded.name) > length(name) THEN excluded.name ELSE name END "
      "RETURNING id, mention_count",
      &s_db.stmt_memory_entity_upsert },
+   /* An entity as given, unless its canonical name is the user's already: no
+    * count bump or name change (memory_db_internal_entity_insert_locked). */
+   { "memory_entity_insert_new",
+     "INSERT INTO memory_entities (user_id, name, entity_type, canonical_name, first_seen, "
+     "last_seen, mention_count, is_user_self) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
+     "ON CONFLICT(user_id, canonical_name) DO NOTHING",
+     &s_db.stmt_memory_entity_insert_new },
 
    /* Equivalence-class aggregation (v43+): mention_count / first_seen /
     * last_seen are aggregated over {self + soft-aliases pointing at self}
@@ -995,6 +1012,18 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "  fact_id = COALESCE(fact_id, excluded.fact_id) "
      "RETURNING id, mention_count",
      &s_db.stmt_memory_relation_create },
+   /* A relation as given, unsourced, unless the same one is open already: no
+    * count bump (memory_db_internal_relation_insert_locked).  A closed row
+    * never conflicts: the unique index holds open rows only. */
+   { "memory_relation_insert_new",
+     "INSERT INTO memory_relations (user_id, subject_entity_id, relation, object_entity_id, "
+     "object_value, fact_id, confidence, created_at, valid_from, valid_to, mention_count, "
+     "origin_unsourced, closed_by_fact_id, merged_from_fact_id, outside) "
+     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?14) "
+     "ON CONFLICT(user_id, subject_entity_id, relation, "
+     "            COALESCE(object_entity_id, 0), COALESCE(object_value, '')) "
+     "WHERE valid_to IS NULL DO NOTHING",
+     &s_db.stmt_memory_relation_insert_new },
 
    { "memory_relation_list_by_subject",
      "SELECT r.id, r.subject_entity_id, r.relation, r.object_entity_id, "

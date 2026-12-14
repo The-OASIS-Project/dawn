@@ -141,7 +141,7 @@ typedef enum {
    EMAIL_ERR_RATE_LIMITED,      /* the provider asked us to slow down */
    EMAIL_ERR_NOT_FOUND,         /* no such message */
    EMAIL_ERR_READ_ONLY,         /* the account is read-only in DAWN */
-   EMAIL_ERR_FOLDER_MISSING,    /* no folder for the role (archive) */
+   EMAIL_ERR_FOLDER_MISSING,    /* no folder for the role (archive), or a listed folder gone */
    EMAIL_ERR_NO_TRASH,          /* no Trash folder */
    EMAIL_ERR_NO_ACCOUNT,        /* the user has no enabled email account */
    EMAIL_ERR_ACCOUNT_NOT_FOUND, /* no enabled account by that name */
@@ -203,6 +203,15 @@ typedef struct {
    char addr[256];
 } email_addr_t;
 
+/* The most recipients (To and Cc together) one message is sent to. */
+#define EMAIL_MAX_RECIPIENTS 10
+
+/* One recipient of a message DAWN sends. */
+typedef struct {
+   email_addr_t mbox; /* the address, and the name to show with it ("" for none) */
+   bool cc;           /* on the Cc line, else the To line */
+} email_rcpt_t;
+
 /* One attachment of a read message.  The text is the sender's, display-
  * sanitized (email_display.h). */
 typedef struct {
@@ -214,20 +223,37 @@ typedef struct {
    bool is_inline;       /* shown in the body (inline disposition, or cid in related) */
 } email_attachment_t;
 
+/* DAWN's id of a message (a Gmail id, or IMAP folder:uid) or a Gmail threadId,
+ * with its NUL. */
+#define EMAIL_ID_MAX 192
+/* A Message-ID header's "<id>", with its NUL. */
+#define EMAIL_MSGID_MAX 256
+/* A References value: kept under one 998-byte header line with its name. */
+#define EMAIL_REFS_MAX 960
+
 typedef struct {
    uint32_t uid;
-   char message_id[192]; /* Gmail hex ID or IMAP folder:uid composite */
-   char thread_id[192];  /* Gmail threadId; "" on IMAP */
+   char message_id[EMAIL_ID_MAX];      /* Gmail hex ID or IMAP folder:uid composite */
+   char thread_id[EMAIL_ID_MAX];       /* Gmail threadId; "" on IMAP */
+   char header_msgid[EMAIL_MSGID_MAX]; /* the Message-ID header, "<id>"; "" when none (full
+                                        * reads only) */
+   char references[EMAIL_REFS_MAX];    /* its References ids, else its In-Reply-To id (full
+                                        * reads only; email_msgid_list) */
    char from_name[64];
    char from_addr[256];
    char subject[256];
-   char date_str[32];     /* the Date header as sent */
-   time_t internal_date;  /* server receive time (Gmail internalDate); 0 when unknown */
-   bool unread_before;    /* unread when it was read (Gmail); false when unknown */
-   bool unread_known;     /* unread_after holds the state the read left (with a mark) */
-   bool unread_after;     /* unread once the read is done */
-   uint32_t uidvalidity;  /* IMAP: the mailbox epoch the read saw (0 = not seen) */
-   email_addr_t *to_list; /* heap; to_count kept of to_total */
+   char subject_whole[256]; /* the subject with its format characters (an emoji's joiner or
+                             * selector) kept, for a reply's "Re:" only (full reads;
+                             * EMAIL_DISPLAY_KEEP_FORMAT) */
+   char date_str[32];       /* the Date header as sent */
+   time_t internal_date;    /* server receive time (Gmail internalDate); 0 when unknown */
+   bool unread_before;      /* unread when it was read (Gmail); false when unknown */
+   bool unread_known;       /* unread_after holds the state the read left (with a mark) */
+   bool unread_after;       /* unread once the read is done */
+   bool sent;               /* Gmail: in Sent (the SENT label), so the account's own, whatever
+                             * address (a send-as alias) it went from; false on IMAP */
+   uint32_t uidvalidity;    /* IMAP: the mailbox epoch the read saw (0 = not seen) */
+   email_addr_t *to_list;   /* heap; to_count kept of to_total */
    int to_count;
    int to_total;
    email_addr_t *cc_list; /* heap */

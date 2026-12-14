@@ -150,6 +150,23 @@ class DawnClient:
             frames.append(f)
         return frames
 
+    def import_memories(self, body, timeout=60):
+        """Import a memory file (POST /api/memory/import, commit); returns the
+        memory_import frame's payload."""
+        r = requests.post(self.base + "/api/memory/import", params={"commit": "1"}, data=body,
+                          headers={"Cookie": f"__Host-dawn_session={self.token}"},
+                          verify=not self.insecure, timeout=timeout)
+        reply = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if r.status_code != 202:
+            return {"success": False, "error": reply.get("error", f"HTTP {r.status_code}")}
+        end = time.time() + timeout
+        while time.time() < end:
+            f = self.recv(max(0.05, end - time.time()))
+            if (f and f.get("type") == "memory_import"
+                    and (f.get("payload") or {}).get("import_id") == reply.get("import_id")):
+                return f["payload"]
+        raise RuntimeError(f"no memory_import within {timeout}s")
+
     def request(self, msg_type, payload, resp_type, timeout=15):
         """Send and wait for the named response frame; returns its payload."""
         self.send(msg_type, payload)
@@ -220,9 +237,13 @@ def account_is_admin(db, user_id):
     return bool(row and row[0])
 
 
+# Mirrors MEMORY_ORIGIN_IMPORT in include/memory/memory_types.h
+MEMORY_ORIGIN_IMPORT = 2
+
+
 def non_import_memory_count(db, user_id):
     facts = db.execute("SELECT COUNT(*) FROM memory_facts WHERE user_id = ? AND "
-                       "COALESCE(source,'') != 'import'", (user_id,)).fetchone()[0]
+                       "origin != ?", (user_id, MEMORY_ORIGIN_IMPORT)).fetchone()[0]
     summaries = db.execute("SELECT COUNT(*) FROM memory_summaries WHERE user_id = ?",
                            (user_id,)).fetchone()[0]
     return facts + summaries
@@ -358,8 +379,7 @@ def reseed_memory(client, db_path, user_id, fixture_path, force=False):
     p = client.request("delete_all_memories", {"confirm": "DELETE"}, "delete_all_memories_response")
     if not p.get("success"):
         sys.exit(f"memory wipe failed: {p.get('error')}")
-    p = client.request("import_memories", {"format": "json", "commit": True, "data": fixture},
-                       "import_memories_response", timeout=60)
+    p = client.import_memories(json.dumps(fixture))
     if not p.get("success"):
         sys.exit(f"memory import failed: {p.get('error')}")
     # Imports are embedded in the background; wait for them so the first turns
