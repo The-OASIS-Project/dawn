@@ -163,6 +163,14 @@ static void test_time_lists_bounded(void) {
       "FREQ=DAILY;BYHOUR=" HOURS_0_23 ";BYMINUTE=" MINUTES_0_59 ";BYSECOND=" MINUTES_0_59
       ";BYMONTH=2;BYMONTHDAY=31",
       "FREQ=DAILY;COUNT=1;BYHOUR=" HOURS_0_23 ";BYMINUTE=" MINUTES_0_59 ";BYMONTH=2;BYMONTHDAY=31",
+      /* BYMONTH is checked after the times at the slower frequencies too:
+       * October to February took 20 s weekly, 4 s monthly and yearly. */
+      "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYMONTH=2;BYHOUR=" HOURS_0_23
+      ";BYMINUTE=" MINUTES_0_59 ";BYSECOND=" MINUTES_0_59,
+      "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYMONTH=2;BYHOUR=" HOURS_0_23
+      ";BYMINUTE=" MINUTES_0_59 ";BYSECOND=" MINUTES_0_59,
+      "FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYMONTH=2;BYHOUR=" HOURS_0_23
+      ";BYMINUTE=" MINUTES_0_59 ";BYSECOND=" MINUTES_0_59,
    };
    const time_t sep_1_1950 = -610156800;
    const time_t t0 = time(NULL);
@@ -206,6 +214,9 @@ static void test_dense_time_lists_without_dates_kept(void) {
       "FREQ=HOURLY;BYMINUTE=0,5,10,15,20,25,30,35,40,45,50,55",
       "FREQ=DAILY;BYHOUR=" HOURS_0_23 ";BYMINUTE=0,5,10,15,20,25,30,35,40,45,50,55",
       "FREQ=DAILY;BYHOUR=" HOURS_0_23 ";BYMINUTE=" MINUTES_0_59 ";BYSECOND=" MINUTES_0_59,
+      /* A weekly rule limited only to its weekdays matches every week. */
+      "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=" HOURS_0_23
+      ";BYMINUTE=0,5,10,15,20,25,30,35,40,45,50,55",
    };
    const time_t t0 = time(NULL);
    for (size_t i = 0; i < sizeof(rules) / sizeof(rules[0]); i++) {
@@ -221,7 +232,7 @@ static void test_dense_time_lists_without_dates_kept(void) {
 
 /* Each date's times count as BYSETPOS candidates (RFC 5545), but libical 3.0
  * picks BYSETPOS among dates only: a monthly or yearly rule picking by
- * position among listed times found nothing, after searching to libical's own
+ * position among several listed times found nothing, after searching to libical's own
  * limit (over a second, whatever the window).  It is refused, and the event
  * stored once.  Picking by position among days, as "the last weekday" is
  * written, is kept. */
@@ -238,6 +249,12 @@ static void test_position_among_times_refused(void) {
                          expand("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", JAN_1_2020,
                                 OCT_1_2026, OCT_1_2026 + 92 * DAY - 1, &s, &n));
    TEST_ASSERT_EQUAL_INT(3, n); /* Oct 30, Nov 30, Dec 31 */
+   /* One time per date leaves the position to pick among dates: kept. */
+   TEST_ASSERT_EQUAL_INT(SUCCESS,
+                         expand("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;BYHOUR=9;BYMINUTE=0",
+                                JAN_1_2020, OCT_1_2026, OCT_1_2026 + 92 * DAY - 1, &s, &n));
+   TEST_ASSERT_EQUAL_INT(3, n);
+   TEST_ASSERT_EQUAL_INT64(OCT_1_2026 + 29 * DAY + 9 * 3600, (int64_t)s.first); /* Oct 30 09:00 */
 }
 
 /* Times of day calendar apps write are kept, on the sync's window and on the

@@ -58,9 +58,9 @@ typedef void (*calendar_rrule_emit_fn)(time_t start, void *ctx);
  * before it is refused, and rules libical can search for seconds or forever
  * are refused: every second or minute, a non-Gregorian RSCALE, filters that
  * can never match (a sixth Monday, February 30th), an all-day event repeating
- * hourly, a monthly or yearly rule picking by position among listed times, and
- * a daily or hourly rule with limited dates and more listed hours, minutes
- * and seconds than can be tried quickly in the window.  RFC 5545 allows those,
+ * hourly, a monthly or yearly rule picking by position among several listed
+ * times, and a rule with limited dates and more listed hours, minutes and
+ * seconds than can be tried quickly in the window.  RFC 5545 allows those,
  * but no calendar app makes them.  Times of day listed on an all-day event
  * are ignored.
  *

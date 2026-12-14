@@ -40,9 +40,9 @@
  * window (a COUNT rule starting long before it). */
 #define CALENDAR_RRULE_MAX_STEPS 10000
 
-/* Candidate times libical may try for one daily or hourly event whose dates
- * are limited: each listed hour, minute and second of each day (each minute
- * and second of each hour, for an hourly rule) it walks.  libical tries about
+/* Candidate times libical may try for one event whose dates are limited: each
+ * listed hour, minute and second of each day (each minute and second of each
+ * hour, for an hourly rule) it walks.  libical tries about
  * 500,000 a second on a Jetson AGX Orin, so this is about half a second for a
  * rule whose dates never match (each time rejected inside one step). */
 #define CALENDAR_RRULE_MAX_CANDIDATES 250000
@@ -253,13 +253,14 @@ static int expand_parsed(const char *rrule,
     * - an all-day event repeating hourly (no app makes one): libical doesn't
     *   move a date by hours, so one step could walk every hour since its
     *   first day;
-    * - a monthly or yearly rule picking by position (BYSETPOS) among listed
-    *   times: libical finds none and searches to its own limit, over a second
-    *   whatever the window, and no app writes the pair;
+    * - a monthly or yearly rule picking by position (BYSETPOS) among several
+    *   listed times: libical finds none and searches to its own limit, over a
+    *   second whatever the window, and no app writes the pair (one time per
+    *   date, as "the last weekday at 9:00", is picked among dates and kept);
     * - dates that can never occur (rule_has_a_date);
     * - a COUNT rule starting too long before the window (counted from there);
-    * - a daily or hourly rule with limited dates and more listed times than
-    *   libical can try quickly in the days it walks.
+    * - a rule with limited dates and more listed times than libical can try
+    *   quickly in the days it walks.
     * Times of day listed on an all-day event (RFC 5545 forbids them with a
     * date start) are ignored: the event repeats on its dates. */
    if (recur.freq == ICAL_NO_RECURRENCE || recur.freq == ICAL_SECONDLY_RECURRENCE ||
@@ -276,7 +277,7 @@ static int expand_parsed(const char *rrule,
    const int n_minute = by_count(recur.by_minute, ICAL_BY_MINUTE_SIZE);
    const int n_second = by_count(recur.by_second, ICAL_BY_SECOND_SIZE);
    const int n_setpos = by_count(recur.by_set_pos, ICAL_BY_SETPOS_SIZE);
-   if (n_setpos && (n_hour || n_minute || n_second) &&
+   if (n_setpos && (n_hour > 1 || n_minute > 1 || n_second > 1) &&
        (recur.freq == ICAL_MONTHLY_RECURRENCE || recur.freq == ICAL_YEARLY_RECURRENCE))
       return FAILURE;
 
@@ -315,17 +316,19 @@ static int expand_parsed(const char *rrule,
       OLOG_WARNING("calendar: RRULE '%s' starts too long before the window", rrule);
       return FAILURE;
    }
-   /* libical tries every listed time of every day (or hour) a daily or hourly
-    * rule walks, and a time the rule's date parts reject isn't a step: a rule
-    * whose dates never or rarely match does all of them inside one step, past
-    * the step cap.  An hourly rule's BYHOUR only limits; below it, each list
-    * multiplies.  With no date part every period matches and the occurrence
-    * cap ends the walk at once; slower rules pick their dates first. */
+   /* libical tries every listed time of every day (or hour) it walks, and a
+    * time the rule's date parts reject isn't a step: a rule whose dates never
+    * or rarely match does all of them inside one step, past the step cap (a
+    * weekly, monthly or yearly rule too: BYMONTH is checked after the times).
+    * An hourly rule's BYHOUR only limits; below it, each list multiplies.
+    * With no date part every period matches and the occurrence cap ends the
+    * walk at once; so does a weekly rule limited only to its weekdays. */
+   const bool on_days = by_count(recur.by_day, ICAL_BY_DAY_SIZE) > 0;
    const bool dated = n_setpos || by_count(recur.by_month, ICAL_BY_MONTH_SIZE) ||
                       by_count(recur.by_month_day, ICAL_BY_MONTHDAY_SIZE) ||
                       by_count(recur.by_year_day, ICAL_BY_YEARDAY_SIZE) ||
                       by_count(recur.by_week_no, ICAL_BY_WEEKNO_SIZE) ||
-                      by_count(recur.by_day, ICAL_BY_DAY_SIZE);
+                      (on_days && recur.freq != ICAL_WEEKLY_RECURRENCE);
    const time_t walk_from = recur.count > 0 || first_t > window_start ? first_t : window_start;
    const time_t walk_to = icaltime_as_timet_with_zone(recur.until, utc);
    const bool hourly = recur.freq == ICAL_HOURLY_RECURRENCE;
@@ -335,8 +338,7 @@ static int expand_parsed(const char *rrule,
                            period_seconds(recur.freq) / unit + 1;
    const long long per_unit = (long long)(n_hour && !hourly ? n_hour : 1) *
                               (n_minute ? n_minute : 1) * (n_second ? n_second : 1);
-   if (dated && (hourly || recur.freq == ICAL_DAILY_RECURRENCE) &&
-       units > CALENDAR_RRULE_MAX_CANDIDATES / per_unit) {
+   if (dated && units > CALENDAR_RRULE_MAX_CANDIDATES / per_unit) {
       OLOG_WARNING("calendar: RRULE '%s' lists too many times to try", rrule);
       return FAILURE;
    }
