@@ -407,6 +407,40 @@ static void test_vet_fails_closed(void) {
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_init(TEST_DB));
 }
 
+/* Each entry carries its link's words, cleaned; a repeated target keeps the
+ * first link's words; words with nothing left are left out; a whole
+ * conversation and a message in it are two entries, in order. */
+static void test_derive_words(void) {
+   const int64_t a = new_conv(alice, "Alpha");
+   char text[256];
+   snprintf(text, sizeof(text),
+            "[the **whole** chat](conversation:%lld) [where we chose](conversation:%lld#9) "
+            "[another name](conversation:%lld) [**](conversation:%lld#10)",
+            (long long)a, (long long)a, (long long)a, (long long)a);
+   json_object *arr = conv_refs_derive(alice, text);
+   TEST_ASSERT_NOT_NULL(arr);
+   TEST_ASSERT_EQUAL_INT(3, (int)json_object_array_length(arr));
+   TEST_ASSERT_EQUAL_INT64(-1, entry_int(arr, 0, "msg_id"));
+   TEST_ASSERT_EQUAL_STRING("the whole chat", entry_str(arr, 0, "words"));
+   TEST_ASSERT_EQUAL_STRING("Alpha", entry_str(arr, 0, "title"));
+   TEST_ASSERT_EQUAL_INT64(9, entry_int(arr, 1, "msg_id"));
+   TEST_ASSERT_EQUAL_STRING("where we chose", entry_str(arr, 1, "words"));
+   TEST_ASSERT_EQUAL_STRING("Alpha", entry_str(arr, 1, "title"));
+   TEST_ASSERT_EQUAL_INT64(10, entry_int(arr, 2, "msg_id"));
+   TEST_ASSERT_NULL(entry_str(arr, 2, "words"));
+   json_object_put(arr);
+
+   /* A load's rows carry the same words. */
+   json_object *rows = json_object_new_array();
+   add_row(rows, "assistant", text);
+   conv_refs_rows_add(rows, alice);
+   json_object *refs = NULL;
+   TEST_ASSERT_TRUE(
+       json_object_object_get_ex(json_object_array_get_idx(rows, 0), "conversation_refs", &refs));
+   TEST_ASSERT_EQUAL_STRING("where we chose", entry_str(refs, 1, "words"));
+   json_object_put(rows);
+}
+
 int main(void) {
    test_tmp_path(TEST_DB, sizeof(TEST_DB), "test_conv_refs_check.db");
    UNITY_BEGIN();
@@ -417,6 +451,7 @@ int main(void) {
    RUN_TEST(test_vet_checks_link_a_refusal_exposes);
    RUN_TEST(test_vet_without_gate_untouched);
    RUN_TEST(test_derive_order_dedup_title);
+   RUN_TEST(test_derive_words);
    RUN_TEST(test_derive_drops_what_cannot_open);
    RUN_TEST(test_rows_add_lists_only_assistant_rows_with_links);
    RUN_TEST(test_rows_add_checks_every_row_against_one_read);

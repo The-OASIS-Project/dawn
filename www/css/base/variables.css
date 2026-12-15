@@ -76,8 +76,6 @@
    --doc-category-text-fg: var(--text-primary);
    --doc-category-email-bg: var(--bg-primary);
    --doc-category-email-fg: var(--text-primary);
-   --doc-category-chat-bg: var(--bg-primary);
-   --doc-category-chat-fg: var(--accent);
 
    /* Layout */
    --border-radius: 8px;

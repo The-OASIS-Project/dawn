@@ -44,15 +44,28 @@
       return text.trim() || images.length || documents.length ? { text, images, documents } : null;
    }
 
+   // Fill the composer; what its limits left no room for, or null.
    function put(draft) {
       const input = DawnElements.textInput;
       if (input && draft.text) {
          input.value = draft.text;
          input.dispatchEvent(new Event('input', { bubbles: true }));
       }
-      // The composer was emptied first, so the limits that let these in still do.
-      if (draft.images.length) DawnVision.restoreImages(draft.images);
-      if (draft.documents.length) DawnDocuments.restoreDocuments(draft.documents);
+      // Two drafts joined can hold more than the composer takes: what found no
+      // room stays aside for the next time this conversation is shown.
+      const images = draft.images.length ? DawnVision.restoreImages(draft.images) : [];
+      const documents = draft.documents.length
+         ? DawnDocuments.restoreDocuments(draft.documents)
+         : [];
+      return images.length || documents.length ? { text: '', images, documents } : null;
+   }
+
+   // An image or document still being read: it would join the composer after
+   // the stash was taken, in whichever conversation is then on screen.
+   function uploading() {
+      return (
+         DawnState.visionState.isProcessing || !!document.querySelector('.document-chip.skeleton')
+      );
    }
 
    function composerHolds() {
@@ -66,7 +79,9 @@
 
    /** Put the composer's content aside under the conversation being left. */
    function stash(id) {
-      if (!id) return;
+      // With an upload on its way the composer rides along whole, as it does
+      // on a switch in the sidebar, where the user can see all of it.
+      if (!id || uploading()) return;
       const left = take();
       if (!left) return;
       // Something already aside for it (left by a link, then returned to with
@@ -87,9 +102,12 @@
    /** Give the conversation shown its content back, unless something newer is typed. */
    function restore(id) {
       const draft = id ? drafts.get(keyOf(id)) : null;
-      if (!draft || composerHolds()) return;
-      drafts.delete(keyOf(id));
-      put(draft);
+      // Not onto an upload on its way either: filling the composer redraws its
+      // attachments and would drop the one still being read from view.
+      if (!draft || composerHolds() || uploading()) return;
+      const over = put(draft);
+      if (over) drafts.set(keyOf(id), over);
+      else drafts.delete(keyOf(id));
    }
 
    global.DawnConversationDrafts = { stash, restore };

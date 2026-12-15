@@ -301,6 +301,53 @@ static void test_title_clean_strips_controls_and_caps(void) {
    TEST_ASSERT_EQUAL_STRING(long_title, out);
 }
 
+static void expect_clean_words(const char *in, const char *want) {
+   char out[CONV_REFS_WORDS_SIZE];
+   conv_refs_words_clean(in, strlen(in), out, sizeof(out));
+   TEST_ASSERT_EQUAL_STRING(want, out);
+}
+
+/* Link words as a plain label: cleaned as a title is, every "*" and backtick
+ * out, a "_" out only at a word's ends, white space collapsed and trimmed. */
+static void test_words_clean(void) {
+   expect_clean_words("the **reactor** plan", "the reactor plan");
+   expect_clean_words("`config_env.c` split", "config_env.c split");
+   expect_clean_words("_notes_ on __snake_case__", "notes on snake_case");
+   expect_clean_words("  a\t*b*\xe2\x80\xae  c  ", "a b c");
+   expect_clean_words("** ` __", "");
+
+   /* Only the given bytes are read: the words of a link inside a longer text. */
+   char out[CONV_REFS_WORDS_SIZE];
+   conv_refs_words_clean("abc](conversation:5)", 3, out, sizeof(out));
+   TEST_ASSERT_EQUAL_STRING("abc", out);
+
+   /* Capped on a character: CONV_REFS_WORDS_MAX bytes fit; more is cut. */
+   char long_words[CONV_REFS_WORDS_MAX + 3];
+   for (int i = 0; i < (CONV_REFS_WORDS_MAX + 2) / 2; i++) {
+      memcpy(long_words + i * 2, "\xc3\xa9", 2);
+   }
+   conv_refs_words_clean(long_words, CONV_REFS_WORDS_MAX, out, sizeof(out));
+   TEST_ASSERT_EQUAL_size_t(CONV_REFS_WORDS_MAX, strlen(out));
+   conv_refs_words_clean(long_words, CONV_REFS_WORDS_MAX + 2, out, sizeof(out));
+   TEST_ASSERT_EQUAL_STRING("...", out + CONV_REFS_WORDS_MAX);
+}
+
+/* A shorter run inside a longer fence is code, not its end. */
+static void test_longer_fence_not_closed_by_shorter(void) {
+   const char *t = "````\n```\n[a](conversation:5)\n```\n````\n[b](conversation:6)";
+   conv_ref_link_t l[MAX_LINKS];
+   TEST_ASSERT_EQUAL_INT(1, parse(t, l));
+   TEST_ASSERT_EQUAL_INT64(6, l[0].conv_id);
+}
+
+/* A fence line with text after its run opens a block; it never closes one. */
+static void test_fence_with_text_after_does_not_close(void) {
+   const char *t = "```\n``` c\n[a](conversation:5)\n```\n[b](conversation:6)";
+   conv_ref_link_t l[MAX_LINKS];
+   TEST_ASSERT_EQUAL_INT(1, parse(t, l));
+   TEST_ASSERT_EQUAL_INT64(6, l[0].conv_id);
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_plain_link);
@@ -318,5 +365,8 @@ int main(void) {
    RUN_TEST(test_rewrite_drop_message);
    RUN_TEST(test_gate_needs_the_target);
    RUN_TEST(test_title_clean_strips_controls_and_caps);
+   RUN_TEST(test_words_clean);
+   RUN_TEST(test_longer_fence_not_closed_by_shorter);
+   RUN_TEST(test_fence_with_text_after_does_not_close);
    return UNITY_END();
 }

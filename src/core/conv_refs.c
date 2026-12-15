@@ -55,8 +55,10 @@ static bool line_blank(const char *p) {
 }
 
 /* At a line start: the fence character the line opens or closes with
- * (FENCE_MIN or more of '`' or '~' after at most FENCE_INDENT_MAX spaces), or 0. */
-static char fence_at(const char *p) {
+ * (FENCE_MIN or more of '`' or '~' after at most FENCE_INDENT_MAX spaces), or 0.
+ * @p len gets the run's length; @p bare whether only white space follows it on
+ * the line, which a closing fence needs. */
+static char fence_at(const char *p, int *len, bool *bare) {
    int indent = 0;
    while (*p == ' ' && indent < FENCE_INDENT_MAX) {
       p++;
@@ -70,6 +72,12 @@ static char fence_at(const char *p) {
    while (p[n] == c) {
       n++;
    }
+   *len = n;
+   const char *q = p + n;
+   while (*q == ' ' || *q == '\t' || *q == '\r') {
+      q++;
+   }
+   *bare = *q == '\n' || *q == '\0';
    return n >= FENCE_MIN ? c : 0;
 }
 
@@ -195,9 +203,16 @@ bool conv_refs_next(const char *text, conv_ref_scan_t *scan, conv_ref_link_t *ou
             scan->span_run = 0; /* a code span ends with its paragraph */
             scan->span_no_close = 0;
          }
-         const char f = scan->span_run == 0 ? fence_at(text + i) : 0;
-         if (f != 0 && (scan->fence == 0 || scan->fence == f)) {
-            scan->fence = scan->fence == 0 ? f : 0;
+         int flen = 0;
+         bool bare = false;
+         const char f = scan->span_run == 0 ? fence_at(text + i, &flen, &bare) : 0;
+         if (f != 0 && scan->fence == 0) {
+            scan->fence = f;
+            scan->fence_len = flen;
+         } else if (f == scan->fence && f != 0 && flen >= scan->fence_len && bare) {
+            /* As a markdown renderer closes one: the same character, a run no
+             * shorter than the opening one, nothing after it. */
+            scan->fence = 0;
          }
          if (scan->fence != 0 || f != 0) {
             /* A fence line or a line inside a fence: none of it is prose. */
@@ -312,30 +327,48 @@ static size_t title_drop(const unsigned char *p) {
    return 0;
 }
 
-void conv_refs_title_clean(const char *title, char *out, size_t size) {
-   if (size == 0) {
-      return;
+/* Whether the byte at @p p is an inline Markdown marker to leave out of link
+ * words, which are shown as plain text: every "*" and backtick (emphasis and
+ * code), and a "_" at either end of a word (emphasis; one inside a word, as in
+ * snake_case, is the word's own). */
+static bool words_marker(const char *p, size_t w, const char *out) {
+   if (*p == '*' || *p == '`') {
+      return true;
    }
+   if (*p != '_') {
+      return false;
+   }
+   const char next = p[1];
+   return w == 0 || out[w - 1] == ' ' || next == '\0' || next == ' ' || next == '\t' ||
+          next == '\n' || next == '\r' || next == '*' || next == '`' || next == '_';
+}
+
+/* @p src (@p len bytes) as one clean line in @p out, at most @p max bytes
+ * before "...": what title_drop names removed, a run of white space one space,
+ * no space at either end, invalid UTF-8 repaired, cut on a character; with
+ * @p words, inline Markdown markers removed too (words_marker). */
+static void label_clean(const char *src, size_t len, bool words, char *out, size_t max) {
    out[0] = '\0';
-   if (title == NULL || size < CONV_REFS_LABEL_SIZE) {
-      return;
-   }
    /* A copy first: the drops below compare multi-byte sequences, so they must
     * see valid UTF-8. */
-   char *src = strdup(title);
-   if (src == NULL) {
+   char *copy = strndup(src, len);
+   if (copy == NULL) {
       return;
    }
-   sanitize_utf8_for_json(src);
-   const unsigned char *p = (const unsigned char *)src;
+   sanitize_utf8_for_json(copy);
+   const unsigned char *p = (const unsigned char *)copy;
    size_t w = 0;
    bool cut = false;
    while (*p) {
-      const size_t drop = title_drop(p);
+      /* A tab or line break separates words, as a space does. */
+      const bool space = *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r';
+      size_t drop = space ? 1 : title_drop(p);
+      if (drop == 0 && words && words_marker((const char *)p, w, out)) {
+         drop = 1;
+      }
       if (drop > 0) {
-         /* A tab or line break separates words: one space, not none. */
-         if ((*p == '\t' || *p == '\n' || *p == '\r') && w > 0 && out[w - 1] != ' ') {
-            if (w >= CONV_REFS_TITLE_MAX) {
+         if (space && w > 0 && out[w - 1] != ' ') {
+            if (w >= max) {
                cut = true;
                break;
             }
@@ -348,7 +381,7 @@ void conv_refs_title_clean(const char *title, char *out, size_t size) {
       while ((p[clen] & 0xC0) == 0x80) {
          clen++;
       }
-      if (w + clen > CONV_REFS_TITLE_MAX) {
+      if (w + clen > max) {
          cut = true;
          break;
       }
@@ -356,10 +389,33 @@ void conv_refs_title_clean(const char *title, char *out, size_t size) {
       w += clen;
       p += clen;
    }
+   if (w > 0 && out[w - 1] == ' ') {
+      w--;
+   }
    if (cut) {
       memcpy(out + w, "...", 3);
       w += 3;
    }
    out[w] = '\0';
-   free(src);
+   free(copy);
+}
+
+void conv_refs_title_clean(const char *title, char *out, size_t size) {
+   if (size == 0) {
+      return;
+   }
+   out[0] = '\0';
+   if (title != NULL && size >= CONV_REFS_LABEL_SIZE) {
+      label_clean(title, strlen(title), false, out, CONV_REFS_TITLE_MAX);
+   }
+}
+
+void conv_refs_words_clean(const char *words, size_t len, char *out, size_t size) {
+   if (size == 0) {
+      return;
+   }
+   out[0] = '\0';
+   if (words != NULL && size >= CONV_REFS_WORDS_SIZE) {
+      label_clean(words, len, true, out, CONV_REFS_WORDS_MAX);
+   }
 }

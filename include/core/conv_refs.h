@@ -26,7 +26,8 @@
  * is spoken or sent to a messaging channel keeps none.  Nothing is stored
  * beside the text: when a row is sent, its links are read again and checked
  * again (conv_refs_derive), giving the client the list it may offer as "open
- * conversation" controls, with each conversation's current title.
+ * conversation" controls, each with its link's words and its conversation's
+ * current title.
  *
  * conv_refs.c is the parse and rewrite (no database); conv_refs_check.c reads
  * the database.
@@ -55,8 +56,12 @@ struct json_object;
 #define CONV_REFS_MAX 8
 
 /* Longest link words, in bytes: a few words in prose.  Bounds the scan back
- * from a "](" to its "[". */
+ * from a "](" to its "[", and the words a client is sent as the label of the
+ * link's entry: the same cap, so words a link was parsed with are never cut. */
 #define CONV_REFS_WORDS_MAX 200
+
+/* A cleaned words buffer: the words, the "..." of a cut one and the NUL. */
+#define CONV_REFS_WORDS_SIZE (CONV_REFS_WORDS_MAX + 4)
 
 /* Longest id, in digits: every int64 of up to 18 digits fits without overflow. */
 #define CONV_REFS_ID_DIGITS_MAX 18
@@ -86,6 +91,7 @@ typedef struct {
    size_t span_run;        /**< length of the open code span's backtick run, 0 for none */
    uint32_t span_no_close; /**< bit n: a run of n backticks closes nowhere in this paragraph */
    char fence;             /**< '`' or '~' while in a fenced block, else 0 */
+   int fence_len;          /**< the opening fence's run: a closing one is at least as long */
 } conv_ref_scan_t;
 
 /** @brief Whether @p text may hold a link (it holds CONV_REFS_GATE). */
@@ -130,12 +136,22 @@ char *conv_refs_rewrite(const char *text, conv_ref_decide_fn decide, void *ctx);
 /**
  * @brief A conversation title fit to send as a label, in @p out: control
  *        characters (C0, DEL, C1), bidi embeddings, overrides and isolates,
- *        zero-width space, word joiner and BOM removed (a tab or line break
- *        becomes a space), invalid UTF-8 repaired, capped at
+ *        zero-width space, word joiner and BOM removed, a run of white space
+ *        one space and none at either end, invalid UTF-8 repaired, capped at
  *        CONV_REFS_TITLE_MAX bytes on a character, "..." when cut
  * @param size At least CONV_REFS_LABEL_SIZE
  */
 void conv_refs_title_clean(const char *title, char *out, size_t size);
+
+/**
+ * @brief A link's words (@p len bytes at @p words) as plain text to send as
+ *        its entry's label, in @p out: cleaned as conv_refs_title_clean cleans
+ *        a title, and the inline Markdown markers that would show as symbols
+ *        removed (every "*" and backtick, and a "_" at either end of a word),
+ *        capped at CONV_REFS_WORDS_MAX bytes; "" when nothing is left
+ * @param size At least CONV_REFS_WORDS_SIZE
+ */
+void conv_refs_words_clean(const char *words, size_t len, char *out, size_t size);
 
 /**
  * @brief Check the links of a reply for @p user_id, rewriting in place
@@ -160,7 +176,9 @@ int conv_refs_vet(int user_id, char **text);
  * @brief The links of saved row @p text its owner @p user_id may still open,
  *        as the `conversation_refs` array a client is sent
  *
- * [{"conversation_id": N, "msg_id": M (when the link has one), "title": "..."}],
+ * [{"conversation_id": N, "msg_id": M (when the link has one), "title": "...",
+ *   "words": "..." (the first such link's words, conv_refs_words_clean; absent
+ *   when nothing is left of them)}],
  * one entry per distinct (conversation, message) pair in order of first
  * appearance, at most CONV_REFS_MAX; a conversation since deleted, made private
  * or no longer the user's is left out (its words stay in the text).  The

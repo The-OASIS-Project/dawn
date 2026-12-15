@@ -124,11 +124,6 @@
    color: var(--doc-category-email-fg);
 }
 
-.transcript-doc-type[data-category='chat'] {
-   background: var(--doc-category-chat-bg);
-   color: var(--doc-category-chat-fg);
-}
-
 /* Summarized indicator */
 .doc-chip-summarized {
    color: var(--accent);
@@ -244,19 +239,37 @@
    }
 }
 
-/* A chip opening another conversation: a control that navigates, so it ends
- * in an open arrow that lights with the border on hover and focus. */
-.conversation-ref-chip {
-   min-width: 0;
-   max-width: min(320px, 100%);
+/* The conversations a reply links: a list, one full-width row per entry, each
+ * a control that navigates, so it ends in an open arrow that lights with the
+ * border on hover and focus.  Both lines wrap rather than cut, so the whole
+ * label and title are always readable. */
+.conversation-ref-container {
+   display: flex;
+   flex-direction: column;
+   gap: 0.375rem;
+   margin: 0.5rem 0 0;
+   padding: 0;
+   list-style: none;
 }
 
-.conversation-ref-chip .transcript-doc-name {
-   min-width: 0;
+.transcript-doc-chip.conversation-ref-chip {
+   width: 100%;
+   max-width: none;
+   text-align: left;
 }
 
-.conversation-ref-chip .transcript-doc-download {
-   margin-left: auto;
+.conversation-ref-text {
+   display: flex;
+   flex: 1 1 auto;
+   flex-direction: column;
+   gap: 0.125rem;
+   min-width: 0;
+   overflow-wrap: anywhere;
+}
+
+.conversation-ref-dest {
+   color: var(--text-secondary);
+   font-size: 0.75rem;
 }
 
 .conversation-ref-chip:hover .transcript-doc-download,

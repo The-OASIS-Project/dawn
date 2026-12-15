@@ -241,8 +241,8 @@ static int expand_message_cb(const conversation_message_t *msg, void *ctx) {
        * room and ends the read with the note naming where). */
       row[remaining - (int)sizeof(EXPAND_CUT_MARK) - 1] = '\0';
       utf8_trim_incomplete(row);
-      strcat(row, EXPAND_CUT_MARK "\n");
-      written = (int)strlen(row);
+      size_t kept = strlen(row);
+      written = (int)kept + snprintf(row + kept, (size_t)remaining - kept, "%s\n", EXPAND_CUT_MARK);
    }
    ec->offset += written;
    ec->count++;

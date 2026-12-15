@@ -148,9 +148,10 @@ one. What a link can do is decided in code:
   A background job's reply keeps none either: its report can be posted to a messaging channel's
   conversation, and the job's model is never taught the form.
 - Whenever a row is sent (a conversation's load, and every `message_appended`), its links are
-  checked again and the client gets the list it may offer, with each conversation's title read
-  from the database: the control's label is DAWN's, not the model's words, so a link whose words
-  misdescribe its target shows the mismatch.
+  checked again and the client gets the list it may offer, with each link's words and its
+  conversation's title read from the database. A control shows the words, which are already in
+  the reply, as its description and the title beside them, always: where it goes is DAWN's
+  word, not the model's, so a link whose words misdescribe its target shows the mismatch.
 - A `conversation:` target is no URL: clients never navigate it or hand it to the system. Opening
   it shows the user their own conversation in their own client; nothing leaves, nothing changes.
 - The form is taught only to a WebUI turn whose reply is shown (`prompt_reply_shown`, the same

@@ -75,7 +75,7 @@
          .replace(/>/g, '&gt;');
    }
    // A link into another conversation ("conversation:5", any case) is shown as
-   // its words: the chips under the reply open it, from a list the server
+   // its words: the list under the reply opens it, from entries the server
    // checked.  The browser drops whitespace and controls inside a scheme, so
    // the test does too.
    const CONVERSATION_HREF_RE = /^conversation:/i;
@@ -243,7 +243,7 @@
             continue;
          }
          const ch = open[1][0];
-         const closeRe = new RegExp('^ {0,3}\\' + ch + '{' + open[1].length + ',}[ \\t]*\\n?$');
+         const closeRe = new RegExp('^ {0,3}\\' + ch + '{' + open[1].length + ',}[ \\t\\r]*\\n?$');
          let block = lines[k];
          while (++k < lines.length) {
             block += lines[k];

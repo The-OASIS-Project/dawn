@@ -2,15 +2,17 @@
  * DAWN Conversation Chips
  *
  * A reply can point at another conversation (or a message in it).  The reply's
- * text shows such a link as its words only (format.js); what opens it is a row
- * of chips under the reply, one per entry of the row's `conversation_refs`
- * list, which the server builds and re-checks each time it sends the row.  The
- * list is the only source: nothing here reads ids or titles from the rendered
- * reply, whose HTML the model shaped.
+ * text shows such a link as its words only (format.js); what opens it is a list
+ * under the reply, one item per entry of the row's `conversation_refs` list,
+ * which the server builds and re-checks each time it sends the row.  The list
+ * is the only source: nothing here reads ids or titles from the rendered
+ * reply, whose HTML the model shaped.  An item's label is the link's words,
+ * and the conversation's title is always shown beside them, so words that
+ * misdescribe their target show it.
  *
  * Wire (flag `conversation_refs`): an assistant row in load_conversation_response
  * and message_appended may carry
- *   conversation_refs: [{conversation_id, msg_id?, title}]
+ *   conversation_refs: [{conversation_id, msg_id?, title, words?}]
  *
  * Usage:
  *   DawnConversationChip.setEnabled(bool)          // from the config frame's features
@@ -34,8 +36,8 @@
    const SETTLE_SLACK_PX = 4;
    // "Already open" needs only a glance; the toast default is longer.
    const ACK_MS = 2500;
-   // A title past this would wrap the toast to several lines; the chip shows
-   // the whole title on hover.
+   // A title past this would wrap the toast to several lines; the list item
+   // under the reply shows the whole title.
    const TOAST_TITLE_MAX = 80;
 
    const CHAT_ICON_SVG =
@@ -66,7 +68,8 @@
             typeof r === 'object' &&
             isId(r.conversation_id) &&
             (r.msg_id === undefined || r.msg_id === null || isId(r.msg_id)) &&
-            typeof r.title === 'string'
+            typeof r.title === 'string' &&
+            (r.words === undefined || r.words === null || typeof r.words === 'string')
       );
    }
 
@@ -78,68 +81,66 @@
       return span;
    }
 
+   function textSpan(tag, className, text) {
+      const el = document.createElement(tag);
+      el.className = className;
+      el.textContent = text;
+      return el;
+   }
+
    /**
     * @param {object} ref - one checked list entry
-    * @param {HTMLElement} entry - the reply holding the chip (Back returns to it)
-    * @param {boolean} shared - another entry of the list names the same conversation
+    * @param {HTMLElement} entry - the reply holding the item (Back returns to it)
     */
-   function createChip(ref, entry, shared) {
+   function createItem(ref, entry) {
       const title = ref.title || UNTITLED;
-      const atMessage = !!ref.msg_id;
-      // Two chips to one conversation: the one going to a message says so.
-      const suffix = shared && atMessage ? ' · message' : '';
+      const words = ref.words || '';
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'transcript-doc-chip conversation-ref-chip';
-      chip.title = title + suffix;
-      // Starts with the visible words, so "click Open chat" works by voice.
-      chip.setAttribute(
-         'aria-label',
-         'Open chat: ' + title + (atMessage ? ', at the linked message' : '')
-      );
-      const type = document.createElement('span');
-      type.className = 'transcript-doc-type';
-      type.dataset.category = 'chat';
-      type.setAttribute('aria-hidden', 'true');
-      type.textContent = 'CHAT';
-      const name = document.createElement('bdi');
-      name.className = 'transcript-doc-name';
-      name.textContent = title;
-      chip.appendChild(iconSpan('transcript-doc-icon', CHAT_ICON_SVG));
-      chip.appendChild(type);
-      chip.appendChild(name);
-      if (suffix) {
-         const where = document.createElement('span');
-         where.className = 'transcript-doc-size';
-         where.setAttribute('aria-hidden', 'true');
-         where.textContent = suffix.trim();
-         chip.appendChild(where);
+      const text = document.createElement('span');
+      text.className = 'conversation-ref-text';
+      // The words lead; the title is always shown with them.  Without words,
+      // the title leads and the second line says only where it opens.
+      const main = textSpan('bdi', '', words || title);
+      const dest = document.createElement('span');
+      dest.className = 'conversation-ref-dest';
+      let destName;
+      if (words) {
+         const at = ref.msg_id ? ' · at a message' : '';
+         dest.append('Chat: ', textSpan('bdi', '', title), at); // strings become text nodes
+         destName = 'Chat: ' + title + (ref.msg_id ? ', at a message' : '');
+      } else {
+         dest.textContent = destName = ref.msg_id ? 'At a message' : 'Whole conversation';
       }
+      text.appendChild(main);
+      text.appendChild(dest);
+      // Both lines, in order, as the name a screen reader or voice control uses.
+      chip.setAttribute('aria-label', (words || title) + '. ' + destName);
+      chip.appendChild(iconSpan('transcript-doc-icon', CHAT_ICON_SVG));
+      chip.appendChild(text);
       chip.appendChild(iconSpan('transcript-doc-download', OPEN_ICON_SVG));
       chip.addEventListener('click', () => open(ref, entry));
-      return chip;
+      const li = document.createElement('li');
+      li.appendChild(chip);
+      return li;
    }
 
-   /** One row of chips under a reply's text; a reply that has one keeps it. */
+   /** One list of items under a reply's text; a reply that has one keeps it. */
    function attach(entry, refs) {
       if (!enabled || !entry || entry.querySelector('.conversation-ref-container')) return;
       const list = validRefs(refs);
       if (list.length === 0) return;
-      const perConv = new Map();
-      list.forEach((r) =>
-         perConv.set(r.conversation_id, (perConv.get(r.conversation_id) || 0) + 1)
-      );
-      const row = document.createElement('div');
-      row.className = 'transcript-doc-container conversation-ref-container';
-      row.setAttribute('role', 'group');
-      row.setAttribute('aria-label', 'Linked conversations');
-      list.forEach((ref) =>
-         row.appendChild(createChip(ref, entry, perConv.get(ref.conversation_id) > 1))
-      );
+      const ul = document.createElement('ul');
+      ul.className = 'conversation-ref-container';
+      // Explicit: some browsers drop a list's role once its markers are hidden.
+      ul.setAttribute('role', 'list');
+      ul.setAttribute('aria-label', 'Linked conversations');
+      list.forEach((ref) => ul.appendChild(createItem(ref, entry)));
       // After the text, ahead of what trails it (the "Stopped" label), whichever
       // of the two arrives first: a reload and a live reply add them in
       // different orders.
-      entry.insertBefore(row, entry.querySelector(':scope > .transcript-stopped'));
+      entry.insertBefore(ul, entry.querySelector(':scope > .transcript-stopped'));
    }
 
    function attachToRow(msgId, refs) {

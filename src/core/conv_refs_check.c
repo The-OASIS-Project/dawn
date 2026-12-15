@@ -39,7 +39,9 @@ typedef struct {
    bool conv_ok[CONV_REFS_MAX]; /* the user's, exists, not private */
    bool msg_ok[CONV_REFS_MAX];  /* the message is a shown row of that conversation */
    char title[CONV_REFS_MAX][CONV_TITLE_MAX];
-   bool refused; /* a rewrite turned a link into its words */
+   size_t words[CONV_REFS_MAX];     /* the first link's words: offset into the text */
+   size_t words_len[CONV_REFS_MAX]; /* and length */
+   bool refused;                    /* a rewrite turned a link into its words */
 } refs_t;
 
 /* Whether (@p conv, @p msg) is in @p r, at @p *at. */
@@ -64,6 +66,8 @@ static void collect(const char *text, refs_t *r) {
       if (!find_pair(r, link.conv_id, link.msg_id, &at)) {
          r->conv[r->n] = link.conv_id;
          r->msg[r->n] = link.msg_id;
+         r->words[r->n] = link.words;
+         r->words_len[r->n] = link.words_len;
          r->n++;
       }
    }
@@ -123,9 +127,9 @@ int conv_refs_vet(int user_id, char **text) {
    return SUCCESS;
 }
 
-/* The `conversation_refs` array of @p r's openable pairs: NULL for none, or
- * on OOM (the row is then sent without it). */
-static json_object *refs_json(const refs_t *r) {
+/* The `conversation_refs` array of @p r's openable pairs, collected from
+ * @p text: NULL for none, or on OOM (the row is then sent without it). */
+static json_object *refs_json(const refs_t *r, const char *text) {
    json_object *arr = NULL;
    for (int i = 0; i < r->n; i++) {
       if (!r->conv_ok[i]) {
@@ -146,6 +150,11 @@ static json_object *refs_json(const refs_t *r) {
          json_object_object_add(e, "msg_id", json_object_new_int64(r->msg[i]));
       }
       json_object_object_add(e, "title", json_object_new_string(title));
+      char words[CONV_REFS_WORDS_SIZE];
+      conv_refs_words_clean(text + r->words[i], r->words_len[i], words, sizeof(words));
+      if (words[0] != '\0') {
+         json_object_object_add(e, "words", json_object_new_string(words));
+      }
       json_object_array_add(arr, e);
    }
    return arr;
@@ -163,7 +172,7 @@ struct json_object *conv_refs_derive(int user_id, const char *text) {
    json_object *arr = NULL;
    if (r->n > 0 && conv_db_refs_lookup(user_id, r->n, r->conv, NULL, r->conv_ok, r->title, NULL) ==
                        AUTH_DB_SUCCESS) {
-      arr = refs_json(r);
+      arr = refs_json(r, text);
    }
    free(r);
    return arr;
@@ -254,7 +263,7 @@ void conv_refs_rows_add(json_object *rows, int user_id) {
          r->conv_ok[k] = c.ok[j];
          memcpy(r->title[k], c.titles[j], sizeof(r->title[k]));
       }
-      json_object *refs = refs_json(r);
+      json_object *refs = refs_json(r, text);
       if (refs != NULL) {
          json_object_object_add(json_object_array_get_idx(rows, i), "conversation_refs", refs);
       }

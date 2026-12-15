@@ -111,7 +111,7 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
-| `conversation_refs` | 2026-12-14 | A reply may link one of the user's conversations, `[words](conversation:ID)` or `[words](conversation:ID#MSG)`; the daemon keeps a link only when that conversation is the user's, exists and isn't private (its `#MSG` only when that message is one of its rows), and saves any other as its words, as it does every link of a reply that is spoken, sent to a messaging channel or written by a background job. An assistant row in `load_conversation_response` and `message_appended` carries `conversation_refs`, the ones its user may open now, with their titles (see Conversation links). Without it, show every `conversation:` link as its words. |
+| `conversation_refs` | 2026-12-14 | A reply may link one of the user's conversations, `[words](conversation:ID)` or `[words](conversation:ID#MSG)`; the daemon keeps a link only when that conversation is the user's, exists and isn't private (its `#MSG` only when that message is one of its rows), and saves any other as its words, as it does every link of a reply that is spoken, sent to a messaging channel or written by a background job. An assistant row in `load_conversation_response` and `message_appended` carries `conversation_refs`, the ones its user may open now, with each link's words and its conversation's title (see Conversation links). Without it, show every `conversation:` link as its words. |
 | `memory_restore` | 2026-12-11 | A memory export is a download, `GET /api/memory/export?format=json\|text` (see Memory Management, Exporting memories); its JSON is version 2 (every kind of memory: entities, facts with their history, preferences, summaries, relations, contacts), which the import reads fully; the import takes `as_in_file`. `export_memories` is answered with an error telling the page to reload. Without it, send `export_memories` (version 1: facts and preferences import back, nothing else), and send no `as_in_file`. |
 | `memory_items` | 2026-12-05 | `get_memory_graph_response` entities carry `name` and `entity_type`, and the daemon answers `get_memory_items`, up to 50 graph items (entity, fact, summary, relation) by item id with their text and details (see Memory Management, Memory graph). Without it, show ids, or read the panel's lists. |
 | `music_art_size_256` | 2026-12-04 | `GET /api/music/art/<art>` also takes `?size=256`, with the same rules as 64 and 128 (see Music, Album art). Each thumbnail size added later gets a flag of its own, `music_art_size_<n>`, and that prefix means nothing else: the sizes a daemon makes are 64 and 128 (with `music_art_sizes`) plus each `n` of a `music_art_size_<n>` flag. Without it, a daemon with `music_art_sizes` treats `size=256` as an unknown size (the full cover, cached for an hour): ask only for the sizes it advertises. |
@@ -4848,7 +4848,9 @@ given to another user is left out (its link stays in the text):
 
 ```json
 "conversation_refs": [
-   { "conversation_id": 1234, "msg_id": 5012, "title": "Garden plans" },
+   { "conversation_id": 1234, "title": "Garden plans", "words": "the garden plans chat" },
+   { "conversation_id": 1234, "msg_id": 5012, "title": "Garden plans",
+     "words": "where we picked the tomatoes" },
    { "conversation_id": 1300, "title": "" }
 ]
 ```
@@ -4858,8 +4860,13 @@ given to another user is left out (its link stays in the text):
 - `msg_id` is present when the link names a message. It was checked when the reply was saved,
   not when it is sent.
 - `title` is the conversation's title now, possibly `""`: control characters (C0, DEL, C1), bidi
-  embeddings, overrides and isolates, zero-width space, word joiner and BOM removed (a tab or line
-  break becomes a space), cut to 120 bytes on a character with `...` after.
+  embeddings, overrides and isolates, zero-width space, word joiner and BOM removed (a run of
+  white space becomes one space, none at either end), cut to 120 bytes on a character with `...`
+  after.
+- `words` is the link's words, what the reply wrote between the brackets, as plain text: cleaned
+  as `title` is, and with inline Markdown markers out (every `*` and backtick, and a `_` at either
+  end of a word; one inside a word stays), white space collapsed to one space and trimmed, at most
+  200 bytes. When two links name one target, the first link's words. Absent when nothing is left.
 
 What a client does with them:
 
@@ -4870,12 +4877,14 @@ What a client does with them:
 - An "open conversation" control is offered only for an entry of that row's
   `conversation_refs`, built from the list (and the client's own Markdown parse), never from
   anything found in the rendered text, which a reply can fill with HTML that survives
-  sanitizing. Its label is the entry's `title` (the client's own words when it is `""`), set as
-  text and isolated for direction. Controls follow the list's order, which is the order of first
-  appearance in the text.
-- Two entries for one conversation differ by `msg_id` (one may have none): a client tells them
-  apart, by the message or by their place in the text, rather than showing two identical
-  controls.
+  sanitizing. The controls are a list under the reply, one item per entry, in the list's order
+  (the order of first appearance in the text).
+- An item's label is the entry's `words`, and its `title` (the client's own words when it is
+  `""`) is always shown beside them, with whether it opens the whole conversation or at a
+  message: never the words alone, so words that misdescribe their target show the mismatch.
+  Without `words`, the title is the label. All of it set as text and isolated for direction.
+- Two entries for one conversation differ by `msg_id` (one may have none); the "at a message"
+  of one and the words of each tell them apart.
 - Opening is `load_conversation` with `conversation_id`. `msg_id` is only a scroll anchor once
   that conversation is shown, never a fetch or a request of its own; when that row isn't shown,
   the client scrolls to the next shown one. An open the daemon refuses (the conversation gone or

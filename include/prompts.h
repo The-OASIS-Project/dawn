@@ -235,7 +235,9 @@
 #define CONVERSATION_LINK_DIRECTIVE                                                        \
    "To point the user to one of their past conversations, link it in your reply: "         \
    "[a few words](conversation:ID), or [a few words](conversation:ID#MESSAGE_ID) to open " \
-   "it at a message, with ids from a tool result. The user can open it from there."
+   "it at a message, with ids from a tool result. The user can open it from there. Its "   \
+   "words label it in a list under your reply, so make them say what it leads to. Link "   \
+   "each target once per reply."
 
 // ASR-disambiguation hint for any voice-input turn (input was speech-transcribed).
 #define DEFAULT_ASR_DISAMBIGUATION_HINT                                                \
