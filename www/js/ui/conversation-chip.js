@@ -20,15 +20,23 @@
  *   DawnConversationChip.attachToRow(id, refs)     // under the reply with that message id
  *   DawnConversationChip.rendered(convId)          // a load's render finished
  *   DawnConversationChip.loadFailed() → bool       // a load was refused
+ *   DawnConversationChip.activeChanged(convId)     // the conversation on screen changed
+ *   DawnConversationChip.deleted(convId)           // a conversation was deleted
  *   DawnConversationChip.reset()                   // the connection dropped
+ *
+ * While the conversation on screen is one a link opened, a bar above the
+ * transcript offers the way back to the reply that held the link.  It lasts
+ * until the view leaves that conversation by any route; a reload of the same
+ * conversation keeps it.  The message a link opened at (or Back returned to)
+ * stays marked the same way, one message at a time.
  */
 (function (global) {
    'use strict';
 
    const UNTITLED = 'Untitled conversation';
-   // Long enough to find the marked message after the scroll ends, short
-   // enough not to read as a lasting state.
-   const MARK_MS = 4000;
+   // The bar's name for an origin the conversation list doesn't hold (a search
+   // narrowed it, or it hasn't been fetched yet).
+   const UNKNOWN_ORIGIN = 'previous chat';
    // A visual drawn after the render (a chart, an iframe) can push the target
    // down; one more look after this long puts it back in view.
    const SETTLE_MS = 600;
@@ -36,9 +44,6 @@
    const SETTLE_SLACK_PX = 4;
    // "Already open" needs only a glance; the toast default is longer.
    const ACK_MS = 2500;
-   // A title past this would wrap the toast to several lines; the list item
-   // under the reply shows the whole title.
-   const TOAST_TITLE_MAX = 80;
 
    const CHAT_ICON_SVG =
       '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
@@ -51,10 +56,14 @@
 
    let enabled = false;
    // The open this tab asked for, until its load renders or is refused:
-   // {convId, msgId, title, back, from: {convId, msgId} | null}
+   // {convId, msgId, back, from: {convId, msgId, title} | null}
    let pending = null;
-   // The "Opened" toast whose Back is still offered: one at a time.
-   let backToast = null;
+   // The Back bar's DOM (built once) and what it offers while shown:
+   // {convId: the conversation a link opened, from: {convId, msgId, title}}
+   let barEls = null;
+   let bar = null;
+   // The one marked message: {convId, msgId, el}
+   let mark = null;
 
    function isId(v) {
       return Number.isInteger(v) && v > 0;
@@ -154,11 +163,6 @@
       );
    }
 
-   function dismissBackToast() {
-      if (backToast) backToast.dismiss();
-      backToast = null;
-   }
-
    function open(ref, entry) {
       if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) {
          DawnToast.show('Not connected', 'error');
@@ -174,16 +178,16 @@
       // A second click on the way: the first load's render would take the
       // pending scroll and leave this one at the bottom.
       if (pending && String(pending.convId) === String(target)) return;
-      dismissBackToast();
       stashDraft(active);
       const fromMsg = entry ? Number(entry.getAttribute('data-message-id')) : 0;
       pending = {
          convId: target,
          msgId: ref.msg_id || 0,
-         title: ref.title || UNTITLED,
          back: false,
          // Back returns to the reply that held the chip.
-         from: active ? { convId: active, msgId: isId(fromMsg) ? fromMsg : 0 } : null,
+         from: active
+            ? { convId: active, msgId: isId(fromMsg) ? fromMsg : 0, title: titleOf(active) }
+            : null,
       };
       DawnHistory.loadConversation(target);
    }
@@ -193,7 +197,7 @@
    function showInPlace(msgId) {
       const target = msgId ? findMessage(msgId) : null;
       if (target) {
-         markAndFocus(target);
+         markAndFocus(target, DawnHistory.getActiveConversationId());
       } else {
          DawnToast.show('Already in this conversation', 'info', ACK_MS);
       }
@@ -210,12 +214,103 @@
       if (window.DawnConversationDrafts) DawnConversationDrafts.restore(convId);
    }
 
-   function goBack(from) {
-      if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) return;
+   // The bar stays until the load answers: the view changing removes it, a
+   // refusal removes it with a word, a dropped connection leaves it to retry.
+   function goBack() {
+      if (!bar) return;
+      const from = bar.from;
+      if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) {
+         DawnToast.show('Not connected', 'error');
+         return;
+      }
       if (pending && String(pending.convId) === String(from.convId)) return;
       stashDraft(DawnHistory.getActiveConversationId());
-      pending = { convId: from.convId, msgId: from.msgId, title: '', back: true, from: null };
+      pending = { convId: from.convId, msgId: from.msgId, back: true, from: null };
       DawnHistory.loadConversation(from.convId);
+   }
+
+   // A conversation's title as the sidebar list shows it, or '' when the list
+   // doesn't hold it.
+   function titleOf(convId) {
+      const el = document.querySelector(
+         '.history-item[data-conv-id="' + CSS.escape(String(convId)) + '"] .history-item-title-text'
+      );
+      return el ? el.textContent.trim() : '';
+   }
+
+   // Built once, just above the transcript: outside its scroll, so it stays in
+   // view, and outside what a load clears, so a reload of the same
+   // conversation keeps it.  The live region stays in the page while the row
+   // is hidden, so the text put in it when the bar appears is announced.
+   function ensureBar() {
+      if (barEls) return barEls;
+      const t = DawnElements.transcript;
+      if (!t || !t.parentNode) return null;
+      const wrap = document.createElement('div');
+      wrap.className = 'conversation-back';
+      const row = document.createElement('div');
+      row.className = 'conversation-back-bar';
+      row.hidden = true;
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'conversation-back-btn';
+      back.appendChild(textSpan('span', 'conversation-back-arrow', '\u2190'));
+      back.lastChild.setAttribute('aria-hidden', 'true');
+      back.appendChild(textSpan('span', 'conversation-back-label', ''));
+      back.addEventListener('click', goBack);
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'dawn-dialog-close conversation-back-close';
+      close.setAttribute('aria-label', 'Dismiss the back link');
+      close.textContent = '\u00d7';
+      close.addEventListener('click', hideBar);
+      const live = document.createElement('div');
+      live.className = 'sr-only';
+      live.setAttribute('role', 'status');
+      row.appendChild(back);
+      row.appendChild(close);
+      wrap.appendChild(row);
+      wrap.appendChild(live);
+      t.parentNode.insertBefore(wrap, t);
+      barEls = { row, back, label: back.lastChild, live };
+      return barEls;
+   }
+
+   function showBar(convId, from) {
+      const els = ensureBar();
+      if (!els) return;
+      // The list as it is now: the load just rendered it, and an origin created
+      // moments before the click may have its title only by now.
+      const title = titleOf(from.convId) || from.title || UNKNOWN_ORIGIN;
+      bar = { convId, from };
+      // The label's text is the whole title (only drawn cut), so it is the
+      // button's name as well; the tooltip shows it whole to the pointer.
+      els.label.textContent = 'Back to ' + title;
+      els.back.title = 'Back to ' + title;
+      els.row.hidden = false;
+      // A frame later, so the region's change is seen as one.
+      requestAnimationFrame(() => {
+         if (bar) els.live.textContent = 'Back to ' + title + ' is above the conversation.';
+      });
+   }
+
+   function hideBar() {
+      bar = null;
+      if (!barEls) return;
+      // Focus on the bar would be lost with it: hand it to the transcript.
+      const hadFocus = barEls.row.contains(document.activeElement);
+      barEls.row.hidden = true;
+      barEls.live.textContent = '';
+      if (hadFocus && DawnElements.transcript) {
+         const t = DawnElements.transcript;
+         if (!t.hasAttribute('tabindex')) t.setAttribute('tabindex', '-1');
+         t.focus({ preventScroll: true });
+      }
+   }
+
+   function clearMark() {
+      if (mark && mark.el) mark.el.classList.remove('conversation-ref-target');
+      mark = null;
    }
 
    // The message with that id, or the next one shown when it isn't (a tool row,
@@ -241,12 +336,13 @@
       return el.getBoundingClientRect().top - t.getBoundingClientRect().top + t.scrollTop;
    }
 
-   function markAndFocus(target) {
+   function markAndFocus(target, convId) {
       const t = DawnElements.transcript;
       const behavior = reduceMotion() ? 'auto' : 'smooth';
       target.scrollIntoView({ block: 'center', behavior });
+      clearMark();
       target.classList.add('conversation-ref-target');
-      setTimeout(() => target.classList.remove('conversation-ref-target'), MARK_MS);
+      mark = { convId, msgId: Number(target.getAttribute('data-message-id')), el: target };
       if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
       target.focus({ preventScroll: true });
       if (!t) return;
@@ -272,51 +368,60 @@
 
    /** Called once the render of a load finished (and no newer load started). */
    function rendered(convId) {
+      // A render that finished after the view moved on (a new chat begun while
+      // it drew): nothing here belongs on screen.
+      if (String(DawnHistory.getActiveConversationId() || '') !== String(convId)) {
+         pending = null;
+         return;
+      }
       restoreDraft(convId);
       // Any other render is a load asked for elsewhere, or an earlier click's:
       // forget ours, so it can't be taken for a later open of that conversation.
       const p = pending;
       pending = null;
-      if (!p || String(p.convId) !== String(convId)) return;
+      if (!p || String(p.convId) !== String(convId)) {
+         // The same conversation drawn again (a reconnect, new messages): its
+         // marked message is a new element now.
+         if (mark && String(mark.convId) === String(convId)) {
+            // That very message, not the next one shown: a mark on another
+            // message would point at the wrong thing.
+            const t = DawnElements.transcript;
+            const el = t ? t.querySelector('[data-message-id="' + String(mark.msgId) + '"]') : null;
+            if (el) el.classList.add('conversation-ref-target');
+            mark.el = el;
+         }
+         return;
+      }
       // After the load's own scroll to the bottom, and after layout.
       requestAnimationFrame(() => {
          const target = p.msgId ? findMessage(p.msgId) : null;
-         if (target) markAndFocus(target);
+         if (target) markAndFocus(target, convId);
          else focusLastMessage();
       });
-      if (p.back) return;
-      const shown =
-         p.title.length > TOAST_TITLE_MAX ? p.title.slice(0, TOAST_TITLE_MAX) + '…' : p.title;
-      const from = p.from;
-      if (!from) {
-         DawnToast.show("Opened '" + shown + "'", 'info');
-         return;
-      }
-      // Back is the only way back to the reply, so it stays until dismissed.
-      const toast = DawnToast.show("Opened '" + shown + "'", 'info', 0, {
-         actions: [
-            {
-               label: 'Back',
-               onClick: () => {
-                  dismissBackToast();
-                  goBack(from);
-               },
-            },
-         ],
-         onDismiss: () => {
-            if (backToast === toast) backToast = null;
-         },
-      });
-      backToast = toast;
+      if (!p.back && p.from) showBar(convId, p.from);
    }
 
    /** A load was refused: when it was ours, say so here and keep the view. */
    function loadFailed() {
       if (!pending) return false;
+      const back = pending.back;
       pending = null;
+      if (back) hideBar();
       restoreDraft(DawnHistory.getActiveConversationId());
       DawnToast.show('That conversation is no longer available', 'error');
       return true;
+   }
+
+   /** The conversation on screen changed (or none is): what belonged to the last one goes. */
+   function activeChanged(convId) {
+      const key = String(convId || '');
+      if (bar && String(bar.convId) !== key) hideBar();
+      if (mark && String(mark.convId) !== key) clearMark();
+   }
+
+   /** A conversation was deleted: a Back to it would only be refused. */
+   function deleted(convId) {
+      if (bar && String(bar.from.convId) === String(convId)) hideBar();
    }
 
    /** The connection dropped: no load asked for here can still answer. */
@@ -329,5 +434,14 @@
       enabled = !!on;
    }
 
-   global.DawnConversationChip = { setEnabled, attach, attachToRow, rendered, loadFailed, reset };
+   global.DawnConversationChip = {
+      setEnabled,
+      attach,
+      attachToRow,
+      rendered,
+      loadFailed,
+      activeChanged,
+      deleted,
+      reset,
+   };
 })(window);

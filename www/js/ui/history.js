@@ -184,6 +184,7 @@
       if (typeof DawnJobsActivity !== 'undefined') {
          DawnJobsActivity.onConversationSwitch();
       }
+      if (window.DawnConversationChip) DawnConversationChip.activeChanged(id);
    }
 
    /**
@@ -1023,6 +1024,7 @@
       if (deletedId) {
          historyState.generatingConvIds.delete(String(deletedId));
          historyState.unreadConvIds.delete(String(deletedId));
+         if (window.DawnConversationChip) DawnConversationChip.deleted(deletedId);
       }
 
       // If we deleted the active conversation, start fresh
@@ -2026,6 +2028,7 @@
     */
    function startNewChat() {
       setActiveConversationId(null);
+      historyState.loadRenderToken++; // a load still drawing stops: its rows aren't this chat's
       historyState.pendingMessages = [];
       historyState.creatingConversation = false;
       loadedContextGuard = null;
