@@ -856,6 +856,8 @@
                if (notes && typeof DawnToolPills !== 'undefined') {
                   if (notes.prose.trim()) {
                      await DawnTranscript.addEntry(msg.role, notes.prose, msg.reasoning);
+                     // The await yielded: the rows below may be another view's by now.
+                     if (renderToken !== historyState.loadRenderToken) return;
                   }
                   DawnToolPills.renderReloadGroup(notes.items);
                   tagEntries(entryStart, msg.created_at, msg.id);
@@ -871,6 +873,7 @@
                   // reasoning-only iteration has empty content but still has reasoning to show.
                   if ((msg.content && msg.content.trim()) || msg.reasoning) {
                      await DawnTranscript.addEntry(msg.role, msg.content || '', msg.reasoning);
+                     if (renderToken !== historyState.loadRenderToken) return;
                   }
                   // Living tool pills: one group per tool_calls message (per-iteration split,
                   // matching the live per-iteration groups). Pair each call to its result by
@@ -912,6 +915,7 @@
                   undefined,
                   msg.email_ref
                );
+               if (renderToken !== historyState.loadRenderToken) return;
                tagEntries(entryStart, msg.created_at, msg.id);
                if (window.DawnConversationChip) {
                   DawnConversationChip.attachToRow(msg.id, msg.conversation_refs);
