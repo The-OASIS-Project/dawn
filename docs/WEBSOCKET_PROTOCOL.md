@@ -2683,7 +2683,8 @@ for it (the user's own backup) and lets the user turn it off.
   forgetting a conversation won't remove them. DAWN's WebUI lists these under a preview (the
   rows left out as one line, "N items in the file won't be brought in: …") and says the
   search one after the Replace. Entities whose name comes back keep their photo; one whose name
-  isn't in the file loses it until the copy is put back. Note glosses are made again from the
+  isn't in the file loses it until the copy is put back. A put back's photos are the copy's
+  only: a photo given after the Replace to an entity that had none is dropped (its image stays). Note glosses are made again from the
   notes. Open conversations get the new USER MEMORY block on their next turn.
 - The copy of what was there is kept for 7 days (`replace.saved_days`), one per user: a newer
   Replace puts its copy in place of it only once it has committed; Delete All and deleting the

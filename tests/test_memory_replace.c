@@ -995,6 +995,29 @@ static void test_put_back_refuses_a_bad_copy(void) {
    free(now);
 }
 
+/* A photo given to an entity after the Replace isn't kept by putting the
+ * copy back: the entity had none when the copy was saved. */
+static void test_put_back_keeps_no_photo_as_stored(void) {
+   seed(s_user);
+   char *a = export_of(s_user, MEMORY_EXPORT_JSON);
+   json_object *r = replace(s_user, a, true); /* the same memory, under new ids */
+   assert_ok(r);
+   json_object_put(r);
+   execf("INSERT INTO images (id, user_id, mime_type, size, filename, created_at) VALUES "
+         "('img-later', %d, 'image/jpeg', 1, 'later.jpg', 1)",
+         s_user);
+   execf("UPDATE memory_entities SET photo_id = 'img-later' WHERE user_id = %d AND "
+         "name = 'Example Pal'",
+         s_user);
+   r = put_back(s_user, true);
+   assert_ok(r);
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT64(0, q("SELECT COUNT(*) FROM memory_entities WHERE user_id = ?1 AND "
+                                "photo_id IS NOT NULL",
+                                s_user));
+   free(a);
+}
+
 /* An entity's photo: the copy keeps it, and putting the copy back gives it
  * back when the image is still there (an entity only its photo keeps comes
  * back with it); an image since removed isn't given. */
@@ -1813,6 +1836,7 @@ int main(void) {
    RUN_TEST(test_alias_links_inside_a_replace);
    RUN_TEST(test_put_back_refuses_a_bad_copy);
    RUN_TEST(test_put_back_gives_photos_back);
+   RUN_TEST(test_put_back_keeps_no_photo_as_stored);
    RUN_TEST(test_recover_drops_a_copy_whose_replace_never_committed);
    RUN_TEST(test_recover_places_a_committed_replaces_copy);
    RUN_TEST(test_recover_after_a_failed_promote);

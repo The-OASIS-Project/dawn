@@ -548,7 +548,8 @@ static void replace_commit(memory_import_state_t *imp) {
 
    apply(imp);
    int photos = 0;
-   if (!imp->error && !imp->stopped &&
+   /* By name, from what was there; a put back's come only from its copy. */
+   if (!imp->error && !imp->stopped && !imp->as_stored &&
        memory_db_replace_photos(imp->session, &photos) != MEMORY_DB_SUCCESS) {
       memory_import_fail(imp, "photos", ERR_REPLACE_COMMIT);
    }

@@ -309,7 +309,13 @@
       }
       const disposition = response.headers.get('Content-Disposition') || '';
       const named = /filename="([^"]+)"/.exec(disposition);
-      const blob = await response.blob();
+      let blob;
+      try {
+         blob = await response.blob(); /* the connection can drop mid-body */
+      } catch {
+         DawnToast.show('Could not reach DAWN; try again.', 'error');
+         return;
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -329,7 +335,8 @@
    async function putBack() {
       if (!host || host.busy() || !(await confirmPutBack()) || host.busy()) return;
       setPutBackDisabled(true);
-      if (!(await host.post(true, false, true, PROGRESS_PUT_BACK))) setPutBackDisabled(false);
+      /* Not started: everything the request froze comes back, as after any. */
+      if (!(await host.post(true, false, true, PROGRESS_PUT_BACK))) host.restoreButtons();
    }
 
    /* The copy there is now ({at, until}, or null): from the memory panel's
