@@ -86,6 +86,7 @@ typedef struct {
    int mention_count; /**< the row's own, an alias's not merged into its canonical */
    int64_t alias_of;  /**< canonical_id */
    int is_user_self;
+   const char *photo_id; /**< NULL when none (written only to a Replace's saved copy) */
 } memory_export_entity_t;
 
 /** A relation, open or closed. */
@@ -117,7 +118,7 @@ typedef struct {
 typedef struct memory_export_arena memory_export_arena_t;
 
 /** One user's memory, as an export writes it. */
-typedef struct {
+typedef struct memory_export_snapshot {
    memory_export_entity_t *entities; /**< by id */
    int entity_count;
    memory_export_fact_t *facts; /**< current, then history; each by id */
@@ -148,6 +149,25 @@ typedef struct {
  * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE (*out empty)
  */
 int memory_db_export_snapshot(int user_id, memory_export_snapshot_t *out);
+
+/**
+ * @brief The oldest summary the store keeps (epoch s; 0: no retention): the
+ *        nightly prune deletes older ones, and a snapshot leaves them out
+ */
+int64_t memory_db_export_summary_cutoff(void);
+
+/**
+ * @brief memory_db_export_snapshot() with the database lock already held: the
+ *        memory as the caller's open transaction sees it (a Replace reads what
+ *        it is about to delete in the same hold).  Facts past their expiry are
+ *        kept (the store holds them until its prune, and a Replace deletes
+ *        them); summaries past the retention are left out, as the export does
+ *
+ * @param user_id Owner
+ * @param out     Receives the snapshot (free with memory_db_export_snapshot_free)
+ * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE (*out empty)
+ */
+int memory_db_export_snapshot_locked(int user_id, memory_export_snapshot_t *out);
 
 /**
  * @brief Free a snapshot (an empty or failed one too)

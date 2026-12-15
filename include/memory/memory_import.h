@@ -105,6 +105,16 @@ typedef struct {
     *  hit stored as outside text.  Text carries none, so it changes nothing
     *  there. */
    bool as_in_file;
+   /** Replace the user's memory with the file (version 2 only): everything
+    *  there is deleted and the file's rows written, in one transaction, after
+    *  a copy of what was there is saved (memory_export_saved_*).  A preview
+    *  matches nothing in the store and reports what would be removed. */
+   bool replace;
+   /** With replace: put back the copy the last Replace saved (the body is
+    *  ignored).  It is DAWN's own file, so it is kept as written whatever
+    *  as_in_file says (its entities' photos too).  It is a Replace like any
+    *  other: a copy of what it replaces is saved. */
+   bool from_saved;
    memory_import_format_t format;
 } memory_import_opts_t;
 
@@ -127,11 +137,18 @@ typedef struct {
  * names are removed (unused), the embedding caches invalidated and the
  * backfill asked for.  Note glosses and the graph push are the caller's.
  *
+ * A Replace (opts->replace) is one hold of the database lock and one
+ * transaction (memory_db_replace_begin): what is there is read and deleted,
+ * the file's rows written, and a copy of what was there saved (written while
+ * the transaction is open, put in place after it commits).  Anything that
+ * fails (a row the database refuses, the copy, a stop) rolls it all back.
+ *
  * @return The report (caller puts it): {success, error?, format, version?,
  *         exported_at?, include_forgotten, as_in_file, facts{...},
  *         preferences{...}, entities{...}, summaries{...}, relations{...},
  *         contacts{...}, attention{...}, sample[], not_imported?, stopped?,
- *         applied?, total?}; NULL only when out of memory
+ *         applied?, total?, replace?{removes{...}, saved, saved_days,
+ *         from_saved, saved_copy?{at, until}}}; NULL only when out of memory
  */
 json_object *memory_import_run(const memory_import_opts_t *opts,
                                const char *body,

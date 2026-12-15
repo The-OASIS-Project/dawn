@@ -56,6 +56,7 @@
 #include "core/session_prefix.h"
 #include "dawn_error.h"
 #include "logging.h"
+#include "memory/memory_export.h"
 #ifdef ENABLE_WEBUI
 #include "webui/webui_server.h"
 #endif
@@ -1031,6 +1032,8 @@ static int handle_delete_user(int client_fd, const char *payload, uint16_t paylo
       session_withdraw_forgotten_async(removed_id, false);
       /* Its saved music queue is in its own file, so nothing cascades to it */
       (void)music_queue_db_delete_user(removed_id);
+      /* As is a Replace's copy of its memory */
+      memory_export_saved_remove(removed_id);
    }
 
    if (rc == AUTH_DB_LAST_ADMIN) {

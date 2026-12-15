@@ -25,6 +25,7 @@
 
 #include "core/outside_kind.h"
 #include "logging.h"
+#include "memory/memory_export.h"
 #include "memory/memory_import_internal.h"
 
 #define ERR_STOPPED_FMT "Stopped after %d of %d; import the file again to finish."
@@ -350,6 +351,30 @@ static void add_file(json_object *r, const memory_import_state_t *imp) {
    }
 }
 
+/* A Replace: what it removes (removed), and the copy of what was there. */
+static void add_replace(json_object *r, const memory_import_state_t *imp) {
+   const memory_replace_counts_t *c = &imp->removes;
+   json_object *removes = json_object_new_object();
+   json_object_object_add(removes, "facts", json_object_new_int(c->facts));
+   json_object_object_add(removes, "preferences", json_object_new_int(c->preferences));
+   json_object_object_add(removes, "entities", json_object_new_int(c->entities));
+   json_object_object_add(removes, "relations", json_object_new_int(c->relations));
+   json_object_object_add(removes, "summaries", json_object_new_int(c->summaries));
+   json_object_object_add(removes, "contacts", json_object_new_int(c->contacts));
+   json_object *rp = json_object_new_object();
+   json_object_object_add(rp, "removes", removes);
+   /* A preview: a copy will be saved; a Replace: whether its copy is in place. */
+   const bool saved = imp->opts->commit ? imp->saved : true;
+   json_object_object_add(rp, "saved", json_object_new_boolean(saved));
+   json_object_object_add(rp, "saved_days", json_object_new_int(MEMORY_EXPORT_SAVED_DAYS));
+   json_object_object_add(rp, "from_saved", json_object_new_boolean(imp->opts->from_saved));
+   /* The copy there is: a preview's, the one it would replace; a Replace's, its own. */
+   if (imp->copy_at > 0) {
+      json_object_object_add(rp, "saved_copy", memory_export_saved_copy_json(imp->copy_at));
+   }
+   json_object_object_add(r, "replace", rp);
+}
+
 json_object *memory_import_build_report(memory_import_state_t *imp,
                                         memory_import_counts_t *counts) {
    json_object *r = json_object_new_object();
@@ -395,6 +420,9 @@ json_object *memory_import_build_report(memory_import_state_t *imp,
    }
    json_object_object_add(r, "attention", attention_json(&l));
    json_object_object_add(r, "sample", l.sample);
+   if (imp->opts->replace) {
+      add_replace(r, imp);
+   }
    return r;
 }
 
@@ -402,7 +430,9 @@ json_object *memory_import_build_report(memory_import_state_t *imp,
 void memory_import_log_run(const memory_import_state_t *imp, const memory_import_counts_t *counts) {
    const memory_import_counts_t *f = &counts[MEMORY_IMPORT_ROW_FACT];
    const memory_import_counts_t *p = &counts[MEMORY_IMPORT_ROW_PREFERENCE];
-   const char *what = imp->opts->commit ? "commit" : "preview";
+   const char *what = imp->opts->replace  ? (imp->opts->commit ? "replace" : "replace preview")
+                      : imp->opts->commit ? "commit"
+                                          : "preview";
    const char *format = imp->json ? "json" : imp->dawn_text ? "dawn_text" : "text";
    if (imp->error) {
       OLOG_INFO("memory_import: user %d %s %s refused: %s (%d rows read)", imp->opts->user_id, what,

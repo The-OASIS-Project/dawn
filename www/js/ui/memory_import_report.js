@@ -7,7 +7,8 @@
  * was made, text that reads like instructions with the switch that keeps a
  * backup's own tags, near-duplicates of a pasted line, the file's "you",
  * every new preference and contact), a sample of the new facts as they will
- * be stored, and what the file does not carry.  All text is set with
+ * be stored, and what the file does not carry; a Replace's own section comes
+ * from memory_import_replace.js.  All text is set with
  * textContent (it is the user's data).
  *
  * Loaded before memory_import.js, which calls DawnMemoryImportReport.render
@@ -162,6 +163,9 @@
     * or what did. */
    function headline(p, committed) {
       if (committed && p.stopped) return p.error;
+      if (p.replace && window.DawnMemoryImportReplace) {
+         return DawnMemoryImportReplace.headline(p, committed);
+      }
       const added = addedTotal(p);
       const name = p.attention?.self?.name;
       if (committed) {
@@ -347,6 +351,9 @@
       const a = p.attention || {};
       const t = a.totals || {};
       [
+         p.replace && window.DawnMemoryImportReplace
+            ? DawnMemoryImportReplace.reportSection(p, committed)
+            : null,
          trustSection(p, committed, onTrust),
          section(
             "Differ from what's here (yours kept)",

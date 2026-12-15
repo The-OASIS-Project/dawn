@@ -213,6 +213,10 @@
 
       memoryState.stats = payload;
       updateStatsDisplay();
+      /* A Replace's copy of what was there, while one is kept. */
+      if (window.DawnMemoryImportReplace) {
+         DawnMemoryImportReplace.setSavedCopy(payload.saved_copy || null);
+      }
    }
 
    function handleEntitiesResponse(payload) {
@@ -531,6 +535,9 @@
 
       if (typeof DawnToast !== 'undefined') {
          DawnToast.show('All memories deleted', 'success');
+      }
+      if (window.DawnMemoryImportReplace) {
+         DawnMemoryImportReplace.setSavedCopy(null); /* the copy goes with it */
       }
 
       // Clear local state and refresh
@@ -1680,6 +1687,7 @@
       if (window.DawnMemoryImport) {
          DawnMemoryImport.init({
             escapeHtml: escapeHtml,
+            requestStats,
             onMemoriesChanged: () => {
                requestStats();
                switchTab(memoryState.activeTab);

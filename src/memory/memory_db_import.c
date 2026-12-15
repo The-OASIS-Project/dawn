@@ -291,8 +291,8 @@ static void decide_history(import_stmts_t *st,
    /* Its chain's head with its text is no match: the row is an earlier step of
     * that same fact (a value changed and changed back), stored under its keeper. */
    const int64_t head = memory_import_fact_root(row)->local_id;
-   fact_match_t m;
-   if (!match_fact(st, user_id, row, keeper, head > 0 ? head : 0, &m)) {
+   fact_match_t m = { 0 };
+   if (!o->assume_empty && !match_fact(st, user_id, row, keeper, head > 0 ? head : 0, &m)) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
@@ -316,7 +316,7 @@ static void decide_history(import_stmts_t *st,
       return;
    }
    row->outcome = MEMORY_IMPORT_ADDED;
-   for (int i = 0; i < row->fact.n_forget_ids; i++) {
+   for (int i = 0; i < row->fact.n_forget_ids && !memory_db_import_session_lost(o->session); i++) {
       (void)memory_db_internal_exec_locked(FORGET_DELETE_SQL, user_id, row->fact.forget_ids[i], 0);
    }
 }
@@ -328,8 +328,8 @@ static void decide_fact(import_stmts_t *st,
                         int index) {
    const bool commit = o->commit;
    const bool restore_forgotten = o->restore_forgotten;
-   fact_match_t m;
-   if (!match_fact(st, user_id, row, 0, 0, &m)) {
+   fact_match_t m = { 0 };
+   if (!o->assume_empty && !match_fact(st, user_id, row, 0, 0, &m)) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
@@ -365,7 +365,8 @@ static void decide_fact(import_stmts_t *st,
                          : MEMORY_IMPORT_FAILED;
       return;
    }
-   if (row->fact.near_check && near_id == 0 && !near_duplicate(user_id, row, &near_id)) {
+   if (row->fact.near_check && near_id == 0 && !o->assume_empty &&
+       !near_duplicate(user_id, row, &near_id)) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
@@ -388,12 +389,15 @@ static void decide_fact(import_stmts_t *st,
       return;
    }
    row->outcome = MEMORY_IMPORT_ADDED;
-   for (int i = 0; i < row->fact.n_forget_ids; i++) {
+   for (int i = 0; i < row->fact.n_forget_ids && !memory_db_import_session_lost(o->session); i++) {
       (void)memory_db_internal_exec_locked(FORGET_DELETE_SQL, user_id, row->fact.forget_ids[i], 0);
    }
 }
 
-static void decide_preference(int user_id, bool commit, memory_db_import_row_t *row) {
+static void decide_preference(int user_id,
+                              const memory_db_import_opts_t *o,
+                              memory_db_import_row_t *row) {
+   const bool commit = o->commit;
    const unsigned char *current = NULL;
    if (row->first && row->first->outcome == MEMORY_IMPORT_ADDED) {
       current = (const unsigned char *)row->first->pref.value; /* what the file's first one set */
@@ -402,7 +406,7 @@ static void decide_preference(int user_id, bool commit, memory_db_import_row_t *
    sqlite3_reset(cur);
    sqlite3_bind_int(cur, 1, user_id);
    sqlite3_bind_text(cur, 2, row->pref.category, -1, SQLITE_STATIC);
-   if (!current && sqlite3_step(cur) == SQLITE_ROW) {
+   if (!current && !o->assume_empty && sqlite3_step(cur) == SQLITE_ROW) {
       current = sqlite3_column_text(cur, 1);
       current = current ? current : (const unsigned char *)"";
    }
@@ -465,27 +469,23 @@ static void finalize_stmts(import_stmts_t *st) {
    sqlite3_finalize(st->prefix);
 }
 
-int memory_db_import_rows(int user_id,
-                          const memory_db_import_opts_t *opts,
-                          memory_db_import_row_t *rows,
-                          int n) {
-   if (user_id <= 0 || !opts || !rows || n < 0) {
-      return MEMORY_DB_FAILURE;
-   }
-   const bool commit = opts->commit;
-   AUTH_DB_LOCK_OR_FAIL();
+/* Decide (and write) @p rows with the lock held, inside the caller's
+ * transaction.  A Replace's session stops at the row whose write lost the
+ * transaction (SQLite ended it): every write after it would commit on its own. */
+static int import_rows_locked(int user_id,
+                              const memory_db_import_opts_t *opts,
+                              memory_db_import_row_t *rows,
+                              int n) {
    import_stmts_t st = { 0 };
    if (sqlite3_prepare_v2(s_db.db, MATCH_SQL, -1, &st.match, NULL) != SQLITE_OK ||
-       sqlite3_prepare_v2(s_db.db, KEEPER_SQL, -1, &st.keeper, NULL) != SQLITE_OK ||
-       (commit && sqlite3_exec(s_db.db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK)) {
+       sqlite3_prepare_v2(s_db.db, KEEPER_SQL, -1, &st.keeper, NULL) != SQLITE_OK) {
       OLOG_ERROR("memory_import: chunk not started: %s", sqlite3_errmsg(s_db.db));
       finalize_stmts(&st);
-      AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
-
+   int rc = MEMORY_DB_SUCCESS;
    memory_db_import_graph_t *graph = NULL;
-   for (int i = 0; i < n; i++) {
+   for (int i = 0; i < n && rc == MEMORY_DB_SUCCESS; i++) {
       memory_db_import_row_t *row = &rows[i];
       if (row->outcome != MEMORY_IMPORT_PENDING || decide_repeat(row)) {
          continue;
@@ -496,20 +496,50 @@ int memory_db_import_rows(int user_id,
       } else if (row->kind == MEMORY_IMPORT_ROW_FACT) {
          decide_fact(&st, user_id, opts, row, index);
       } else if (row->kind == MEMORY_IMPORT_ROW_PREFERENCE) {
-         decide_preference(user_id, commit, row);
+         decide_preference(user_id, opts, row);
       } else {
          memory_db_import_graph_row(&graph, user_id, opts, row, index);
       }
+      if (memory_db_import_session_lost(opts->session)) {
+         OLOG_ERROR("memory_import: the database ended the transaction; stopped");
+         rc = MEMORY_DB_FAILURE;
+      }
    }
    memory_db_import_graph_free(graph);
-
-   int rc = MEMORY_DB_SUCCESS;
-   if (commit && sqlite3_exec(s_db.db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
-      OLOG_ERROR("memory_import: chunk not committed: %s", sqlite3_errmsg(s_db.db));
-      sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
-      rc = MEMORY_DB_FAILURE;
-   }
    finalize_stmts(&st);
+   return rc;
+}
+
+int memory_db_import_rows(int user_id,
+                          const memory_db_import_opts_t *opts,
+                          memory_db_import_row_t *rows,
+                          int n) {
+   if (user_id <= 0 || !opts || !rows || n < 0) {
+      return MEMORY_DB_FAILURE;
+   }
+   if (opts->session) {
+      /* The session's lock and transaction: a failure ends the Replace. */
+      return memory_db_import_session_lost(opts->session)
+                 ? MEMORY_DB_FAILURE
+                 : import_rows_locked(user_id, opts, rows, n);
+   }
+   const bool commit = opts->commit;
+   AUTH_DB_LOCK_OR_FAIL();
+   int rc = MEMORY_DB_SUCCESS;
+   if (commit && sqlite3_exec(s_db.db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) {
+      OLOG_ERROR("memory_import: chunk not started: %s", sqlite3_errmsg(s_db.db));
+      rc = MEMORY_DB_FAILURE;
+   } else {
+      rc = import_rows_locked(user_id, opts, rows, n);
+      if (commit && rc == MEMORY_DB_SUCCESS &&
+          sqlite3_exec(s_db.db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+         OLOG_ERROR("memory_import: chunk not committed: %s", sqlite3_errmsg(s_db.db));
+         rc = MEMORY_DB_FAILURE;
+      }
+      if (commit && rc != MEMORY_DB_SUCCESS) {
+         sqlite3_exec(s_db.db, "ROLLBACK", NULL, NULL, NULL);
+      }
+   }
    AUTH_DB_UNLOCK();
 
    if (rc != MEMORY_DB_SUCCESS) {
@@ -544,29 +574,45 @@ int memory_db_import_rows(int user_id,
    return rc;
 }
 
-int memory_db_import_fact_links(int user_id, const int64_t (*pairs)[2], int n) {
+static int fact_links_locked(int user_id,
+                             memory_db_import_session_t *session,
+                             const int64_t (*pairs)[2],
+                             int n) {
+   for (int i = 0; i < n; i++) {
+      if (memory_db_import_session_lost(session)) {
+         return MEMORY_DB_FAILURE;
+      }
+      if (pairs[i][0] > 0 && pairs[i][1] > 0 &&
+          memory_db_internal_exec_locked(FACT_LINK_SQL, user_id, pairs[i][0], pairs[i][1]) !=
+              SQLITE_DONE) {
+         return MEMORY_DB_FAILURE;
+      }
+   }
+   return MEMORY_DB_SUCCESS;
+}
+
+int memory_db_import_fact_links(int user_id,
+                                memory_db_import_session_t *session,
+                                const int64_t (*pairs)[2],
+                                int n) {
    if (user_id <= 0 || !pairs || n <= 0) {
       return n == 0 ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+   }
+   if (session) {
+      return fact_links_locked(user_id, session, pairs, n);
    }
    AUTH_DB_LOCK_OR_FAIL();
    if (auth_db_txn_begin_locked("memory_import: fact links") != AUTH_DB_SUCCESS) {
       AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
-   int rc = MEMORY_DB_SUCCESS;
-   for (int i = 0; i < n && rc == MEMORY_DB_SUCCESS; i++) {
-      if (pairs[i][0] > 0 && pairs[i][1] > 0 &&
-          memory_db_internal_exec_locked(FACT_LINK_SQL, user_id, pairs[i][0], pairs[i][1]) !=
-              SQLITE_DONE) {
-         rc = MEMORY_DB_FAILURE;
-      }
-   }
+   int rc = fact_links_locked(user_id, NULL, pairs, n);
    if (auth_db_txn_end_locked(rc == MEMORY_DB_SUCCESS ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE,
                               "memory_import: fact links") != AUTH_DB_SUCCESS) {
       rc = MEMORY_DB_FAILURE;
    }
    AUTH_DB_UNLOCK();
-   return rc == MEMORY_DB_SUCCESS ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+   return rc;
 }
 
 void memory_db_forgotten_texts_free(memory_forgotten_text_t *items, int count) {

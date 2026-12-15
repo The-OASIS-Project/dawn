@@ -35,6 +35,7 @@
 #include "core/conv_images.h"
 #include "core/session_prefix.h"
 #include "logging.h"
+#include "memory/memory_export.h"
 #include "webui/webui_internal.h"
 
 /* =============================================================================
@@ -233,6 +234,8 @@ void handle_delete_user(ws_connection_t *conn, struct json_object *payload) {
       session_withdraw_forgotten_async(target_id, false);
       /* Its saved music queue is in its own file, so nothing cascades to it */
       (void)music_queue_db_delete_user(target_id);
+      /* As is a Replace's copy of its memory */
+      memory_export_saved_remove(target_id);
    }
 
    if (result == AUTH_DB_SUCCESS) {

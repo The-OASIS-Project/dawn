@@ -112,6 +112,7 @@ When to add what:
 | Flag | Since | Meaning |
 |------|-------|---------|
 | `conversation_refs` | 2026-12-14 | A reply may link one of the user's conversations, `[words](conversation:ID)` or `[words](conversation:ID#MSG)`; the daemon keeps a link only when that conversation is the user's, exists and isn't private (its `#MSG` only when that message is one of its rows), and saves any other as its words, as it does every link of a reply that is spoken, sent to a messaging channel or written by a background job. An assistant row in `load_conversation_response` and `message_appended` carries `conversation_refs`, the ones its user may open now, with each link's words and its conversation's title (see Conversation links). Without it, show every `conversation:` link as its words. |
+| `memory_replace` | 2026-12-13 | The import takes `replace=1`: a version 2 file replaces the user's memory in one step, after a copy of what was there is saved for 7 days; `from=saved` (no body) puts that copy back (a Replace too, with a copy of its own), and `GET /api/memory/export/saved` downloads it (see Memory Management, Replacing memory). The `memory_import` report of either carries `replace`; `get_memory_stats_response` carries `saved_copy` while there is one. Without it, offer adding only. |
 | `memory_restore` | 2026-12-11 | A memory export is a download, `GET /api/memory/export?format=json\|text` (see Memory Management, Exporting memories); its JSON is version 2 (every kind of memory: entities, facts with their history, preferences, summaries, relations, contacts), which the import reads fully; the import takes `as_in_file`. `export_memories` is answered with an error telling the page to reload. Without it, send `export_memories` (version 1: facts and preferences import back, nothing else), and send no `as_in_file`. |
 | `memory_items` | 2026-12-05 | `get_memory_graph_response` entities carry `name` and `entity_type`, and the daemon answers `get_memory_items`, up to 50 graph items (entity, fact, summary, relation) by item id with their text and details (see Memory Management, Memory graph). Without it, show ids, or read the panel's lists. |
 | `music_art_size_256` | 2026-12-04 | `GET /api/music/art/<art>` also takes `?size=256`, with the same rules as 64 and 128 (see Music, Album art). Each thumbnail size added later gets a flag of its own, `music_art_size_<n>`, and that prefix means nothing else: the sizes a daemon makes are 64 and 128 (with `music_art_sizes`) plus each `n` of a `music_art_size_<n>` flag. Without it, a daemon with `music_art_sizes` treats `size=256` as an unknown size (the full cover, cached for an hour): ask only for the sizes it advertises. |
@@ -1692,7 +1693,11 @@ Get memory system statistics (fact/preference/summary counts).
 ```json
 {"type": "get_memory_stats"}
 ```
-Response: `get_memory_stats_response`
+Response: `get_memory_stats_response` with `success`, the counts (`fact_count`, `pref_count`,
+`summary_count`, `entity_count`, `contact_count`), `oldest_fact` and `newest_fact`, and, while
+the user has the copy a Replace kept of what was there (see Replacing memory), `saved_copy`:
+`{"at": <epoch s, when it was saved>, "until": <epoch s, when it may be removed>}` (with the
+`memory_replace` flag; absent when there is none).
 
 #### `list_memory_facts`
 List stored memory facts for the current user.
@@ -2472,8 +2477,8 @@ Cookie: <the login cookie>
 - A store past what an import reads (32 MiB or 200,000 rows) still exports whole, with a warning
   in the daemon's log, but this version can't import that file back.
 - `409 {"success":false,"error":"Memory is busy with another change; export when it has
-  finished."}` while another memory job of the user's runs (an import, Delete All, forgetting a
-  conversation's memories), so a file is never read half way through one.
+  finished."}` while another memory job of the user's runs (an import or a Replace, Delete All,
+  forgetting a conversation's memories), so a file is never read half way through one.
 - `500 {"success":false,"error":"Couldn't read your memory; try again."}` when the file can't be
   made.
 - Each download is recorded in the audit log (`MEMORY_EXPORTED`, with the format), as is each
@@ -2481,6 +2486,12 @@ Cookie: <the login cookie>
 - The daemon builds the file from one read of the database, writes it to a private temporary
   file under `<data_dir>/memory-exports/` and serves it from there; the file's name is removed
   as soon as it is open, so nothing stays on disk.
+
+`GET /api/memory/export/saved` downloads the copy of the user's memory the last Replace saved
+(see Replacing memory): the same login and origin rules, `200` with the file as an attachment
+(`dawn-memory-before-replace-YYYY-MM-DD.json`, the date it was saved; `Cache-Control: no-store`),
+`404 {"success":false,"error":"There is no saved copy."}` when there is none. The copy stays (it
+can still be put back). Each download is audit-logged (`MEMORY_EXPORTED`, "saved copy").
 
 #### `export_memories` (retired)
 Retired without a protocol bump (see When to add what): it still answers in its own response
@@ -2525,6 +2536,10 @@ Cookie: <the login cookie>
   outside text. Send the import with the value its preview echoed. A daemon advertising
   `memory_restore` takes it; one without the flag may not, and ignores it: send it only with the
   flag (an older daemon's report has no `as_in_file`, which means not kept).
+- `replace`: `1` replaces the user's memory with the file instead of adding to it (see Replacing
+  memory below). A daemon advertising `memory_replace` takes it.
+- `from`: `saved` (no body; a Replace whether or not `replace=1` is sent) puts back the copy the
+  last Replace saved.
 - Auth is the login cookie, as the other uploads; a browser's request must be same-origin
   (`403 {"success":false,"error":"forbidden"}`), and one without a login gets `401`.
 
@@ -2534,7 +2549,8 @@ HTTP replies (JSON):
 |---|---|---|
 | 202 | `{"import_id": 7, "max_bytes": 33554432}` | Started; the result comes as the `memory_import` push with this `import_id` |
 | 400 | `{"success": false, "error": "Empty file", "max_bytes": …}` | An empty body |
-| 409 | `{"success": false, "error": "Memory is busy with another change; try again shortly.", "max_bytes": …}` | Another memory job of the user's is running (an import, a forget, Delete All) |
+| 404 | `{"success": false, "error": "There is no saved copy to put back."}` | `from=saved` and the user has no saved copy |
+| 409 | `{"success": false, "error": "Memory is busy with another change; try again shortly.", "max_bytes": …}` | Another memory job of the user's is running (an import or a Replace, a forget, Delete All) |
 | 413 | `{"success": false, "error": "File too large", "max_bytes": 33554432}` | Over `max_bytes` (32 MiB), by its Content-Length or as it arrives |
 | 503 | `{"error": "unavailable"}` | The login couldn't be checked |
 
@@ -2620,7 +2636,8 @@ twice changes nothing):
     one whose fact was forgotten, or whose fact hangs from a forgotten one, is `forgotten`
     (listed in `forgotten_links`; with `forgotten=1` they come in), one whose
     fact failed is `detached`; a fact that expired or was invalid leaves the relation without
-    one. The memory filter reads a literal object as it does a fact; a relation it flags, or
+    one (unless the user forgot that fact after the file was made: then the relation is
+    `forgotten` too). The memory filter reads a literal object as it does a fact; a relation it flags, or
     whose fact it flagged, is stored as outside text (as `as_in_file` decides for other rows).
     New relations on an entity that was already here are listed (`existing_links`).
   - Contacts are matched by entity, field and value (case aside), the entity as it is here (two
@@ -2634,6 +2651,72 @@ twice changes nothing):
   - Every new summary is listed (`new_summaries`): the latest open each conversation.
   - Every id in the file is the file's own: it names rows of the file, never rows of the store.
   - A file holds at most 200,000 rows of all kinds together.
+
+#### Replacing memory
+`POST /api/memory/import?replace=1&commit=0|1[&as_in_file=1][&forgotten=1]` with a version 2 file
+as the body replaces the user's memory with the file. The client sends `as_in_file=1` by default
+for it (the user's own backup) and lets the user turn it off.
+- Version 2 only: a version 1 file, DAWN's text export or pasted text is refused, preview and
+  import alike, with `error` "Replace needs a complete DAWN export: export again from this DAWN
+  (DAWN JSON) and use that file." A file that can't be read is refused as any import's is. Nothing is changed.
+- A preview writes nothing. Its counts are what the Replace brings in: each row is decided as if
+  the store were empty (only the file's own repeats, forget records, expiry and summary retention
+  apply), and `replace.removes` counts what is there now, as the copy of it holds it (summaries
+  past the store's retention, which its nightly prune removes, aren't counted or copied); the
+  Replace then reports the same.
+- The Replace is one step on the daemon: what is there is read into a copy and deleted, the
+  file's rows are written and the copy saved, all in one database transaction. Anything that
+  fails rolls all of it back, and the report says nothing changed (`success: false`, `error`):
+  "N rows couldn't be saved, so nothing was replaced.", "Couldn't save your current memory
+  first; nothing was replaced.", "Your memory is too large to keep a copy of, so nothing was
+  replaced." (a copy larger than an import reads, 32 MiB, could never be put back), "Couldn't
+  read your memory; nothing was replaced.", "Couldn't replace your memory; nothing was
+  changed." (also when the database itself ended the transaction), "DAWN is stopping; nothing
+  was replaced." It holds
+  the database for a second or more on a large store (about 1 s for 16,000 rows on a Jetson Orin):
+  other tabs and devices get no frames meanwhile, and a ping is answered late, not lost.
+- What goes: every fact (history and note glosses too), preference, entity (with its contacts
+  and merge proposals), relation, summary, alias record and consolidation batch of the user's.
+  What stays: the forget records (a file carries none; one made after the file's `exported_at`
+  still skips its rows unless `forgotten=1`) and which conversations have been learned from.
+- What it costs beyond the counts: search is by words only for some minutes while the memories
+  are embedded again; the Learned tab empties and its undo goes; from a file, the import's own
+  rules leave some of the file's rows out (entities nothing names, a row that repeats another of
+  the file, a second open value of a one-at-a-time relation: counted `unused`, `known` and
+  `kept_current` in the report); the rows brought in are not tied to conversations, so
+  forgetting a conversation won't remove them. DAWN's WebUI lists these under a preview (the
+  rows left out as one line, "N items in the file won't be brought in: …") and says the
+  search one after the Replace. Entities whose name comes back keep their photo; one whose name
+  isn't in the file loses it until the copy is put back. A put back's photos are the copy's
+  only: a photo given after the Replace to an entity that had none is dropped (its image stays). Note glosses are made again from the
+  notes. Open conversations get the new USER MEMORY block on their next turn.
+- The copy of what was there is kept for 7 days (`replace.saved_days`), one per user: a newer
+  Replace puts its copy in place of it only once it has committed; Delete All and deleting the
+  account remove it. `get_memory_stats_response` says when there is one (`saved_copy`).
+  `GET /api/memory/export/saved` downloads it; `POST
+  /api/memory/import?replace=1&from=saved&commit=1` (no body) puts it back, as a Replace like
+  any other: it keeps a copy of what it replaces, so putting back is undone the same way. The
+  daemon wrote that file itself, so it is kept as written (`as_in_file` applies whatever it
+  holds, even past the 100 flagged rows that withhold it from a file the user brings), it keeps
+  the facts past their expiry the store still held (put back as they were, hidden while expiry is
+  on), it alone carries each entity's photo id (`"photo"` on an entity row; ignored in any other import), and
+  putting it back restores the memory that was there row for row, as the store held it, photos
+  included where the image is still there: none of the import's rules for a file applies (no
+  repeats within the file, no one-at-a-time rule, no unused entities, alias links as written,
+  types and texts as stored, no retention verdict, no row cap past its 32 MiB), so its report
+  counts every row added. Entities nothing names come back too, until the nightly sweep removes
+  one first seen more than 7 days ago that no row names (the Replace removed the consolidation
+  records, merge proposals and alias history that may have named it). Summaries already past the
+  retention when the copy was written aren't in it; one that passed it since comes back as it
+  was. Only what the store itself can't hold twice decides a row (an
+  entity's name, the user's own entity, an open relation, a preference's category; the copy has
+  none of those twice), and one more rule: a forget record made since the Replace still skips
+  the facts it names, with their relations and the history under them, unless `forgotten=1`.
+  The downloaded copy is a file like any other: importing it (Add, or Replace from that file)
+  follows the import's rules, so it is not exact; "Put it back" (`from=saved`) is.
+- Each Replace is audit-logged (`MEMORY_REPLACED`: "complete, N rows removed, M rows added",
+  prefixed "saved copy put back, " for `from=saved`, or "failed (nothing changed), 0 rows
+  removed, 0 rows added").
 
 #### The version 2 file
 DAWN's complete memory file, as the export writes it (`GET /api/memory/export`) and an import
@@ -2745,6 +2828,13 @@ arrive before the 202 reply is read).
   `not_applied`: the import wasn't `as_in_file`). A `promoted` entity is a change to the store
   even when nothing is added: importing the same file makes it, and the frame says so. `totals`
   covers every list.
+- `replace` (a Replace or putting the copy back): `removes` (what was there: `facts`, the
+  current ones, `preferences`, `entities`, `relations`, `summaries`, `contacts`), `saved` (a
+  preview: a copy will be saved; a Replace: its copy is in place; false only when it waits for
+  the next start to be put in place), `saved_days` (7), `from_saved`, and `saved_copy` ({at,
+  until}, as in `get_memory_stats_response`): a preview's is the copy there now, which the
+  Replace would replace; a Replace's is its own. Present only when the run got as far as
+  counting (not with an `error`).
 - `as_in_file_offered` (a JSON file): false when the file has more flagged rows than a list
   holds (100); `as_in_file` is then not applied, and a client says why and offers no switch.
 - `as_in_file`: the switch as the run applied it: the argument, unless the file has too many
@@ -2757,7 +2847,9 @@ arrive before the 202 reply is read).
 - On failure `success: false` with `error`: "This isn't a DAWN memory file.", "This file is from
   a newer DAWN; update to import it.", "Empty file", the two row-count limits above, "Memory is still being saved; try again in a
   minute." (an import waited for a running memory extraction; nothing was written), "Couldn't
-  read your memory; nothing was imported." or "Out of memory". An import that stops part way
+  read your memory; nothing was imported.", "Out of memory", and a Replace's own (Replacing
+  memory above; for `from=saved` also "There is no saved copy to put back." and "The saved copy
+  couldn't be read; nothing was changed."). An import that stops part way
   (the daemon shutting down, or the database refusing a batch of rows) has `success: false`,
   `stopped: true`, `applied` and `total` (rows), the counts so far, and `error` "Stopped after
   N of M; import the file again to finish."

@@ -47,6 +47,10 @@
 static const char ENTITY_BY_NAME_SQL[] =
     "SELECT id, COALESCE(canonical_id, 0), is_user_self FROM memory_entities "
     "WHERE user_id = ?1 AND canonical_name = ?2";
+/* An entity's photo given back: ?3 an image of the user's that still exists. */
+static const char PHOTO_SQL[] =
+    "UPDATE memory_entities SET photo_id = ?3 WHERE user_id = ?1 AND id = ?2 AND "
+    "EXISTS (SELECT 1 FROM images WHERE id = ?3 AND user_id = ?1)";
 static const char ENTITY_SELF_SQL[] =
     "SELECT id, COALESCE(canonical_id, 0), canonical_name, name FROM memory_entities "
     "WHERE user_id = ?1 AND is_user_self = 1 LIMIT 1";
@@ -187,6 +191,17 @@ static bool insert_entity(int user_id, memory_db_import_row_t *row, bool *confli
    }
    row->local_id = id;
    row->entity.root_id = id;
+   if (e->photo && !*conflict) {
+      /* Only an image of the user's that is still there. */
+      sqlite3_stmt *st = NULL;
+      if (sqlite3_prepare_v2(s_db.db, PHOTO_SQL, -1, &st, NULL) == SQLITE_OK) {
+         sqlite3_bind_int(st, 1, user_id);
+         sqlite3_bind_int64(st, 2, id);
+         sqlite3_bind_text(st, 3, e->photo, -1, SQLITE_STATIC);
+         (void)sqlite3_step(st);
+      }
+      sqlite3_finalize(st);
+   }
    return true;
 }
 
@@ -199,7 +214,7 @@ static void decide_entity(memory_db_import_graph_t **g,
    int64_t id = 0;
    int64_t root = 0;
    bool self = false;
-   if (!entity_by_name(g, user_id, row->entity.canonical, &id, &root, &self)) {
+   if (!o->assume_empty && !entity_by_name(g, user_id, row->entity.canonical, &id, &root, &self)) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
@@ -228,12 +243,12 @@ static void decide_self(memory_db_import_graph_t **g,
                         memory_db_import_row_t *row,
                         int index) {
    memory_db_import_entity_t *e = &row->entity;
-   sqlite3_stmt *st = stmt(g, ST_ENTITY_SELF, user_id);
-   if (!st) {
+   sqlite3_stmt *st = o->assume_empty ? NULL : stmt(g, ST_ENTITY_SELF, user_id);
+   if (!st && !o->assume_empty) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
-   int rc = sqlite3_step(st);
+   int rc = st ? sqlite3_step(st) : SQLITE_DONE;
    if (rc == SQLITE_ROW) {
       const int64_t id = sqlite3_column_int64(st, 0);
       const int64_t canonical_id = sqlite3_column_int64(st, 1);
@@ -251,7 +266,9 @@ static void decide_self(memory_db_import_graph_t **g,
       sqlite3_reset(st);
       return;
    }
-   sqlite3_reset(st);
+   if (st) {
+      sqlite3_reset(st);
+   }
    if (rc != SQLITE_DONE) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
@@ -260,7 +277,7 @@ static void decide_self(memory_db_import_graph_t **g,
    int64_t id = 0;
    int64_t root = 0;
    bool self = false;
-   if (!entity_by_name(g, user_id, e->canonical, &id, &root, &self)) {
+   if (!o->assume_empty && !entity_by_name(g, user_id, e->canonical, &id, &root, &self)) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
@@ -296,16 +313,19 @@ static void decide_summary(memory_db_import_graph_t **g,
                            memory_db_import_row_t *row,
                            int index) {
    const memory_db_import_summary_t *sm = &row->summary;
-   sqlite3_stmt *st = stmt(g, ST_SUMMARY_KNOWN, user_id);
-   if (!st) {
+   sqlite3_stmt *st = o->assume_empty ? NULL : stmt(g, ST_SUMMARY_KNOWN, user_id);
+   if (!st && !o->assume_empty) {
       row->outcome = MEMORY_IMPORT_FAILED;
       return;
    }
-   sqlite3_bind_int64(st, 2, row->created_at);
-   sqlite3_bind_text(st, 3, sm->text_full ? sm->text_full : sm->text, -1, SQLITE_STATIC);
-   sqlite3_bind_text(st, 4, sm->text, -1, SQLITE_STATIC);
-   const int rc = sqlite3_step(st);
-   sqlite3_reset(st);
+   int rc = SQLITE_DONE;
+   if (st) {
+      sqlite3_bind_int64(st, 2, row->created_at);
+      sqlite3_bind_text(st, 3, sm->text_full ? sm->text_full : sm->text, -1, SQLITE_STATIC);
+      sqlite3_bind_text(st, 4, sm->text, -1, SQLITE_STATIC);
+      rc = sqlite3_step(st);
+      sqlite3_reset(st);
+   }
    if (rc == SQLITE_ROW) {
       row->outcome = MEMORY_IMPORT_KNOWN;
       return;
@@ -490,8 +510,9 @@ static void decide_relation(memory_db_import_graph_t **g,
    }
    if (r->valid_to == 0) {
       bool other = false;
-      if (!open_known(g, user_id, r, &known) ||
-          (!known && r->one_at_a_time && !class_value(g, user_id, row, &known, &other))) {
+      if (!o->assume_empty &&
+          (!open_known(g, user_id, r, &known) ||
+           (!known && r->one_at_a_time && !class_value(g, user_id, row, &known, &other)))) {
          row->outcome = MEMORY_IMPORT_FAILED;
          return;
       }
@@ -502,7 +523,7 @@ static void decide_relation(memory_db_import_graph_t **g,
       if (!known && r->one_at_a_time && against_class_first(row)) {
          return;
       }
-   } else {
+   } else if (!o->assume_empty) {
       sqlite3_stmt *st = stmt(g, ST_RELATION_CLOSED, user_id);
       if (!st) {
          row->outcome = MEMORY_IMPORT_FAILED;
@@ -547,7 +568,7 @@ static void decide_contact(memory_db_import_graph_t **g,
       row->outcome = MEMORY_IMPORT_DETACHED;
       return;
    }
-   if (entity->local_id > 0) {
+   if (entity->local_id > 0 && !o->assume_empty) {
       sqlite3_stmt *st = stmt(g, ST_CONTACT_KNOWN, user_id);
       if (!st) {
          row->outcome = MEMORY_IMPORT_FAILED;
@@ -609,7 +630,37 @@ void memory_db_import_graph_row(memory_db_import_graph_t **g,
  * Alias links, and which entities are still here
  * ============================================================================= */
 
-int memory_db_import_alias_links(int user_id, const int64_t (*pairs)[2], int n, bool *linked) {
+/* The links, inside the caller's transaction; how many were made (stopping
+ * when a Replace's session lost its transaction). */
+static int alias_links_locked(int user_id,
+                              memory_db_import_session_t *session,
+                              const int64_t (*pairs)[2],
+                              int n,
+                              bool as_stored,
+                              bool *linked) {
+   int done = 0;
+   for (int i = 0; i < n && !memory_db_import_session_lost(session); i++) {
+      if (pairs[i][0] <= 0 || pairs[i][1] <= 0 || pairs[i][0] == pairs[i][1]) {
+         continue;
+      }
+      /* A refused link (its savepoint rolled back) is left out; the rest go on. */
+      linked[i] = (as_stored
+                       ? memory_db_internal_alias_link_as_stored_locked(
+                             user_id, pairs[i][0], pairs[i][1], IMPORT_ALIAS_REASON)
+                       : memory_db_internal_alias_link_locked(user_id, pairs[i][0], pairs[i][1],
+                                                              IMPORT_ALIAS_REASON, -1.0f, NULL,
+                                                              NULL)) == MEMORY_DB_SUCCESS;
+      done += linked[i];
+   }
+   return done;
+}
+
+int memory_db_import_alias_links(int user_id,
+                                 memory_db_import_session_t *session,
+                                 const int64_t (*pairs)[2],
+                                 int n,
+                                 bool as_stored,
+                                 bool *linked) {
    if (user_id <= 0 || !pairs || !linked || n < 0) {
       return MEMORY_DB_FAILURE;
    }
@@ -617,22 +668,16 @@ int memory_db_import_alias_links(int user_id, const int64_t (*pairs)[2], int n, 
    if (n == 0) {
       return MEMORY_DB_SUCCESS;
    }
+   if (session) {
+      (void)alias_links_locked(user_id, session, pairs, n, as_stored, linked);
+      return memory_db_import_session_lost(session) ? MEMORY_DB_FAILURE : MEMORY_DB_SUCCESS;
+   }
    AUTH_DB_LOCK_OR_FAIL();
    if (auth_db_txn_begin_locked("memory_import: alias links") != AUTH_DB_SUCCESS) {
       AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
-   int done = 0;
-   for (int i = 0; i < n; i++) {
-      if (pairs[i][0] <= 0 || pairs[i][1] <= 0 || pairs[i][0] == pairs[i][1]) {
-         continue;
-      }
-      /* A refused link (its savepoint rolled back) is left out; the rest go on. */
-      linked[i] = memory_db_internal_alias_link_locked(user_id, pairs[i][0], pairs[i][1],
-                                                       IMPORT_ALIAS_REASON, -1.0f, NULL,
-                                                       NULL) == MEMORY_DB_SUCCESS;
-      done += linked[i];
-   }
+   const int done = alias_links_locked(user_id, NULL, pairs, n, as_stored, linked);
    const int rc = auth_db_txn_end_locked(AUTH_DB_SUCCESS, "memory_import: alias links");
    AUTH_DB_UNLOCK();
    if (rc != AUTH_DB_SUCCESS) {
@@ -645,11 +690,8 @@ int memory_db_import_alias_links(int user_id, const int64_t (*pairs)[2], int n, 
    return MEMORY_DB_SUCCESS;
 }
 
-int memory_db_import_entities_exist(int user_id, const int64_t *ids, int n, bool *exists) {
-   if (user_id <= 0 || (n > 0 && (!ids || !exists)) || n < 0) {
-      return MEMORY_DB_FAILURE;
-   }
-   AUTH_DB_LOCK_OR_FAIL();
+/* Which of @p ids are still rows of the user's.  The lock is held. */
+static bool entities_exist_locked(int user_id, const int64_t *ids, int n, bool *exists) {
    sqlite3_stmt *st = NULL;
    int rc = sqlite3_prepare_v2(s_db.db,
                                "SELECT 1 FROM memory_entities WHERE id = ?1 AND user_id = ?2", -1,
@@ -665,6 +707,46 @@ int memory_db_import_entities_exist(int user_id, const int64_t *ids, int n, bool
       }
    }
    sqlite3_finalize(st);
-   AUTH_DB_UNLOCK();
-   return rc == SQLITE_OK ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+   return rc == SQLITE_OK;
+}
+
+int memory_db_import_remove_unused(int user_id,
+                                   memory_db_import_session_t *session,
+                                   const int64_t *ids,
+                                   int n,
+                                   bool *exists) {
+   if (user_id <= 0 || n < 0 || (n > 0 && (!ids || !exists))) {
+      return MEMORY_DB_FAILURE;
+   }
+   for (int i = 0; i < n; i++) {
+      exists[i] = true;
+   }
+   if (n == 0) {
+      return MEMORY_DB_SUCCESS;
+   }
+   if (memory_db_import_session_lost(session)) {
+      return MEMORY_DB_FAILURE;
+   }
+   if (!session) {
+      AUTH_DB_LOCK_OR_FAIL();
+   }
+   int deleted = 0;
+   bool ok = memory_db_internal_entity_delete_orphans_locked(user_id, ids, n, &deleted) ==
+             MEMORY_DB_SUCCESS;
+   if (ok && deleted > 0 && !entities_exist_locked(user_id, ids, n, exists)) {
+      for (int i = 0; i < n; i++) {
+         exists[i] = true; /* not known which: none reported gone */
+      }
+      ok = false;
+   }
+   if (!session) {
+      AUTH_DB_UNLOCK();
+      if (deleted > 0) {
+         memory_embeddings_invalidate_entity_cache_for_user(user_id);
+      }
+   }
+   if (deleted > 0) {
+      OLOG_INFO("memory_db: removed %d unnamed entities of user %d", deleted, user_id);
+   }
+   return ok ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
 }

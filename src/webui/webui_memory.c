@@ -38,6 +38,7 @@
 #include "memory/memory_db.h"
 #include "memory/memory_db_aliases.h"
 #include "memory/memory_db_provenance.h"
+#include "memory/memory_export.h"
 #include "memory/memory_graph.h"
 #include "memory/memory_similarity.h"
 #include "utils/string_utils.h"
@@ -81,6 +82,12 @@ void handle_get_memory_stats(ws_connection_t *conn) {
       int contact_count = 0;
       contacts_count(conn->auth_user_id, &contact_count);
       json_object_object_add(resp_payload, "contact_count", json_object_new_int(contact_count));
+      /* The copy a Replace kept of what was there, while there is one. */
+      const time_t saved_at = memory_export_saved_at(conn->auth_user_id);
+      if (saved_at > 0) {
+         json_object_object_add(resp_payload, "saved_copy",
+                                memory_export_saved_copy_json(saved_at));
+      }
    } else {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
       json_object_object_add(resp_payload, "error",

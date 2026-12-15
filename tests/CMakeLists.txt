@@ -3632,7 +3632,9 @@ dawn_add_unit_test(test_memory_import
            ${SRC_ROOT}/src/memory/memory_db_import.c
            ${SRC_ROOT}/src/memory/memory_db_import_graph.c
            ${SRC_ROOT}/src/memory/memory_db_export.c
+           ${SRC_ROOT}/src/memory/memory_db_replace.c
            ${SRC_ROOT}/src/memory/memory_export.c
+           ${SRC_ROOT}/src/memory/memory_export_saved.c
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)
@@ -3652,7 +3654,9 @@ dawn_add_unit_test(test_memory_import_v2
            ${SRC_ROOT}/src/memory/memory_db_import.c
            ${SRC_ROOT}/src/memory/memory_db_import_graph.c
            ${SRC_ROOT}/src/memory/memory_db_export.c
+           ${SRC_ROOT}/src/memory/memory_db_replace.c
            ${SRC_ROOT}/src/memory/memory_export.c
+           ${SRC_ROOT}/src/memory/memory_export_saved.c
            ${SRC_ROOT}/src/memory/memory_note_bridge.c
            ${SRC_ROOT}/src/tools/document_note_glosses.c
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
@@ -3663,7 +3667,7 @@ dawn_add_unit_test(test_memory_import_v2
 # through an empty user; the same file into its store adds nothing and a second
 # export is the same bytes; every column of the memory tables classified.
 dawn_add_unit_test(test_memory_export_v2
-   SOURCES test_memory_export_v2.c test_memory_consolidate_stub.c
+   SOURCES test_memory_export_v2.c memory_export_fixture.c test_memory_consolidate_stub.c
            ${MEMORY_CONSOLIDATE_TEST_SOURCES}
            ${SRC_ROOT}/src/memory/memory_import.c
            ${SRC_ROOT}/src/memory/memory_import_parse.c
@@ -3673,7 +3677,31 @@ dawn_add_unit_test(test_memory_export_v2
            ${SRC_ROOT}/src/memory/memory_db_import.c
            ${SRC_ROOT}/src/memory/memory_db_import_graph.c
            ${SRC_ROOT}/src/memory/memory_db_export.c
+           ${SRC_ROOT}/src/memory/memory_db_replace.c
            ${SRC_ROOT}/src/memory/memory_export.c
+           ${SRC_ROOT}/src/memory/memory_export_saved.c
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# Replace: a version 2 file in place of the user's memory in one transaction,
+# the copy of what was there it saves and puts back, what the delete keeps and
+# removes, the copies' sweep.
+dawn_add_unit_test(test_memory_replace
+   SOURCES test_memory_replace.c memory_export_fixture.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+           ${SRC_ROOT}/src/memory/memory_import.c
+           ${SRC_ROOT}/src/memory/memory_import_parse.c
+           ${SRC_ROOT}/src/memory/memory_import_parse_v2.c
+           ${SRC_ROOT}/src/memory/memory_import_plan.c
+           ${SRC_ROOT}/src/memory/memory_import_report.c
+           ${SRC_ROOT}/src/memory/memory_db_import.c
+           ${SRC_ROOT}/src/memory/memory_db_import_graph.c
+           ${SRC_ROOT}/src/memory/memory_db_export.c
+           ${SRC_ROOT}/src/memory/memory_db_replace.c
+           ${SRC_ROOT}/src/memory/memory_export.c
+           ${SRC_ROOT}/src/memory/memory_export_saved.c
+           ${SRC_ROOT}/src/memory/memory_forget.c
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)
@@ -3884,6 +3912,7 @@ add_dependencies(test_memory_consolidation_db models_toml_builtin)
 add_dependencies(test_memory_import models_toml_builtin)
 add_dependencies(test_memory_import_v2 models_toml_builtin)
 add_dependencies(test_memory_export_v2 models_toml_builtin)
+add_dependencies(test_memory_replace models_toml_builtin)
 add_dependencies(test_memory_db_insert models_toml_builtin)
 add_dependencies(test_memory_extraction_run models_toml_builtin)
 if(ENABLE_WEBUI)

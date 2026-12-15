@@ -116,6 +116,11 @@ static const char *const s_features[] = {
     * fully; the import takes as_in_file; the export_memories request is
     * answered with an error telling the page to reload. */
    "memory_restore",
+   /* The import takes replace=1 (a version 2 file replaces the user's memory
+    * in one transaction, with a copy of what was there saved for
+    * MEMORY_EXPORT_SAVED_DAYS) and from=saved (put that copy back);
+    * GET /api/memory/export/saved downloads the copy. */
+   "memory_replace",
    /* A reply's [words](conversation:ID) and [words](conversation:ID#MSG)
     * links name only conversations its user may open (the rest are saved as
     * their words), and an assistant row in load_conversation_response and
