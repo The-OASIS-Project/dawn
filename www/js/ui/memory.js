@@ -1687,6 +1687,7 @@
       if (window.DawnMemoryImport) {
          DawnMemoryImport.init({
             escapeHtml: escapeHtml,
+            requestStats,
             onMemoriesChanged: () => {
                requestStats();
                switchTab(memoryState.activeTab);

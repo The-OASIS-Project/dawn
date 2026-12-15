@@ -259,6 +259,27 @@ int memory_db_internal_alias_link_locked(int user_id,
                                          int64_t *link_id_out);
 
 /**
+ * @brief Entity @p source_id made an alias of @p target_id as given, with its
+ *        audit row, inside the caller's transaction
+ *
+ * As memory_db_internal_alias_link_locked, but neither redirected to the
+ * entity @p target_id names nor refused when the source has aliases of its
+ * own: putting a saved copy back links its entities as the store held them.
+ * Caller holds the lock.
+ *
+ * @param user_id   Owner of both entities
+ * @param source_id The entity that becomes an alias
+ * @param target_id The entity it is linked to
+ * @param reason    Why, for the audit row (non-NULL)
+ * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND (either entity not the
+ *         user's) or MEMORY_DB_FAILURE
+ */
+int memory_db_internal_alias_link_as_stored_locked(int user_id,
+                                                   int64_t source_id,
+                                                   int64_t target_id,
+                                                   const char *reason);
+
+/**
  * @brief Make an entity the user's own (is_user_self)
  *
  * Only a row that isn't already and isn't an alias, and only while the user

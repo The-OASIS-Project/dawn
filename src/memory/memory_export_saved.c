@@ -282,18 +282,18 @@ static bool ends_with(const char *name, const char *ext) {
 }
 
 /* The "copy" token on @p path's first line into @p token ("" when there is
- * none, or it isn't one). */
-static void file_token(const char *path, char *token, size_t size) {
+ * none, or it isn't one); false when the file couldn't be read. */
+static bool file_token(const char *path, char *token, size_t size) {
    token[0] = '\0';
    char head[TOKEN_HEAD_MAX + 1];
    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
    if (fd < 0) {
-      return;
+      return false;
    }
    const ssize_t n = read(fd, head, TOKEN_HEAD_MAX);
    close(fd);
    if (n <= 0) {
-      return;
+      return n == 0; /* empty: read, and no token */
    }
    head[n] = '\0';
    char *nl = strchr(head, '\n');
@@ -302,15 +302,16 @@ static void file_token(const char *path, char *token, size_t size) {
    }
    const char *at = strstr(head, TOKEN_KEY);
    if (!at) {
-      return;
+      return true;
    }
    at += strlen(TOKEN_KEY);
    size_t len = strspn(at, "0123456789abcdef");
    if (len != MEMORY_EXPORT_COPY_TOKEN_LEN || at[len] != '"' || len >= size) {
-      return;
+      return true;
    }
    memcpy(token, at, len);
    token[len] = '\0';
+   return true;
 }
 
 /* The user a "saved-u<id>.json.new" is for (0 when the name isn't one). */
@@ -324,7 +325,7 @@ static int new_copy_user(const char *name) {
 typedef enum {
    WAITING_PLACED,        /* its Replace committed: put in place, its mark cleared */
    WAITING_NOT_COMMITTED, /* no committed mark is its token (or it has none) */
-   WAITING_UNDECIDED,     /* the mark couldn't be read */
+   WAITING_UNDECIDED,     /* the file or the mark couldn't be read */
    WAITING_NOT_PLACED,    /* committed, but the rename failed */
 } waiting_t;
 
@@ -333,7 +334,9 @@ typedef enum {
 static waiting_t settle_waiting(int user_id, const char *path) {
    char token[MEMORY_EXPORT_COPY_TOKEN_LEN + 1];
    char mark[MEMORY_EXPORT_COPY_TOKEN_LEN + 2];
-   file_token(path, token, sizeof(token));
+   if (!file_token(path, token, sizeof(token))) {
+      return WAITING_UNDECIDED; /* not read: perhaps the only copy, so kept */
+   }
    if (user_id <= 0 || !token[0]) {
       return WAITING_NOT_COMMITTED; /* a damaged file is never put over a good one */
    }

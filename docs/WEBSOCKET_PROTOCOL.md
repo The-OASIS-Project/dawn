@@ -2676,9 +2676,12 @@ for it (the user's own backup) and lets the user turn it off.
   What stays: the forget records (a file carries none; one made after the file's `exported_at`
   still skips its rows unless `forgotten=1`) and which conversations have been learned from.
 - What it costs beyond the counts: search is by words only for some minutes while the memories
-  are embedded again; the Learned tab empties and its undo goes; entities nothing names are not
-  kept; the rows brought in are not tied to conversations, so forgetting a conversation won't
-  remove them. DAWN's WebUI lists these under a preview (all but the entities) and says the
+  are embedded again; the Learned tab empties and its undo goes; from a file, the import's own
+  rules leave some of the file's rows out (entities nothing names, a row that repeats another of
+  the file, a second open value of a one-at-a-time relation: counted `unused`, `known` and
+  `kept_current` in the report); the rows brought in are not tied to conversations, so
+  forgetting a conversation won't remove them. DAWN's WebUI lists these under a preview (the
+  rows left out as one line, "N items in the file won't be brought in: …") and says the
   search one after the Replace. Entities whose name comes back keep their photo; one whose name
   isn't in the file loses it until the copy is put back. Note glosses are made again from the
   notes. Open conversations get the new USER MEMORY block on their next turn.
@@ -2692,8 +2695,20 @@ for it (the user's own backup) and lets the user turn it off.
   holds, even past the 100 flagged rows that withhold it from a file the user brings), it keeps
   the facts past their expiry the store still held (put back as they were, hidden while expiry is
   on), it alone carries each entity's photo id (`"photo"` on an entity row; ignored in any other import), and
-  putting it back restores the memory that was there, photos included where the image is still
-  there.
+  putting it back restores the memory that was there row for row, as the store held it, photos
+  included where the image is still there: none of the import's rules for a file applies (no
+  repeats within the file, no one-at-a-time rule, no unused entities, alias links as written,
+  types and texts as stored, no retention verdict, no row cap past its 32 MiB), so its report
+  counts every row added. Entities nothing names come back too, until the nightly sweep removes
+  one first seen more than 7 days ago that no row names (the Replace removed the consolidation
+  records, merge proposals and alias history that may have named it). Summaries already past the
+  retention when the copy was written aren't in it; one that passed it since comes back as it
+  was. Only what the store itself can't hold twice decides a row (an
+  entity's name, the user's own entity, an open relation, a preference's category; the copy has
+  none of those twice), and one more rule: a forget record made since the Replace still skips
+  the facts it names, with their relations and the history under them, unless `forgotten=1`.
+  The downloaded copy is a file like any other: importing it (Add, or Replace from that file)
+  follows the import's rules, so it is not exact; "Put it back" (`from=saved`) is.
 - Each Replace is audit-logged (`MEMORY_REPLACED`: "complete, N rows removed, M rows added",
   prefixed "saved copy put back, " for `from=saved`, or "failed (nothing changed), 0 rows
   removed, 0 rows added").

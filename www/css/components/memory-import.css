@@ -304,6 +304,12 @@
    outline-offset: 2px;
 }
 
+/* Frozen while a Replace's result is waited for. */
+.memory-import-dropzone.disabled {
+   opacity: 0.5;
+   cursor: not-allowed;
+}
+
 .memory-import-cap {
    margin: 0.5rem 0 0;
    font-size: 0.75rem;

@@ -338,7 +338,7 @@ static bool link_aliases(memory_import_state_t *imp, int from, int to) {
    const int n = memory_import_alias_pairs(imp, from, to, pairs, rows);
    if (imp->opts->commit) {
       const bool made = memory_db_import_alias_links(imp->opts->user_id, imp->session,
-                                                     (const int64_t(*)[2])pairs, n,
+                                                     (const int64_t(*)[2])pairs, n, imp->as_stored,
                                                      linked) == MEMORY_DB_SUCCESS;
       int refused = 0;
       for (int k = 0; k < n; k++) {
@@ -529,11 +529,11 @@ static void replace_failed(memory_import_state_t *imp, int failed, int copy_rc) 
 
 /* A Replace's commit, the forget records loaded: in one session (the lock
  * and one transaction) what is there is read and deleted, the file applied,
- * the photos carried and the unused entities removed; the copy of what was
- * there is written before the commit and put in place after it.  Any failure
- * rolls the whole of it back.  Putting a copy back is a Replace like any
- * other (its body was read before this), so it saves a copy too: its own
- * undo. */
+ * the photos carried and (from a file) the unused entities removed; the copy
+ * of what was there is written before the commit and put in place after it.
+ * Any failure rolls the whole of it back.  Putting a copy back is a Replace
+ * like any other (its body was read before this, and its rows go in as
+ * stored), so it saves a copy too: its own undo. */
 static void replace_commit(memory_import_state_t *imp) {
    const int user_id = imp->opts->user_id;
    /* Stems first: the stemmer's mutex isn't taken under the lock for these. */
@@ -552,8 +552,8 @@ static void replace_commit(memory_import_state_t *imp) {
        memory_db_replace_photos(imp->session, &photos) != MEMORY_DB_SUCCESS) {
       memory_import_fail(imp, "photos", ERR_REPLACE_COMMIT);
    }
-   if (!imp->error && !imp->stopped) {
-      remove_unused(imp);
+   if (!imp->error && !imp->stopped && !imp->as_stored) {
+      remove_unused(imp); /* a saved copy's entities stay as the store held them */
    }
    const int failed = failed_rows(imp);
    int copy_rc = SUCCESS;
@@ -669,8 +669,8 @@ static void run(memory_import_state_t *imp, bool *held) {
       return;
    }
    apply(imp);
-   if (!full || imp->error) {
-      return;
+   if (!full || imp->error || imp->as_stored) {
+      return; /* a saved copy's entities stay, named or not, as the store held them */
    }
    if (imp->opts->commit) {
       remove_unused(imp);
@@ -754,7 +754,8 @@ static void read_body(memory_import_state_t *imp, const char *body, size_t len) 
    }
    imp->json = opts->format == MEMORY_IMPORT_FORMAT_JSON ||
                (opts->format == MEMORY_IMPORT_FORMAT_AUTO && lead < len && body[lead] == '{');
-   imp->trust = imp->json && (opts->as_in_file || (opts->replace && opts->from_saved));
+   imp->as_stored = imp->json && opts->replace && opts->from_saved;
+   imp->trust = imp->json && (opts->as_in_file || imp->as_stored);
    imp->dawn_text = !imp->json && memory_import_is_dawn_text(body, len);
    if (imp->error) {
       /* refused already (a Replace's copy) */

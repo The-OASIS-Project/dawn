@@ -1751,6 +1751,7 @@
       DawnElements.connectionStatus.title = ''; // Clear any previous tooltip
       if (status === 'connected') {
          DawnElements.connectionStatus.textContent = 'Connected';
+         if (window.DawnMemoryImport) DawnMemoryImport.onReconnect();
          // Debug mode persists across refreshes; re-request the System Prompt block on
          // (re)connect so it reappears when debug is restored on.
          if (typeof DawnState !== 'undefined' && DawnState.getDebugMode()) {

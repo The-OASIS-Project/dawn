@@ -267,10 +267,25 @@ static void self_first_of_its_name(memory_import_state_t *imp, int self) {
    }
 }
 
+/* Whether entity row @p e's alias_of leads back to an alias it passed: a
+ * cycle, which no row of it can be linked into. */
+static bool alias_cycle(const memory_import_state_t *imp, int e) {
+   int at = e;
+   for (int steps = 0; steps <= imp->n; steps++) {
+      const int64_t t = alias_ref(imp, at);
+      if (t == 0) {
+         return false;
+      }
+      at = (int)t - 1;
+   }
+   return true;
+}
+
 /* Entities: the first marked as the user is the user (its alias_of ignored),
  * in the user's own backup only (trust): otherwise it is an entity like any
  * other, kept for the report to say so; alias_of flattened one level
- * (deeper, or a cycle, leaves no link). */
+ * (deeper, or a cycle, leaves no link), or, putting the saved copy back, as
+ * the store held it (a cycle leaves no link). */
 static void resolve_entities(memory_import_state_t *imp, const id_entry_t *ents, int ne) {
    bool self_seen = false;
    int self = -1;
@@ -308,6 +323,10 @@ static void resolve_entities(memory_import_state_t *imp, const id_entry_t *ents,
          continue;
       }
       int target = (int)t - 1;
+      if (imp->as_stored) {
+         imp->rows[i].entity.alias_of = alias_cycle(imp, i) ? NULL : &imp->rows[target];
+         continue;
+      }
       const int64_t t2 = alias_ref(imp, target);
       if (t2 > 0) {
          /* The target is an alias itself: to the one it names, unless that is
@@ -527,7 +546,7 @@ static bool first_pass_key(const memory_import_state_t *imp, int i, repeat_key_t
       case MEMORY_IMPORT_ROW_FACT:
          key->group = G_FACT;
          key->s = row->fact.fold;
-         return !row->fact.keeper;
+         return !row->fact.keeper && !imp->as_stored;
       case MEMORY_IMPORT_ROW_PREFERENCE:
          key->group = G_PREF;
          key->s = row->pref.category;
@@ -540,7 +559,7 @@ static bool first_pass_key(const memory_import_state_t *imp, int i, repeat_key_t
          key->group = G_SUMMARY;
          key->a = row->created_at;
          key->s = row->summary.text;
-         return true;
+         return !imp->as_stored;
       default:
          return false;
    }
@@ -572,9 +591,12 @@ bool memory_import_mark_repeats(memory_import_state_t *imp) {
    /* History facts, level by level (a keeper's own repeat is known first):
     * the same text under the same keeper (a keeper's identity: the current
     * row of the file with its text, when it has one), compared with every
-    * level so far (a twin makes rows of two levels hang from one keeper). */
+    * level so far (a twin makes rows of two levels hang from one keeper).
+    * Putting the saved copy back, only the store's unique keys (an entity's
+    * name, a preference's category) were keyed above, so no fact has a twin,
+    * and no history is: its facts and summaries go in as it held them. */
    int max_depth = 0;
-   for (int i = 0; i < imp->n; i++) {
+   for (int i = 0; i < imp->n && !imp->as_stored; i++) {
       const memory_db_import_row_t *row = &imp->rows[i];
       depth[i] = 0;
       if (row->kind == MEMORY_IMPORT_ROW_FACT && row->fact.keeper) {
@@ -821,9 +843,10 @@ bool memory_import_plan_relations(memory_import_state_t *imp, int from, int to) 
       r->key_first = same && r->valid_to == 0 ? &imp->rows[keys[run].index] : NULL;
    }
 
-   /* One at a time: each open row after the class's first is decided against it. */
+   /* One at a time: each open row after the class's first is decided against
+    * it (not putting the saved copy back: the store held them all). */
    int c = 0;
-   for (int k = 0; k < m; k++) {
+   for (int k = 0; k < m && !imp->as_stored; k++) {
       if (keys[k].r->one_at_a_time && keys[k].r->valid_to == 0) {
          keys[c++] = keys[k];
       }
@@ -848,6 +871,9 @@ bool memory_import_plan_relations(memory_import_state_t *imp, int from, int to) 
  * ============================================================================= */
 
 bool memory_import_plan_contacts(memory_import_state_t *imp, int from, int to) {
+   if (imp->as_stored) {
+      return true; /* the saved copy's contacts as the store held them */
+   }
    repeat_key_t *keys = malloc((size_t)(to - from ? to - from : 1) * sizeof(*keys));
    if (!keys) {
       return false;

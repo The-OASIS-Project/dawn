@@ -71,7 +71,7 @@
    let importFocusTrapCleanup = null;
 
    /* Injected at init() time — references to parent module helpers (the
-    * post-import refresh path). */
+    * post-import refresh path, and the stats request for the copy's line). */
    let ctx = null;
 
    /* =============================================================================
@@ -205,9 +205,10 @@
 
    function openImportModal() {
       const modal = byId('memory-import-modal');
-      if (!modal) return;
+      if (!modal || importState.replaceOut) return; /* open, and waiting for a Replace */
       modal.classList.remove('hidden');
       resetImportState();
+      requestStats(); /* the copy's line as it is now (a Replace may have ended unseen) */
       /* Focus the textarea for immediate input.  Defer via
        * setTimeout(0) so the .hidden-removed visibility transition
        * settles before focus moves — consistent with the same
@@ -291,7 +292,22 @@
    function stopWaiting() {
       clearTimers();
       importState.waiting = null;
-      importState.replaceOut = false;
+      setReplaceOut(false);
+   }
+
+   /* A Replace or a put back is out (its POST, then its result): the entry
+    * view is frozen, so nothing can change or post what the dialog waits for,
+    * until the result, the give-up timer, a failed start or a disconnect. */
+   function setReplaceOut(out) {
+      importState.replaceOut = out;
+      ['memory-import-text', 'memory-import-file-input', 'memory-import-change'].forEach((id) => {
+         const input = byId(id);
+         if (input) input.disabled = out;
+      });
+      document.querySelectorAll('.memory-import-tab').forEach((tab) => (tab.disabled = out));
+      byId('memory-import-dropzone')?.classList.toggle('disabled', out);
+      if (out) setButton('memory-import-preview-btn', { disabled: true });
+      syncMode(); /* the mode radios follow busy() */
    }
 
    /* The Add / Replace choice and the copy's line (memory_import_replace.js). */
@@ -414,6 +430,7 @@
    }
 
    function switchImportSource(source) {
+      if (importState.replaceOut) return;
       importState.source = source;
       if (source !== 'file') {
          importState.replace = false; /* a paste can only be added */
@@ -426,7 +443,9 @@
    }
 
    function updateImportPreviewBtn() {
-      if (importState.source === 'paste') {
+      if (importState.replaceOut) {
+         setButton('memory-import-preview-btn', { disabled: true });
+      } else if (importState.source === 'paste') {
          const textArea = byId('memory-import-text');
          setButton('memory-import-preview-btn', {
             disabled: !textArea || textArea.value.trim().length < 3,
@@ -438,7 +457,7 @@
 
    /* A file chosen with the picker or dropped on the zone. */
    function selectFile(file) {
-      if (!file) return;
+      if (!file || importState.replaceOut) return;
       /* No size check here: the daemon states its cap (413 with max_bytes). */
       importState.file = file;
       const filenameEl = byId('memory-import-filename');
@@ -519,6 +538,7 @@
     * @p fromSaved: put back the copy a Replace kept (no body); @p progress: the
     * status line while it is out. */
    async function postImport(commit, again, fromSaved, progress) {
+      if (importState.replaceOut) return false; /* one Replace's result is waited for */
       const body = fromSaved ? '' : commit || again ? importState.previewBody : importBody();
       if (!body && !fromSaved) return false;
       const gen = importState.gen;
@@ -538,7 +558,7 @@
 
       showStatus(progress || '');
       importState.posting = true;
-      importState.replaceOut = commit && replacing; /* the dialog stays open for it */
+      setReplaceOut(commit && replacing); /* the dialog stays open for it */
       importState.early.clear();
       updateCommitButton(); /* the switch and Import stay off while this is out */
       let response;
@@ -554,7 +574,7 @@
          /* A newer request owns the posting flag and the status line by now. */
          if (gen !== importState.gen) return true;
          importState.posting = false;
-         importState.replaceOut = false;
+         setReplaceOut(false);
          showStatus('Could not reach DAWN; try again.', true);
          return false;
       }
@@ -569,7 +589,7 @@
       }
       importState.posting = false;
       if (!response.ok || !reply || !reply.import_id) {
-         importState.replaceOut = false;
+         setReplaceOut(false);
          importState.early.clear();
          let msg = reply?.error || 'The import could not start.';
          if (response.status === 413)
@@ -579,7 +599,7 @@
       }
       if (commit) myCommits.add(reply.import_id);
       startWaiting(reply.import_id, commit, gen, fromSaved ? null : body);
-      importState.replaceOut = commit && replacing; /* the dialog stays open for it */
+      setReplaceOut(commit && replacing); /* the dialog stays open for it */
       /* The frame may have come before this reply; others are stale. */
       const early = importState.early.get(reply.import_id);
       importState.early.clear();
@@ -623,16 +643,15 @@
     * Reset to preview mode when content changes after a preview
     */
    function onImportContentChanged() {
+      if (importState.replaceOut) return; /* frozen until its result */
       importState.gen++; /* a reply to what was posted before is for other content */
       updateImportPreviewBtn();
       if (importState.waiting && !importState.waiting.commit) {
          stopWaiting();
       }
       if (importState.posting || !importState.waiting) {
-         /* A preview still out is for other content now (its reply is dropped);
-          * so is a put back's: the dialog may close again. */
+         /* A preview still out is for other content now (its reply is dropped). */
          importState.posting = false;
-         importState.replaceOut = false;
          setButton('memory-import-preview-btn', { text: 'Preview' });
          updateImportPreviewBtn();
       }
@@ -643,6 +662,17 @@
          setButton('memory-import-preview-btn', { hidden: false, text: 'Preview' });
          setButton('memory-import-commit-btn', { hidden: true });
       }
+   }
+
+   /* The memory stats, for the saved copy's line (answered to memory.js). */
+   function requestStats() {
+      if (ctx && typeof ctx.requestStats === 'function') ctx.requestStats();
+   }
+
+   /* The socket is back: with the dialog open, the copy's line is asked for
+    * again (a Replace may have ended while it was down). */
+   function onReconnect() {
+      if (modalOpen()) requestStats();
    }
 
    /* The socket dropped: a frame for the import waited on can't come now. */
@@ -946,6 +976,8 @@
       handleImportFrame,
       /* The socket dropped (dawn.js): a result waited on can't arrive. */
       onDisconnect,
+      /* The socket is back (dawn.js). */
+      onReconnect,
       /* Opened from the memory popover's Import button (wired in init). */
       openImportModal,
    };

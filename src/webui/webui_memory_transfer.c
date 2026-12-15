@@ -136,18 +136,26 @@ static bool arg_is(struct lws *wsi, const char *name, const char *value) {
    return v && strcmp(v, value) == 0;
 }
 
-static int start_job(struct lws *wsi, memory_import_upload_t *up);
+static int start_job(struct lws *wsi, memory_import_upload_t *up, bool claimed);
 
 /* POST .../import?from=saved: no body is read; the import puts back the copy
- * the last Replace saved, read by the worker. */
+ * the last Replace saved, read by the worker.  Under the user's memory-job
+ * slot (no Replace of theirs can be running), a copy a committed Replace left
+ * waiting is put in place first, so it is found; one that can't be is left to
+ * the worker, which says so. */
 static int start_saved(struct lws *wsi, const auth_session_t *session) {
    const int user_id = session->user_id;
-   if (memory_export_saved_at(user_id) == 0) {
+   if (!webui_memory_job_claim(user_id)) {
+      return send_error(wsi, HTTP_STATUS_CONFLICT, ERR_BUSY);
+   }
+   if (memory_export_saved_settle(user_id) == SUCCESS && memory_export_saved_at(user_id) == 0) {
+      webui_memory_job_release(user_id);
       return send_json(wsi, HTTP_STATUS_NOT_FOUND,
                        "{\"success\":false,\"error\":\"" MEMORY_EXPORT_SAVED_NONE_TEXT "\"}");
    }
    memory_import_upload_t *up = calloc(1, sizeof(*up));
    if (!up) {
+      webui_memory_job_release(user_id);
       return send_error(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Out of memory");
    }
    up->user_id = user_id;
@@ -163,7 +171,7 @@ static int start_saved(struct lws *wsi, const auth_session_t *session) {
       .from_saved = true,
       .format = MEMORY_IMPORT_FORMAT_JSON,
    };
-   return start_job(wsi, up);
+   return start_job(wsi, up, true);
 }
 
 int webui_memory_import_upload_start(struct lws *wsi,
@@ -356,13 +364,14 @@ int webui_memory_import_upload_complete(struct lws *wsi, memory_import_upload_t 
       webui_memory_import_upload_free(up);
       return send_error(wsi, HTTP_STATUS_BAD_REQUEST, "Empty file");
    }
-   return start_job(wsi, up);
+   return start_job(wsi, up, false);
 }
 
-/* The user's memory-job slot claimed and the worker started on @p up (freed):
- * 202 {import_id}, or 409 while another memory job of the user's runs. */
-static int start_job(struct lws *wsi, memory_import_upload_t *up) {
-   if (!webui_memory_job_claim(up->user_id)) {
+/* The user's memory-job slot claimed (unless the caller has, @p claimed) and
+ * the worker started on @p up (freed): 202 {import_id}, or 409 while another
+ * memory job of the user's runs. */
+static int start_job(struct lws *wsi, memory_import_upload_t *up, bool claimed) {
+   if (!claimed && !webui_memory_job_claim(up->user_id)) {
       OLOG_INFO("memory_import: user %d upload refused: busy (%zu bytes)", up->user_id, up->len);
       webui_memory_import_upload_free(up);
       return send_error(wsi, HTTP_STATUS_CONFLICT, ERR_BUSY);

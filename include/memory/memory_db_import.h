@@ -141,7 +141,8 @@ typedef struct {
    int64_t last_seen;
    int mention_count;
    bool is_self; /**< the file's own "you" (the first one marked) */
-   /** The entity row it is an alias of, flattened to one level (NULL: none). */
+   /** The entity row it is an alias of, flattened to one level; putting a
+    *  saved copy back, the one it names (NULL: none, or a cycle). */
    const memory_db_import_row_t *alias_of;
    /** Putting a saved copy back: the image the entity had (NULL: none); given
     *  back when the user still has that image. */
@@ -323,6 +324,8 @@ int memory_db_import_rows(int user_id,
  *                  transaction)
  * @param pairs     (source, target) local ids
  * @param n         How many
+ * @param as_stored Link each pair as given (putting a saved copy back:
+ *                  memory_db_internal_alias_link_as_stored_locked)
  * @param linked    Receives, per pair, whether it was linked (non-NULL, n long)
  * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE (nothing linked)
  */
@@ -330,6 +333,7 @@ int memory_db_import_alias_links(int user_id,
                                  memory_db_import_session_t *session,
                                  const int64_t (*pairs)[2],
                                  int n,
+                                 bool as_stored,
                                  bool *linked);
 
 /**

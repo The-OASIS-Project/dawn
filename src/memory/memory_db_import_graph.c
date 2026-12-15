@@ -636,6 +636,7 @@ static int alias_links_locked(int user_id,
                               memory_db_import_session_t *session,
                               const int64_t (*pairs)[2],
                               int n,
+                              bool as_stored,
                               bool *linked) {
    int done = 0;
    for (int i = 0; i < n && !memory_db_import_session_lost(session); i++) {
@@ -643,9 +644,12 @@ static int alias_links_locked(int user_id,
          continue;
       }
       /* A refused link (its savepoint rolled back) is left out; the rest go on. */
-      linked[i] = memory_db_internal_alias_link_locked(user_id, pairs[i][0], pairs[i][1],
-                                                       IMPORT_ALIAS_REASON, -1.0f, NULL,
-                                                       NULL) == MEMORY_DB_SUCCESS;
+      linked[i] = (as_stored
+                       ? memory_db_internal_alias_link_as_stored_locked(
+                             user_id, pairs[i][0], pairs[i][1], IMPORT_ALIAS_REASON)
+                       : memory_db_internal_alias_link_locked(user_id, pairs[i][0], pairs[i][1],
+                                                              IMPORT_ALIAS_REASON, -1.0f, NULL,
+                                                              NULL)) == MEMORY_DB_SUCCESS;
       done += linked[i];
    }
    return done;
@@ -655,6 +659,7 @@ int memory_db_import_alias_links(int user_id,
                                  memory_db_import_session_t *session,
                                  const int64_t (*pairs)[2],
                                  int n,
+                                 bool as_stored,
                                  bool *linked) {
    if (user_id <= 0 || !pairs || !linked || n < 0) {
       return MEMORY_DB_FAILURE;
@@ -664,7 +669,7 @@ int memory_db_import_alias_links(int user_id,
       return MEMORY_DB_SUCCESS;
    }
    if (session) {
-      (void)alias_links_locked(user_id, session, pairs, n, linked);
+      (void)alias_links_locked(user_id, session, pairs, n, as_stored, linked);
       return memory_db_import_session_lost(session) ? MEMORY_DB_FAILURE : MEMORY_DB_SUCCESS;
    }
    AUTH_DB_LOCK_OR_FAIL();
@@ -672,7 +677,7 @@ int memory_db_import_alias_links(int user_id,
       AUTH_DB_UNLOCK();
       return MEMORY_DB_FAILURE;
    }
-   const int done = alias_links_locked(user_id, NULL, pairs, n, linked);
+   const int done = alias_links_locked(user_id, NULL, pairs, n, as_stored, linked);
    const int rc = auth_db_txn_end_locked(AUTH_DB_SUCCESS, "memory_import: alias links");
    AUTH_DB_UNLOCK();
    if (rc != AUTH_DB_SUCCESS) {

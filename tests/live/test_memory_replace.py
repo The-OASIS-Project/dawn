@@ -20,10 +20,14 @@
 # what goes; the Replace itself while another tab of the user pings (each
 # ping answered within the hold, and timed); the export refused (409) while it
 # runs; the copy of what was there downloaded (refused without a login or from
-# another site, 404 before there is one) and put back; version 1 refused; the
-# audit rows.
+# another site, 404 before there is one) and put back row for row (rows an
+# import of a file would tidy away included, counted in the database); version
+# 1 refused; the audit rows; a copy a committed Replace left waiting found by
+# the put back.
 
 import json
+import os
+import sqlite3
 import time
 
 import requests
@@ -128,6 +132,39 @@ class TestMemoryReplace(LiveTestCase):
         self.assertEqual(200, r.status_code, r.text)
         return r.content
 
+    def counts(self):
+        """The user's rows of the six tables (a note's gloss aside)."""
+        return {t: self.inst.db(f"SELECT COUNT(*) FROM {t} WHERE user_id = ?"
+                                + (" AND note_doc_id IS NULL" if t == "memory_facts" else ""),
+                                (self.user_id,))[0][0]
+                for t in ("memory_facts", "memory_preferences", "memory_entities",
+                          "memory_relations", "memory_summaries", "contacts")}
+
+    def add_rows_as_stored(self):
+        """Rows the store holds that an import of a file would tidy away: entities
+        nothing names, two open values of a one-at-a-time relation, two identical
+        closed relations.  Written into the instance's own database."""
+        con = sqlite3.connect(f"{self.inst.run}/data/auth.db", timeout=30)
+        try:
+            owner = con.execute("SELECT id FROM memory_entities WHERE user_id = ? AND "
+                                "is_user_self = 1", (self.user_id,)).fetchone()[0]
+            for name, seen in (("Spare Lantern", 3), ("Spare Kettle", 1)):
+                con.execute("INSERT INTO memory_entities (user_id, name, entity_type, "
+                            "canonical_name, first_seen, last_seen, mention_count) VALUES "
+                            "(?, ?, 'thing', ?, 1700000000, 1700000000, ?)",
+                            (self.user_id, name, name.lower(), seen))
+            rel = ("INSERT INTO memory_relations (user_id, subject_entity_id, relation, "
+                   "object_value, confidence, created_at, valid_from, valid_to, mention_count, "
+                   "outside) VALUES (?, ?, ?, ?, 0.8, 1700000000, ?, ?, 1, 0)")
+            for value in ("Lisbon", "Porto"):
+                con.execute(rel, (self.user_id, owner, "born_in", value, None, None))
+            for _ in range(2):
+                con.execute(rel, (self.user_id, owner, "visited", "Oslo", 1690000000,
+                                  1695000000))
+            con.commit()
+        finally:
+            con.close()
+
     def stats(self):
         self.client.send("get_memory_stats", {})
         return self.client.wait_for("get_memory_stats_response", 10)
@@ -141,7 +178,9 @@ class TestMemoryReplace(LiveTestCase):
                       params={"replace": "1", "from": "saved", "commit": "1"})
         self.assertEqual(404, r.status_code, r.text)
         self.assertNotIn("saved_copy", self.stats())
+        self.add_rows_as_stored()
         self.__class__.original = self.export()
+        self.__class__.original_counts = self.counts()
 
     def test_1_preview_changes_nothing_and_says_what_goes(self):
         facts = self.count("memory_facts")
@@ -149,7 +188,7 @@ class TestMemoryReplace(LiveTestCase):
                                             large_file()))
         self.assertTrue(frame["success"], frame)
         self.assertFalse(frame["committed"])
-        self.assertEqual({"facts": 1, "preferences": 1, "entities": 2, "relations": 1,
+        self.assertEqual({"facts": 1, "preferences": 1, "entities": 4, "relations": 5,
                           "summaries": 0, "contacts": 1}, frame["replace"]["removes"])
         self.assertTrue(frame["replace"]["saved"])
         self.assertEqual(LARGE_FACTS, frame["facts"]["added"])
@@ -214,7 +253,11 @@ class TestMemoryReplace(LiveTestCase):
         frame = self.frame(self.post_import({"replace": "1", "from": "saved", "commit": "1"}))
         self.assertTrue(frame["success"], frame.get("error"))
         self.assertTrue(frame["replace"]["from_saved"])
+        for kind in ("entities", "relations"):
+            self.assertEqual(0, frame[kind]["unused"] + frame[kind]["known"]
+                             + frame[kind]["kept_current"], frame[kind])
         self.assertEqual(content(self.original), content(self.export()))
+        self.assertEqual(self.original_counts, self.counts())
         # Putting back keeps a copy too: of what it replaced.
         self.assertTrue(frame["replace"]["saved"])
         r = self.http("GET", "/api/memory/export/saved")
@@ -240,3 +283,21 @@ class TestMemoryReplace(LiveTestCase):
                          r"^saved copy put back, complete, \d+ rows removed, \d+ rows added$")
         self.assertEqual("failed (nothing changed), 0 rows removed, 0 rows added", replaced[2][2])
         self.assertIn("saved copy", [r[2] for r in rows if r[0] == "MEMORY_EXPORTED"])
+
+    def test_8_a_copy_left_waiting_is_found(self):
+        # The copy's place taken by a directory: the Replace commits, and its copy
+        # can't be put in place, so it waits as ".new".
+        saved = f"{self.inst.run}/data/memory-exports/saved-u{self.user_id}.json"
+        os.rename(saved, saved + ".before")
+        os.mkdir(saved)
+        frame = self.frame(self.post_import({"replace": "1", "commit": "1", "as_in_file": "1"},
+                                            SEED))
+        self.assertTrue(frame["success"], frame.get("error"))
+        self.assertFalse(frame["replace"]["saved"])
+        self.assertTrue(os.path.exists(saved + ".new"))
+        os.rmdir(saved)  # the test's own directory
+        # The put back's request settles the waiting copy first, so it is found.
+        frame = self.frame(self.post_import({"replace": "1", "from": "saved", "commit": "0"}))
+        self.assertTrue(frame["success"], frame.get("error"))
+        self.assertFalse(os.path.exists(saved + ".new"))
+        self.assertIn("saved_copy", self.stats())

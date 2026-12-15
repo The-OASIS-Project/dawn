@@ -86,6 +86,12 @@ typedef struct {
    /** The file's own tags, confidence and origins are kept (as_in_file, for a
     *  JSON file; text carries none). */
    bool trust;
+   /** Putting the saved copy back: every row goes in as the store held it,
+    *  tidied by no import rule (no repeats within the file, no one-at-a-time
+    *  rule, no unused entities, alias links as written); only the store's own
+    *  unique keys (an entity's name, the user's own entity, an open relation,
+    *  a preference's category) and forget records made since decide a row. */
+   bool as_stored;
    /** The trust switch was asked for and not applied: more rows read like
     *  instructions than a report lists (they can't all be shown). */
    bool trust_withheld;
@@ -349,6 +355,9 @@ bool memory_import_plan_refs(memory_import_state_t *imp);
  *        keeper), a preference's category, an entity's canonical name, a
  *        summary's time and text, a contact's entity, field and value
  *
+ * Putting the saved copy back (as_stored), only an entity's canonical name
+ * and a preference's category: keys the store holds unique.
+ *
  * @param imp The import
  * @return false when out of memory
  */
@@ -393,6 +402,8 @@ void memory_import_set_roots(memory_import_state_t *imp,
  * @brief Relations [@p from, @p to) made ready once entities and facts are
  *        decided: references to local ids, detached and forgotten ones
  *        decided, a filter-marked fact's tag carried, ordinals among equal keys
+ *        (a one-at-a-time relation's class first not set when putting the
+ *        saved copy back)
  *
  * @param imp  The import
  * @param from First row
@@ -404,7 +415,8 @@ bool memory_import_plan_relations(memory_import_state_t *imp, int from, int to);
 /**
  * @brief Contacts [@p from, @p to) once entities are decided: each later one
  *        with an earlier one's local entity, field and value (case aside) is
- *        decided by it (two entities of the file may be one here)
+ *        decided by it (two entities of the file may be one here); none when
+ *        putting the saved copy back
  *
  * @param imp  The import
  * @param from First row

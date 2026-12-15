@@ -129,7 +129,7 @@ static bool read_photos_locked(memory_db_import_session_t *s) {
    }
    sqlite3_bind_int(st, 1, s->user_id);
    bool ok = true;
-   int rc;
+   int rc = SQLITE_DONE;
    while (ok && (rc = sqlite3_step(st)) == SQLITE_ROW) {
       replace_photo_t *more = realloc(s->photos, (size_t)(s->n_photos + 1) * sizeof(*more));
       ok = more != NULL;
@@ -144,7 +144,7 @@ static bool read_photos_locked(memory_db_import_session_t *s) {
       s->n_photos++; /* freed with the session either way */
    }
    sqlite3_finalize(st);
-   return ok;
+   return ok && rc == SQLITE_DONE; /* a read that stopped on an error is no list */
 }
 
 int memory_db_replace_begin(int user_id,

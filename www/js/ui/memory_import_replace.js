@@ -100,6 +100,30 @@
       return parts.length ? parts.join(', ') : 'nothing';
    }
 
+   /* A Replace's rows the import's own rules leave out, in words ("2 people
+    * and things nothing refers to, …"), with their total (none, putting the
+    * copy back).  The store is emptied first, so a row known or kept is one
+    * that repeats or conflicts with another row of the file. */
+   function leftOut(p) {
+      const parts = [];
+      let total = 0;
+      const unused = p.entities?.unused || 0;
+      if (unused > 0) {
+         parts.push(`${plural(unused, 'person or thing', 'people and things')} nothing refers to`);
+         total += unused;
+      }
+      REMOVED.forEach(([key, one, many]) => {
+         const n = (p[key]?.known || 0) + (p[key]?.kept_current || 0);
+         if (n > 0) {
+            parts.push(
+               `${plural(n, one, many)} that ${n === 1 ? 'repeats or conflicts' : 'repeat or conflict'} with another`
+            );
+            total += n;
+         }
+      });
+      return { total, text: parts.join(', ') };
+   }
+
    function addedTotal(p) {
       return window.DawnMemoryImportReport ? DawnMemoryImportReport.addedTotal(p) : 0;
    }
@@ -188,6 +212,16 @@
             `${committed ? 'Removed' : 'Removes everything there now'}: ${removedList(p)}.`
          )
       );
+      const out = leftOut(p);
+      if (out.total > 0) {
+         wrap.appendChild(
+            el(
+               'p',
+               'memory-import-note',
+               `${plural(out.total, 'item', 'items')} in the file ${committed ? "weren't" : "won't be"} brought in: ${out.text}.`
+            )
+         );
+      }
       wrap.appendChild(el('p', 'memory-import-note', copyNote(p, committed)));
       wrap.appendChild(el('p', 'memory-import-note', 'Also, after a Replace:'));
       const ul = el('ul', 'memory-import-items');

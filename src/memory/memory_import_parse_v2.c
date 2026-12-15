@@ -147,11 +147,21 @@ static bool parse_entity(memory_import_state_t *imp, json_object *item, int64_t 
    memory_db_import_entity_t *e = &row->entity;
    e->name = x->text;
    e->canonical = x->fold;
-   e->type = memory_candidates_entity_type(memory_import_json_str(item, "entity_type"));
+   const char *type = memory_import_json_str(item, "entity_type");
+   e->type = memory_candidates_entity_type(type);
+   if (imp->as_stored && type && strcmp(type, e->type) != 0) {
+      x->category = strdup(type); /* the saved copy's type as the store held it */
+      if (!x->category) {
+         return false;
+      }
+      e->type = x->category;
+   }
    const int64_t first = json_time(item, "first_seen", now);
    const int64_t last = json_time(item, "last_seen", now);
    e->first_seen = first > 0 ? first : now;
-   e->last_seen = last >= e->first_seen ? last : e->first_seen;
+   /* A saved copy's as the store held it: an entity an older conversation
+    * mentioned again has a last_seen before its first_seen. */
+   e->last_seen = last >= e->first_seen || (imp->as_stored && last > 0) ? last : e->first_seen;
    e->mention_count = file_count(imp, item, "mention_count");
    if (imp->trust) {
       /* The user's own backup, as stored: a row the store seeded (the user's
@@ -250,8 +260,11 @@ static bool parse_summary(memory_import_state_t *imp, json_object *item, int64_t
          return false;
       }
    }
-   if (!x->text || !bounded_field(x, item, "topics", MEMORY_TOPICS_MAX, &x->category) ||
-       !bounded_field(x, item, "sentiment", MEMORY_SENTIMENT_MAX, &x->str2)) {
+   if (!x->text ||
+       !bounded_field(x, item, "topics", memory_import_file_bound(imp, MEMORY_TOPICS_MAX),
+                      &x->category) ||
+       !bounded_field(x, item, "sentiment", memory_import_file_bound(imp, MEMORY_SENTIMENT_MAX),
+                      &x->str2)) {
       return false;
    }
    memory_db_import_summary_t *sm = &row->summary;
@@ -269,8 +282,10 @@ static bool parse_summary(memory_import_state_t *imp, json_object *item, int64_t
       memory_import_filter_row(imp, i, x->category);
    }
    const int days = g_config.memory.summary_retention_days;
-   if (days > 0 && row->created_at < now - (int64_t)days * DAY_SECONDS) {
-      row->outcome = MEMORY_IMPORT_TOO_OLD; /* the store would prune it */
+   if (days > 0 && row->created_at < now - (int64_t)days * DAY_SECONDS && !imp->as_stored) {
+      /* The store would prune it (a saved copy's goes back as it was, and
+       * the nightly prune takes it). */
+      row->outcome = MEMORY_IMPORT_TOO_OLD;
    }
    return true;
 }
@@ -367,8 +382,11 @@ static bool parse_contact(memory_import_state_t *imp, json_object *item, int64_t
    }
    memory_import_parse_common(imp, i, item, now);
    x->refs[MEMORY_IMPORT_REF_ENTITY] = json_ref(item, "entity");
-   x->text = memory_import_bounded_copy(value, MEMORY_IMPORT_CONTACT_VALUE_MAX, &x->shortened);
-   if (!x->text || !bounded_field(x, item, "label", MEMORY_IMPORT_CONTACT_LABEL_MAX, &x->str2)) {
+   x->text = memory_import_bounded_copy(
+       value, memory_import_file_bound(imp, MEMORY_IMPORT_CONTACT_VALUE_MAX), &x->shortened);
+   if (!x->text ||
+       !bounded_field(x, item, "label",
+                      memory_import_file_bound(imp, MEMORY_IMPORT_CONTACT_LABEL_MAX), &x->str2)) {
       return false;
    }
    /* Matched as the store matches it: SQL lower(), ASCII only. */
@@ -408,7 +426,9 @@ void memory_import_parse_v2(memory_import_state_t *imp, json_object *root, int64
       memory_import_fail(imp, "not a DAWN file", ERR_NOT_DAWN);
       return;
    }
-   if (rows > MEMORY_IMPORT_MAX_ROWS) {
+   /* The saved copy is DAWN's own, bounded by the bytes a copy may hold: a
+    * store past the row cap that could be replaced can be put back. */
+   if (rows > MEMORY_IMPORT_MAX_ROWS && !imp->as_stored) {
       memory_import_set_error_count(imp, "too many rows", ERR_TOO_MANY_ROWS_FMT,
                                     MEMORY_IMPORT_MAX_ROWS);
       return;

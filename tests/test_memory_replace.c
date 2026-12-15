@@ -520,7 +520,7 @@ static void test_put_back_restores_exactly_with_flagged_rows(void) {
    assert_ok(r);
    json_object_put(r);
    char *after = export_of(s_user, MEMORY_EXPORT_JSON);
-   fixture_assert_same_memory(before, after, "entities", 1, true);
+   fixture_assert_same_memory(before, after, NULL, 0, true);
    TEST_ASSERT_EQUAL_INT64(0, q("SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1 AND "
                                 "outside <> 0 AND fact_text LIKE 'Example said%'",
                                 s_user));
@@ -925,7 +925,7 @@ static void test_replace_then_put_back_twice(void) {
    TEST_ASSERT_TRUE(json_object_object_get_ex(rp, "saved_copy", &v));
    json_object_put(r);
    char *a2 = export_of(s_user, MEMORY_EXPORT_JSON);
-   fixture_assert_same_memory(a, a2, "entities", 1, true); /* the entity nothing names */
+   fixture_assert_same_memory(a, a2, NULL, 0, true); /* the entity nothing names too */
    TEST_ASSERT_EQUAL_INT64(1, q("SELECT COUNT(*) FROM contacts WHERE user_id = ?1 AND "
                                 "field_type = 'fax'",
                                 s_user));
@@ -1197,7 +1197,7 @@ static void test_put_back_settles_a_waiting_copy_first(void) {
    assert_ok(r);
    json_object_put(r);
    char *now = export_of(s_user, MEMORY_EXPORT_JSON);
-   fixture_assert_same_memory(a, now, "entities", 1, true);
+   fixture_assert_same_memory(a, now, NULL, 0, true);
    TEST_ASSERT_EQUAL_INT64(0, marks());
    free(a);
    free(now);
@@ -1272,6 +1272,28 @@ static void test_recover_drops_a_copy_with_another_token(void) {
 }
 
 /* A mark that can't be read decides nothing: the ".new" stays for later. */
+/* A committed copy whose file can't be read is not taken for one that didn't
+ * commit: it and its mark stay for the next start. */
+static void test_recover_leaves_a_copy_it_cant_read(void) {
+   if (geteuid() == 0) {
+      TEST_IGNORE_MESSAGE("root reads any file");
+   }
+   seed(s_user);
+   replace_stopped_before_promote(s_user, true);
+   char saved[PATH_MAX];
+   TEST_ASSERT_TRUE(memory_export_saved_path(s_user, saved, sizeof(saved)));
+   char path[PATH_MAX + 8];
+   snprintf(path, sizeof(path), "%s.new", saved);
+   TEST_ASSERT_EQUAL_INT(0, chmod(path, 0));
+   memory_export_saved_recover();
+   TEST_ASSERT_TRUE(saved_file_exists(s_user, ".json.new"));
+   TEST_ASSERT_EQUAL_INT64(1, marks());
+   TEST_ASSERT_EQUAL_INT(0, chmod(path, 0600));
+   memory_export_saved_recover(); /* readable again: placed */
+   TEST_ASSERT_FALSE(saved_file_exists(s_user, ".json.new"));
+   TEST_ASSERT_TRUE(memory_export_saved_at(s_user) > 0);
+}
+
 static void test_recover_leaves_a_copy_when_the_mark_cant_be_read(void) {
    seed(s_user);
    replace_stopped_before_promote(s_user, true);
@@ -1410,6 +1432,335 @@ static void test_a_stop_mid_replace_changes_nothing(void) {
    free(file);
 }
 
+/* ---------------------------------------------------------------------------
+ * Putting the copy back as stored
+ * ------------------------------------------------------------------------- */
+
+/* A relation row of @p user, open (@p valid_to 0) or closed. */
+static void relation_row(int user,
+                         int64_t subject,
+                         const char *relation,
+                         const char *value,
+                         int64_t valid_to) {
+   char to[32] = "NULL";
+   if (valid_to > 0) {
+      snprintf(to, sizeof(to), "%lld", (long long)valid_to);
+   }
+   execf("INSERT INTO memory_relations (user_id, subject_entity_id, relation, object_value, "
+         "confidence, created_at, valid_to, mention_count, outside) VALUES (%d, %lld, '%s', '%s', "
+         "0.8, %lld, %s, 1, 0)",
+         user, (long long)subject, relation, value, (long long)(fixture_now - 12 * DAY), to);
+}
+
+/* A fact of @p user stored with @p text although another fact has it: the
+ * store has no rule against two such rows (extraction and merges make them). */
+static int64_t fact_again(int user, const char *text, int64_t subject) {
+   char other[160];
+   snprintf(other, sizeof(other), "%s, again", text);
+   const int64_t id = fact(user, other, 0.8f, subject);
+   execf("UPDATE memory_facts SET fact_text = '%s', normalized_hash = (SELECT normalized_hash "
+         "FROM memory_facts WHERE user_id = %d AND fact_text = '%s' AND id <> %lld LIMIT 1) "
+         "WHERE id = %lld",
+         text, user, text, (long long)id, (long long)id);
+   return id;
+}
+
+/* Rows the store holds that an import of a file would tidy away, on top of
+ * the fixture's seed: entities nothing names (one seen once, one of a type
+ * extraction no longer makes, one last seen before it was first seen), an
+ * alias chain,
+ * two open values of a one-at-a-time relation (on one subject, and on two
+ * entities of one alias class), two contacts of one value with different
+ * labels, two current facts of one text, a history row with its chain's
+ * current text and one with another chain's, two history rows of one text
+ * under one fact, two identical summaries, and
+ * texts past an outside file's bounds (topics, a sentiment, a contact's value
+ * and label).
+ * Rows the store can't hold are refused here, as they are by the store. */
+static void seed_as_stored(int user, const seeded_t *s) {
+   entity(user, "Spare Lantern", "thing", 0, false);
+   entity(user, "Spring Fair", "event", 0, false); /* a type extraction no longer makes */
+   const int64_t kettle = entity(user, "Spare Kettle", "thing", 0, false);
+   execf("UPDATE memory_entities SET mention_count = 1, last_seen = NULL WHERE id = %lld",
+         (long long)kettle);
+   /* Mentioned again from a conversation older than its first mention. */
+   const int64_t ladder = entity(user, "Spare Ladder", "thing", 0, false);
+   execf("UPDATE memory_entities SET last_seen = first_seen - %d WHERE id = %lld", 3 * DAY,
+         (long long)ladder);
+   const int64_t top = entity(user, "Chain Top", "place", 0, false);
+   const int64_t mid = entity(user, "Chain Mid", "place", top, false);
+   entity(user, "Chain Low", "place", mid, false);
+
+   relation_row(user, s->self, "born_in", "Lisbon", 0);
+   relation_row(user, s->self, "born_in", "Porto", 0);
+   relation_row(user, s->corp, "primary_language", "Portuguese", 0);
+   relation_row(user, s->corp_alias, "primary_language", "English", 0);
+   relation_row(user, s->pal, "visited", "Oslo", fixture_now - 5 * DAY);
+   relation_row(user, s->pal, "visited", "Oslo", fixture_now - 5 * DAY);
+   /* Two identical open rows: the store's unique index refuses the second. */
+   relation_row(user, s->pal, "likes", "tea", 0);
+   char *err = NULL;
+   char sql[512];
+   snprintf(sql, sizeof(sql),
+            "INSERT INTO memory_relations (user_id, subject_entity_id, relation, object_value, "
+            "confidence, created_at, mention_count, outside) VALUES (%d, %lld, 'likes', 'tea', "
+            "0.8, %lld, 1, 0)",
+            user, (long long)s->pal, (long long)fixture_now);
+   TEST_ASSERT_EQUAL_INT(SQLITE_CONSTRAINT, sqlite3_exec(s_db.db, sql, NULL, NULL, &err));
+   sqlite3_free(err);
+   /* Two values of one preference: the store's unique key refuses the second. */
+   snprintf(sql, sizeof(sql),
+            "INSERT INTO memory_preferences (user_id, category, value, confidence, source, "
+            "created_at, updated_at) VALUES (%d, 'seat', 'aisle', 0.8, 'explicit', %lld, %lld)",
+            user, (long long)fixture_now, (long long)fixture_now);
+   err = NULL;
+   TEST_ASSERT_EQUAL_INT(SQLITE_CONSTRAINT, sqlite3_exec(s_db.db, sql, NULL, NULL, &err));
+   sqlite3_free(err);
+
+   execf("INSERT INTO contacts (user_id, entity_id, field_type, value, label, created_at) VALUES "
+         "(%d, %lld, 'phone', '555-0300', 'home', %lld), "
+         "(%d, %lld, 'phone', '555-0300', 'work', %lld)",
+         user, (long long)s->pal, (long long)(fixture_now - 9 * DAY), user, (long long)s->pal,
+         (long long)(fixture_now - 8 * DAY));
+
+   fact(user, "Example Owner keeps a diary", 0.8f, s->self);
+   fact_again(user, "Example Owner keeps a diary", s->self);
+   const int64_t van = fact(user, "Example Owner drives a van", 0.9f, s->self);
+   supersede(fact_again(user, "Example Owner drives a van", s->self), van,
+             MEMORY_SUPERSEDED_REPLACED);
+   const int64_t car = fact(user, "Example Owner drove a car", 0.9f, s->self);
+   supersede(car, van, MEMORY_SUPERSEDED_REPLACED);
+   supersede(fact_again(user, "Example Owner drove a car", s->self), van,
+             MEMORY_SUPERSEDED_REPLACED);
+   fact(user, "Example Owner reads poems", 0.9f, s->self);
+   const int64_t novels = fact(user, "Example Owner reads novels", 0.9f, s->self);
+   supersede(fact_again(user, "Example Owner reads poems", s->self), novels,
+             MEMORY_SUPERSEDED_REPLACED);
+
+   for (int k = 0; k < 2; k++) {
+      execf("INSERT INTO memory_summaries (user_id, session_id, summary, topics, sentiment, "
+            "created_at, outside) VALUES (%d, 's%d', 'Talked about kites.', 'kites', "
+            "'positive', %lld, 0)",
+            user, 7 + k, (long long)(fixture_now - 4 * DAY));
+   }
+   /* Longer than a file from elsewhere may bring. */
+   char *topics = long_text(300, " end of long topics");
+   char *value = long_text(300, " end of a long contact");
+   char *label = long_text(80, " end of a long label");
+   execf("INSERT INTO memory_summaries (user_id, session_id, summary, topics, sentiment, "
+         "created_at, outside) VALUES (%d, 's9', 'Talked about many things.', '%s', "
+         "'somewhat positive', %lld, 0)",
+         user, topics, (long long)(fixture_now - 5 * DAY));
+   execf("INSERT INTO contacts (user_id, entity_id, field_type, value, label, created_at) VALUES "
+         "(%d, %lld, 'address', '%s', '%s', %lld)",
+         user, (long long)s->pal, value, label, (long long)(fixture_now - 7 * DAY));
+   free(topics);
+   free(value);
+   free(label);
+}
+
+/* The user's rows of the six tables an export holds (a note's gloss and what
+ * hangs from it, and summaries past retention, aside): "f p e r s c". */
+static void table_counts(int user, char *out, size_t size) {
+   char sql[640];
+   snprintf(sql, sizeof(sql),
+            "SELECT (SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1 AND note_doc_id IS NULL "
+            "AND (superseded_by IS NULL OR superseded_by NOT IN (SELECT id FROM memory_facts WHERE "
+            "note_doc_id IS NOT NULL))) || ' ' || "
+            "(SELECT COUNT(*) FROM memory_preferences WHERE user_id = ?1) || ' ' || "
+            "(SELECT COUNT(*) FROM memory_entities WHERE user_id = ?1) || ' ' || "
+            "(SELECT COUNT(*) FROM memory_relations WHERE user_id = ?1) || ' ' || "
+            "(SELECT COUNT(*) FROM memory_summaries WHERE user_id = ?1 AND created_at >= %lld) || "
+            "' ' || (SELECT COUNT(*) FROM contacts WHERE user_id = ?1)",
+            (long long)memory_db_export_summary_cutoff());
+   sqlite3_stmt *st = NULL;
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_prepare_v2(s_db.db, sql, -1, &st, NULL));
+   sqlite3_bind_int(st, 1, user);
+   TEST_ASSERT_EQUAL_INT(SQLITE_ROW, sqlite3_step(st));
+   snprintf(out, size, "%s", (const char *)sqlite3_column_text(st, 0));
+   sqlite3_finalize(st);
+}
+
+/* Every kind's report: nothing but rows added (a put back tidies nothing). */
+static void assert_all_added(json_object *r) {
+   static const char *const k_not[] = { "known",   "kept_current", "forgotten", "expired",
+                                        "invalid", "failed",       "detached",  "too_old",
+                                        "unused",  "shortened",    NULL };
+   for (int l = 0; fixture_lists[l]; l++) {
+      for (int k = 0; k_not[k]; k++) {
+         char what[64];
+         snprintf(what, sizeof(what), "%s %s", fixture_lists[l], k_not[k]);
+         TEST_ASSERT_EQUAL_INT_MESSAGE(0, sub_int(r, fixture_lists[l], k_not[k]), what);
+      }
+   }
+}
+
+/* The kinds' counts of two reports, equal. */
+static void assert_same_counts(json_object *a, json_object *b) {
+   for (int l = 0; fixture_lists[l]; l++) {
+      json_object *x = NULL;
+      json_object *y = NULL;
+      TEST_ASSERT_TRUE(json_object_object_get_ex(a, fixture_lists[l], &x));
+      TEST_ASSERT_TRUE(json_object_object_get_ex(b, fixture_lists[l], &y));
+      TEST_ASSERT_EQUAL_STRING_MESSAGE(json_object_to_json_string(x), json_object_to_json_string(y),
+                                       fixture_lists[l]);
+   }
+}
+
+/* Put back after a Replace and check: the preview equals the commit, both
+ * add every row, and the store is @p expected row for row with @p counts. */
+static void put_back_exactly(int user, const char *expected, const char *counts) {
+   json_object *p = put_back(user, false);
+   assert_ok(p);
+   assert_all_added(p);
+   json_object *c = put_back(user, true);
+   assert_ok(c);
+   assert_same_counts(p, c);
+   json_object_put(p);
+   json_object_put(c);
+   char *now = export_of(user, MEMORY_EXPORT_JSON);
+   fixture_assert_same_memory(expected, now, NULL, 0, false);
+   free(now);
+   char after[128];
+   table_counts(user, after, sizeof(after));
+   TEST_ASSERT_EQUAL_STRING(counts, after);
+}
+
+/* What the store held comes back row for row, whatever an import of a file
+ * would tidy: a Replace with any file, then put back; and there and back
+ * again twice, each way exactly. */
+static void test_put_back_restores_every_row_as_stored(void) {
+   const seeded_t s = seed(s_user);
+   seed_as_stored(s_user, &s);
+   char *a = export_of(s_user, MEMORY_EXPORT_JSON);
+   char a_counts[128];
+   table_counts(s_user, a_counts, sizeof(a_counts));
+   json_object *r = replace(s_user, k_other_file, true);
+   assert_ok(r);
+   json_object_put(r);
+   char *b = export_of(s_user, MEMORY_EXPORT_JSON);
+   char b_counts[128];
+   table_counts(s_user, b_counts, sizeof(b_counts));
+
+   put_back_exactly(s_user, a, a_counts); /* A */
+   TEST_ASSERT_EQUAL_INT64(1, q("SELECT COUNT(*) FROM memory_entities WHERE user_id = ?1 AND "
+                                "name = 'Chain Low' AND canonical_id = (SELECT id FROM "
+                                "memory_entities WHERE user_id = ?1 AND name = 'Chain Mid')",
+                                s_user));
+   put_back_exactly(s_user, b, b_counts); /* B */
+   put_back_exactly(s_user, a, a_counts); /* A */
+   put_back_exactly(s_user, b, b_counts); /* B */
+   free(a);
+   free(b);
+}
+
+/* The one exception: a fact forgotten since the Replace stays forgotten
+ * (with the relations it stated), unless forgotten=1 asks for it back. */
+static void test_put_back_skips_a_fact_forgotten_since(void) {
+   seed(s_user);
+   char *a = export_of(s_user, MEMORY_EXPORT_JSON);
+   json_object *r = replace(s_user, a, true); /* the same memory, under new ids */
+   assert_ok(r);
+   json_object_put(r);
+   const int64_t rain = q("SELECT id FROM memory_facts WHERE user_id = ?1 AND fact_text = "
+                          "'Example Owner may like rain'",
+                          s_user);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_forget(rain, s_user, NULL));
+
+   r = put_back(s_user, false);
+   assert_ok(r);
+   TEST_ASSERT_EQUAL_INT(1, sub_int(r, "facts", "forgotten"));
+   json_object_put(r);
+   r = run(s_user, NULL, true, true, false, true, true); /* forgotten=1 */
+   assert_ok(r);
+   TEST_ASSERT_EQUAL_INT(0, sub_int(r, "facts", "forgotten"));
+   json_object_put(r);
+   char *now = export_of(s_user, MEMORY_EXPORT_JSON);
+   fixture_assert_same_memory(a, now, NULL, 0, true);
+   TEST_ASSERT_EQUAL_INT64(0,
+                           q("SELECT COUNT(*) FROM memory_forgotten WHERE user_id = ?1", s_user));
+   free(a);
+   free(now);
+}
+
+/* By default a fact forgotten since the Replace stays forgotten when the copy
+ * is put back: it, the relation it stated and the history under it are left
+ * out (and reported forgotten), and putting back again doesn't bring them. */
+static void test_put_back_leaves_out_a_fact_forgotten_since(void) {
+   const seeded_t s = seed(s_user);
+   const int64_t truck = fact(s_user, "Example Owner drives a truck", 0.9f, s.self);
+   supersede(fact(s_user, "Example Owner rode a bike", 0.9f, s.self), truck,
+             MEMORY_SUPERSEDED_REPLACED);
+   execf("INSERT INTO memory_relations (user_id, subject_entity_id, relation, object_value, "
+         "fact_id, confidence, created_at, mention_count, outside) VALUES (%d, %lld, 'drives', "
+         "'truck', %lld, 0.9, %lld, 1, 0)",
+         s_user, (long long)s.self, (long long)truck, (long long)fixture_now);
+   char *a = export_of(s_user, MEMORY_EXPORT_JSON);
+   json_object *r = replace(s_user, a, true); /* the same memory, under new ids */
+   assert_ok(r);
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_fact_forget(q("SELECT id FROM memory_facts WHERE user_id = ?1 "
+                                                 "AND fact_text = 'Example Owner drives a truck'",
+                                                 s_user),
+                                               s_user, NULL));
+   static const char k_gone[] =
+       "SELECT (SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1 AND fact_text IN ("
+       "'Example Owner drives a truck', 'Example Owner rode a bike')) + (SELECT COUNT(*) FROM "
+       "memory_relations WHERE user_id = ?1 AND relation = 'drives')";
+   r = put_back(s_user, true);
+   assert_ok(r);
+   TEST_ASSERT_EQUAL_INT(1, sub_int(r, "facts", "forgotten"));
+   TEST_ASSERT_EQUAL_INT(1, sub_int(r, "facts", "detached")); /* the history under it */
+   TEST_ASSERT_EQUAL_INT(1, sub_int(r, "relations", "forgotten"));
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT64(0, q(k_gone, s_user));
+   r = put_back(s_user, true); /* to what the put back replaced, and back again */
+   assert_ok(r);
+   json_object_put(r);
+   r = put_back(s_user, true);
+   assert_ok(r);
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT64(0, q(k_gone, s_user));
+   free(a);
+}
+
+/* A summary that passed the store's retention since the copy was saved goes
+ * back as it was (the nightly prune takes it, as it would have). */
+static void test_put_back_keeps_a_summary_now_past_retention(void) {
+   seed(s_user);
+   json_object *r = replace(s_user, k_other_file, true);
+   assert_ok(r);
+   json_object_put(r);
+   g_config.memory.summary_retention_days = 1; /* the copy's summaries are older now */
+   r = put_back(s_user, true);
+   assert_ok(r);
+   TEST_ASSERT_EQUAL_INT(0, sub_int(r, "summaries", "too_old"));
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT64(1, q("SELECT COUNT(*) FROM memory_summaries WHERE user_id = ?1 AND "
+                                "summary = 'Planned a trip to Oslo.'",
+                                s_user));
+}
+
+/* A store past the row cap a file may hold, but within the bytes a copy may:
+ * replaced, then put back (its copy is DAWN's own, bounded by its bytes). */
+static void test_put_back_of_a_store_past_the_row_cap(void) {
+   const int64_t self = entity(s_user, "Example Owner", "person", 0, true);
+   execf("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < %d) "
+         "INSERT INTO memory_relations (user_id, subject_entity_id, relation, object_value, "
+         "confidence, created_at, valid_from, valid_to, mention_count, outside) SELECT %d, %lld, "
+         "'saw', 'x', 0.5, 1, 1, 2, 1, 0 FROM n",
+         MEMORY_IMPORT_MAX_ROWS + 1, s_user, (long long)self);
+   json_object *r = replace(s_user, k_other_file, true);
+   assert_ok(r);
+   json_object_put(r);
+   r = put_back(s_user, true);
+   assert_ok(r);
+   json_object_put(r);
+   TEST_ASSERT_EQUAL_INT64(MEMORY_IMPORT_MAX_ROWS + 1,
+                           q("SELECT COUNT(*) FROM memory_relations WHERE user_id = ?1", s_user));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_replace_round_trip);
@@ -1447,9 +1798,15 @@ int main(void) {
    RUN_TEST(test_a_waiting_copy_not_placed_refuses_the_replace);
    RUN_TEST(test_recover_drops_a_copy_with_another_token);
    RUN_TEST(test_recover_leaves_a_copy_when_the_mark_cant_be_read);
+   RUN_TEST(test_recover_leaves_a_copy_it_cant_read);
    RUN_TEST(test_a_rolled_back_replace_removes_only_its_own_copy);
    RUN_TEST(test_the_snapshot_is_read_inside_the_hold);
    RUN_TEST(test_preview_equals_commit_for_pictured_entities);
+   RUN_TEST(test_put_back_restores_every_row_as_stored);
+   RUN_TEST(test_put_back_skips_a_fact_forgotten_since);
+   RUN_TEST(test_put_back_leaves_out_a_fact_forgotten_since);
+   RUN_TEST(test_put_back_keeps_a_summary_now_past_retention);
+   RUN_TEST(test_put_back_of_a_store_past_the_row_cap);
    RUN_TEST(test_a_stop_mid_replace_changes_nothing); /* last: a stop is for good */
    return UNITY_END();
 }
