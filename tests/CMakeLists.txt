@@ -172,6 +172,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v110.c
     ${SRC_ROOT}/src/auth/auth_db_messages.c
     ${SRC_ROOT}/src/auth/auth_db_conv_prefix.c
+    ${SRC_ROOT}/src/auth/auth_db_conv_refs.c
     ${SRC_ROOT}/src/auth/auth_db_focus_handles.c
     ${SRC_ROOT}/src/auth/auth_db_tool_results.c
     ${SRC_ROOT}/src/auth/auth_db_storage.c
@@ -1541,6 +1542,26 @@ dawn_add_unit_test(test_recall_format
            ${SRC_ROOT}/src/memory/memory_summary_pointer.c
            ${SRC_ROOT}/src/core/strbuf.c
    LIBS    dawn_common unity pthread
+   LABEL   ci)
+
+# Conversation links in a reply: the parse, the rewrite, the title clean.
+dawn_add_unit_test(test_conv_refs
+   SOURCES test_conv_refs.c
+           ${SRC_ROOT}/src/core/conv_refs.c
+   LIBS    dawn_common unity
+   LABEL   ci)
+
+# Conversation links on a real auth_db: checked at save (through the
+# finaliser), listed at send.
+dawn_add_unit_test(test_conv_refs_check
+   SOURCES test_conv_refs_check.c
+           ${SRC_ROOT}/src/core/conv_refs.c
+           ${SRC_ROOT}/src/core/conv_refs_check.c
+           ${SRC_ROOT}/src/core/llm_response_finalize.c
+           ${SRC_ROOT}/src/core/text_filter.c
+           ${SRC_ROOT}/src/llm/llm_context_text.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
 
 # context_expand on a real auth_db: rows capped, not the span of ids; framed

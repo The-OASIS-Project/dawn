@@ -124,6 +124,11 @@
    color: var(--doc-category-email-fg);
 }
 
+.transcript-doc-type[data-category='chat'] {
+   background: var(--doc-category-chat-bg);
+   color: var(--doc-category-chat-fg);
+}
+
 /* Summarized indicator */
 .doc-chip-summarized {
    color: var(--accent);
@@ -237,6 +242,26 @@
       flex-basis: 100%;
       max-width: 100%;
    }
+}
+
+/* A chip opening another conversation: a control that navigates, so it ends
+ * in an open arrow that lights with the border on hover and focus. */
+.conversation-ref-chip {
+   min-width: 0;
+   max-width: min(320px, 100%);
+}
+
+.conversation-ref-chip .transcript-doc-name {
+   min-width: 0;
+}
+
+.conversation-ref-chip .transcript-doc-download {
+   margin-left: auto;
+}
+
+.conversation-ref-chip:hover .transcript-doc-download,
+.conversation-ref-chip:focus-visible .transcript-doc-download {
+   color: var(--accent);
 }
 
 .transcript-doc-icon {

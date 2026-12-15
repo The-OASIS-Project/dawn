@@ -527,6 +527,13 @@
                         msg.payload.features.includes('turn_wait')
                   );
                }
+               // Chips under a reply that links another conversation.
+               if (window.DawnConversationChip) {
+                  DawnConversationChip.setEnabled(
+                     Array.isArray(msg.payload.features) &&
+                        msg.payload.features.includes('conversation_refs')
+                  );
+               }
                if (msg.payload.audio_chunk_ms) {
                   DawnAudioCapture.setAudioChunkMs(msg.payload.audio_chunk_ms);
                   console.log('Audio chunk size set to:', msg.payload.audio_chunk_ms, 'ms');
@@ -1739,6 +1746,9 @@
          if (window.DawnTurnWait) DawnTurnWait.reset();
          // Nor a memory import's result.
          if (window.DawnMemoryImport) DawnMemoryImport.onDisconnect();
+         // Nor a conversation a chip asked to open: forget it, so a later load
+         // of that conversation isn't taken for it.
+         if (window.DawnConversationChip) DawnConversationChip.reset();
       }
       DawnElements.connectionStatus.className = status;
       DawnElements.connectionStatus.title = ''; // Clear any previous tooltip

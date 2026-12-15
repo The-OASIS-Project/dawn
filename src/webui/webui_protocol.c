@@ -116,6 +116,12 @@ static const char *const s_features[] = {
     * fully; the import takes as_in_file; the export_memories request is
     * answered with an error telling the page to reload. */
    "memory_restore",
+   /* A reply's [words](conversation:ID) and [words](conversation:ID#MSG)
+    * links name only conversations its user may open (the rest are saved as
+    * their words), and an assistant row in load_conversation_response and
+    * message_appended carries conversation_refs, the ones it may open now,
+    * with their titles. */
+   "conversation_refs",
 };
 
 /* The email panel's check (webui_email_panel.c); a build without the panel has

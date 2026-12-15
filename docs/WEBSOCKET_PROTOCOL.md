@@ -111,6 +111,7 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `conversation_refs` | 2026-12-14 | A reply may link one of the user's conversations, `[words](conversation:ID)` or `[words](conversation:ID#MSG)`; the daemon keeps a link only when that conversation is the user's, exists and isn't private (its `#MSG` only when that message is one of its rows), and saves any other as its words, as it does every link of a reply that is spoken, sent to a messaging channel or written by a background job. An assistant row in `load_conversation_response` and `message_appended` carries `conversation_refs`, the ones its user may open now, with their titles (see Conversation links). Without it, show every `conversation:` link as its words. |
 | `memory_restore` | 2026-12-11 | A memory export is a download, `GET /api/memory/export?format=json\|text` (see Memory Management, Exporting memories); its JSON is version 2 (every kind of memory: entities, facts with their history, preferences, summaries, relations, contacts), which the import reads fully; the import takes `as_in_file`. `export_memories` is answered with an error telling the page to reload. Without it, send `export_memories` (version 1: facts and preferences import back, nothing else), and send no `as_in_file`. |
 | `memory_items` | 2026-12-05 | `get_memory_graph_response` entities carry `name` and `entity_type`, and the daemon answers `get_memory_items`, up to 50 graph items (entity, fact, summary, relation) by item id with their text and details (see Memory Management, Memory graph). Without it, show ids, or read the panel's lists. |
 | `music_art_size_256` | 2026-12-04 | `GET /api/music/art/<art>` also takes `?size=256`, with the same rules as 64 and 128 (see Music, Album art). Each thumbnail size added later gets a flag of its own, `music_art_size_<n>`, and that prefix means nothing else: the sizes a daemon makes are 64 and 128 (with `music_art_sizes`) plus each `n` of a `music_art_size_<n>` flag. Without it, a daemon with `music_art_sizes` treats `size=256` as an unknown size (the full cover, cached for an hour): ask only for the sizes it advertises. |
@@ -1415,6 +1416,9 @@ have no such field.  An assistant row the user stopped before it finished carrie
 
 An assistant row with reasoning carries `reasoning`, its saved reasoning object (see Extended
 Thinking, Saved reasoning); other rows have no such field.
+
+An assistant row whose text links conversations its user may open carries `conversation_refs`
+(flag `conversation_refs`; see Conversation links); other rows have no such field.
 
 `context_items` (flag `context_items`): an array of item ids (`fact:8502`, in the
 vocabulary of `context_injection`'s `items[].item_id`), every memory item the restored
@@ -4802,6 +4806,86 @@ A reply the user stopped while it streamed (flag `stopped_replies_saved`) carrie
 `stopped: true`, and `text` is what was saved of it. The sender adopts it like any reply and
 replaces its bubble's text with `text`: the bubble may hold a little more (text drawn after the
 saved point) or tags the saved row doesn't.
+
+An assistant row whose saved text links conversations its user may open carries
+`conversation_refs` (flag `conversation_refs`; see Conversation links) in every copy, whatever
+wrote the row; only a WebUI reply shown as text keeps a link the model wrote. The client that streamed the reply
+adds its controls when this frame arrives: the list exists only once the reply is saved.
+
+#### Conversation links
+
+A reply can point the user to one of their past conversations with a Markdown link whose target
+is `conversation:ID`, or `conversation:ID#MSG` to open it at a message. The model is taught the
+form only on a WebUI turn whose reply is shown, not spoken.
+
+The daemon checks the links of every text a model writes before it is saved, on every surface: a
+reply, and what the model says before a tool call. A reply that isn't shown as text keeps none:
+one spoken (the local microphone, a satellite, a WebUI turn with speech on) or sent to a messaging
+channel is saved with every link as its words, and its speech, made from the stream, says only the
+words. So is a background job's reply, which may be posted to a messaging channel's conversation.
+A link refused to its words that leaves another link around it gets that one checked too, so the
+saved text holds only checked links. The grammar it reads
+is exact: `[WORDS](conversation:ID)` or `[WORDS](conversation:ID#MSG)`, the scheme in lowercase,
+`ID` and `MSG` 1 to 18 digits with no leading zero, `)` right after the last digit, `WORDS` 1 to
+200 bytes on one line (brackets inside balanced), not an image (`![`), not in a code span or a
+fenced block. For each such link:
+
+| The link | Saved as |
+|---|---|
+| Its conversation is the user's, exists and isn't private; `MSG`, if any, is one of its shown rows | written |
+| As above, but `MSG` is not a shown row of that conversation | `[WORDS](conversation:ID)` |
+| Its conversation is another user's, missing or private; or the turn has no user | `WORDS` |
+| A ninth or later distinct (`ID`, `MSG`) pair in the reply | `WORDS` |
+
+A `[` or `]` after an odd number of backslashes is escaped: it neither opens nor closes the words.
+Anything else (another case of the scheme, a sign, letters, a space or title or query after the
+id, percent-encoding, an autolink, a reference-style link, angle brackets) isn't read as a link
+and is saved as written.
+
+`conversation_refs` lists what an assistant row's saved text links, checked again whenever the row
+is sent (a load, and every `message_appended`), so a conversation since deleted, made private or
+given to another user is left out (its link stays in the text):
+
+```json
+"conversation_refs": [
+   { "conversation_id": 1234, "msg_id": 5012, "title": "Garden plans" },
+   { "conversation_id": 1300, "title": "" }
+]
+```
+
+- One entry per distinct (`conversation_id`, `msg_id`) pair, in the order the text first links
+  it; at most 8. Absent when there are none.
+- `msg_id` is present when the link names a message. It was checked when the reply was saved,
+  not when it is sent.
+- `title` is the conversation's title now, possibly `""`: control characters (C0, DEL, C1), bidi
+  embeddings, overrides and isolates, zero-width space, word joiner and BOM removed (a tab or line
+  break becomes a space), cut to 120 bytes on a character with `...` after.
+
+What a client does with them:
+
+- Any link whose scheme is `conversation`, in any case and any Markdown form (inline, autolink,
+  reference-style, with a title, in angle brackets), shows as its words, never as a link the
+  browser or the system can follow. Copying the reply or exporting it yields the words, not the
+  link.
+- An "open conversation" control is offered only for an entry of that row's
+  `conversation_refs`, built from the list (and the client's own Markdown parse), never from
+  anything found in the rendered text, which a reply can fill with HTML that survives
+  sanitizing. Its label is the entry's `title` (the client's own words when it is `""`), set as
+  text and isolated for direction. Controls follow the list's order, which is the order of first
+  appearance in the text.
+- Two entries for one conversation differ by `msg_id` (one may have none): a client tells them
+  apart, by the message or by their place in the text, rather than showing two identical
+  controls.
+- Opening is `load_conversation` with `conversation_id`. `msg_id` is only a scroll anchor once
+  that conversation is shown, never a fetch or a request of its own; when that row isn't shown,
+  the client scrolls to the next shown one. An open the daemon refuses (the conversation gone or
+  made private since) leaves the current view as it was.
+- The list is as of when the row was sent: a later rename or deletion is not sent again for rows
+  already shown; a reload gets the current list.
+- Without the flag, or for a link with no entry: words only.
+
+`get_memory_fact_source_response` messages and exports carry no `conversation_refs`: their text
+keeps its links, shown as words.
 
 ### Background-Job List Frames (Phase 2)
 

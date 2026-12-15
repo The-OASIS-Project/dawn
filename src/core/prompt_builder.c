@@ -370,7 +370,8 @@ static char *add_directive(char *set, const char *text) {
  * Which tools are unavailable right now, the room a local mic or a satellite
  * is in, a messaging channel, spoken output and speech-to-text input (the
  * local mic and a satellite are both; a WebUI turn is spoken when the user has
- * voice on), and a background job's headless mode.  The full set every time
+ * voice on, else shown, and may then link past conversations), and a
+ * background job's headless mode.  The full set every time
  * ("" for none): a conversation is sent it again only when it differs from
  * the set it last had, so switching surfaces (a messaging chat continued in
  * the browser, a helmet conversation continued at a desk) reaches the model
@@ -420,7 +421,11 @@ static char *build_directives(session_t *dispatch) {
    if (dispatch->type == SESSION_TYPE_JOB) {
       set = add_directive(set, JOB_HEADLESS_DIRECTIVE);
    }
-   if (dispatch->type == SESSION_TYPE_WEBUI && webui_session_tts_enabled(dispatch)) {
+   /* A WebUI reply is either spoken or shown: the shown one can carry a link
+    * to a past conversation, which a spoken one would read out. */
+   if (prompt_reply_shown(dispatch)) {
+      set = add_directive(set, CONVERSATION_LINK_DIRECTIVE);
+   } else if (dispatch->type == SESSION_TYPE_WEBUI) {
       set = add_directive(set, voice_directive_webui_effective());
    }
    return set;
@@ -463,6 +468,14 @@ int dawn_build_prompt(session_t *session,
    /* Before memory is read: a withdrawal from here on counts as after it. */
    if (conv_db_withdraw_seq(&out->built_seq) != AUTH_DB_SUCCESS) {
       out->built_seq = 0; /* every withdrawal on record counts as after it */
+   }
+
+   /* Spoken or shown, decided once for the turn: its directions and the
+    * finaliser's link check both read this answer (prompt_reply_shown).
+    * Before anything here can fail, so a turn that keeps its last prompt
+    * still has this turn's answer. */
+   if (session != NULL) {
+      atomic_store(&session->reply_spoken, webui_session_tts_enabled(session));
    }
 
    /* The system prompt a conversation starting now would freeze, in sections.

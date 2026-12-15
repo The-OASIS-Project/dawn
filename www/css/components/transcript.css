@@ -194,6 +194,16 @@
    margin-right: 2rem;
 }
 
+/* The message a conversation link opened at, marked for a moment: an outline
+ * plus a tint laid over the entry's own background (an inset shadow, so the
+ * user and assistant colors both show through).  Nothing moves, so reduced
+ * motion needs no case of its own. */
+.conversation-ref-target {
+   outline: 2px solid var(--accent);
+   outline-offset: 2px;
+   box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
 /* Constrain images in chat messages (search results, vision uploads, etc.).
  * All transcript images open the shared lightbox on click, so use the zoom-in
  * affordance. This rule outranks .transcript-image (input.css), so the cursor
@@ -846,12 +856,14 @@ body.debug-mode .transcript-entry.debug {
    font-weight: 600;
 }
 
-.transcript-entry .text a {
+/* Only a real link looks like one: an anchor the sanitizer left without an
+ * href (an unknown scheme) reads as plain text. */
+.transcript-entry .text a[href] {
    color: var(--accent);
    text-decoration: none;
 }
 
-.transcript-entry .text a:hover {
+.transcript-entry .text a[href]:hover {
    text-decoration: underline;
 }
 

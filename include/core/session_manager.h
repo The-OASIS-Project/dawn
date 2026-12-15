@@ -918,6 +918,13 @@ typedef struct session {
    // it stay, rather than the pool session's own (headless) being appended.
    _Atomic bool keeps_directions;
 
+   // Whether the latest turn's prompt was built for a spoken reply (a WebUI
+   // tab with speech on), read from the connection where the turn's standing
+   // directions are built (dawn_build_prompt): the finaliser reads this, not
+   // the connection, so its link check matches what the turn was told even if
+   // the tab closes or speech is toggled mid-turn (prompt_reply_shown).
+   _Atomic bool reply_spoken;
+
 
    // Phase 1g-i: most-recently-stamped user-message DB id.  Set by
    // session_stamp_last_message_id when role == "user"; read as `turn_id`

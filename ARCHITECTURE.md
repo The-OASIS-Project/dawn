@@ -201,6 +201,9 @@ Layer 2 (Services) — deps: Layers 0-1 and each other, acyclic
 │                               store, OTA, images
 ├── src/core/conv_post.c        Every row written into a conversation from outside a turn (a job's report, a channel
 │                               message DAWN sent) goes through conv_post_unprompted(), through the lease
+├── src/core/conv_refs*.c       A reply's [words](conversation:ID) links: checked wherever model text is cleaned for
+│                               saving (a link the user may not open is saved as its words; a spoken or channel reply
+│                               keeps none), read and checked again when a row is sent; nothing stored beside the text
 ├── src/core/tool_call_policy.c Who may make a tool call: the caller's kind of turn (user, unverified sender,
 │                               background job, unattended, a user turn carrying an attached email) against the
 │                               action's kind, narrowed to state calls on the last step of a turn that ends

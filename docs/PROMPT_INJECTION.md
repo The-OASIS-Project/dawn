@@ -131,6 +131,34 @@ Layers 1 and 2 hold whatever the model does. Layers 3 to 5 lower the odds that i
   refused most ranges; sending what it read onward is the gap "Sending data out in a live turn"
   above, unchanged.
 
+## Conversation links in replies
+
+A reply may link one of the user's conversations, `[words](conversation:ID)`, which the WebUI
+offers as an "open conversation" control. The model writes the link, so steered text could write
+one. What a link can do is decided in code:
+
+- Every text a model writes is checked where it is cleaned for saving (`llm_response_finalize.c`,
+  `conv_refs.c`): a reply, and what the model says before a tool call. A link stays only when its
+  conversation is the turn's user's, exists and isn't private; any other becomes its words, and a
+  turn with no user keeps none. Nothing else about the link is trusted.
+- A reply that isn't shown as text keeps no link at all, checked or not: a spoken one (the local
+  microphone, a satellite, a WebUI turn with speech on) or one sent to a messaging channel is
+  saved with each link as its words. Speech is made from the stream before that, so the text to
+  speech step speaks a `[words](conversation:...)` link as its words; its target is never spoken.
+  A background job's reply keeps none either: its report can be posted to a messaging channel's
+  conversation, and the job's model is never taught the form.
+- Whenever a row is sent (a conversation's load, and every `message_appended`), its links are
+  checked again and the client gets the list it may offer, with each conversation's title read
+  from the database: the control's label is DAWN's, not the model's words, so a link whose words
+  misdescribe its target shows the mismatch.
+- A `conversation:` target is no URL: clients never navigate it or hand it to the system. Opening
+  it shows the user their own conversation in their own client; nothing leaves, nothing changes.
+- The form is taught only to a WebUI turn whose reply is shown (`prompt_reply_shown`, the same
+  test the check uses), never to a spoken one, a job or a messaging channel.
+
+Not covered: a model-written `https:` link carrying data out (any reply can hold one today; the
+capability mask's job).
+
 ## The decision rule
 
 Hard-block only where all three meet:

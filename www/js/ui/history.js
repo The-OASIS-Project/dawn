@@ -676,6 +676,7 @@
 
    function handleLoadConversationResponse(payload) {
       if (!payload.success) {
+         if (window.DawnConversationChip && DawnConversationChip.loadFailed()) return;
          if (typeof DawnToast !== 'undefined') {
             DawnToast.show(payload.error || 'Failed to load conversation', 'error');
          }
@@ -897,6 +898,9 @@
                      DawnToolPills.renderReloadGroup(items);
                   }
                   tagEntries(entryStart, msg.created_at, msg.id);
+                  if (window.DawnConversationChip) {
+                     DawnConversationChip.attachToRow(msg.id, msg.conversation_refs);
+                  }
                   continue;
                }
 
@@ -908,6 +912,9 @@
                   msg.email_ref
                );
                tagEntries(entryStart, msg.created_at, msg.id);
+               if (window.DawnConversationChip) {
+                  DawnConversationChip.attachToRow(msg.id, msg.conversation_refs);
+               }
                if (msg.stopped) {
                   DawnTranscript.markStopped(
                      transcript.querySelector(
@@ -935,6 +942,10 @@
 
             // Scroll to bottom after all messages loaded
             transcript.scrollTop = transcript.scrollHeight;
+            // A conversation link opened this load: its message, once rendered.
+            if (renderToken === historyState.loadRenderToken && window.DawnConversationChip) {
+               DawnConversationChip.rendered(payload.conversation_id);
+            }
          })();
 
          // If debug mode is on (persisted across refreshes), (re-)request the System Prompt

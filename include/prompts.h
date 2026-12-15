@@ -34,6 +34,7 @@
  *     AI_PERSONA_VOICE
  *     DEFAULT_VOICE_OUTPUT_DIRECTIVE
  *     DEFAULT_VOICE_OUTPUT_DIRECTIVE_WEBUI
+ *     CONVERSATION_LINK_DIRECTIVE
  *     DEFAULT_ASR_DISAMBIGUATION_HINT
  *   SYSTEM PROMPT
  *     SYSTEM_PROMPT_MEMORY_INSTRUCTIONS
@@ -227,6 +228,14 @@
    "still available for things better seen than heard: use the render_visual tool " \
    "(charts, diagrams, tables) or images for those - that content displays "        \
    "without being spoken."
+
+// Standing direction for a WebUI turn whose reply is shown, not spoken: how to
+// link a past conversation.  A link the turn's user may not open is turned into
+// its words when the reply is saved (conv_refs.c), so this only teaches the form.
+#define CONVERSATION_LINK_DIRECTIVE                                                        \
+   "To point the user to one of their past conversations, link it in your reply: "         \
+   "[a few words](conversation:ID), or [a few words](conversation:ID#MESSAGE_ID) to open " \
+   "it at a message, with ids from a tool result. The user can open it from there."
 
 // ASR-disambiguation hint for any voice-input turn (input was speech-transcribed).
 #define DEFAULT_ASR_DISAMBIGUATION_HINT                                                \
