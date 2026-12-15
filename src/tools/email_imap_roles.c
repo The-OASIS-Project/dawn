@@ -27,6 +27,8 @@
 #include <string.h>
 #include <strings.h>
 
+#include "utils/string_utils.h"
+
 /* Names a server that doesn't mark its folders uses, best first. */
 static const char *const k_trash_names[] = { "Trash",   "Deleted Items", "Deleted Messages",
                                              "Deleted", "Bin",           NULL };
@@ -361,7 +363,8 @@ void email_imap_roles_from_list(const char *response,
       /* Archive into \All only on Gmail, where it means "out of the inbox";
        * elsewhere a copy there would be a second copy. */
       const char *pick = r == ROLE_ARCHIVE && out->gmail && out->all[0] ? out->all : by_name[r];
-      snprintf(dst[r], EMAIL_IMAP_ROLE_FOLDER_MAX, "%s", pick);
+      /* Both fit: parse_list_line drops a name that doesn't, never cuts it. */
+      safe_strncpy(dst[r], pick, EMAIL_IMAP_ROLE_FOLDER_MAX);
    }
 }
 

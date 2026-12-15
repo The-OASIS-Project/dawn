@@ -30,7 +30,6 @@
 
 #include <ctype.h>
 #include <fcntl.h>
-#include <locale.h>
 #include <ncurses.h>
 #include <pthread.h>
 #include <string.h>
@@ -900,8 +899,7 @@ int tui_init(tui_theme_t theme) {
    /* Redirect stderr FIRST to suppress library output during initialization */
    redirect_stderr_to_null();
 
-   /* Set locale for Unicode box drawing */
-   setlocale(LC_ALL, "");
+   tui_set_locale();
 
    /* Initialize ncurses */
    if (initscr() == NULL) {

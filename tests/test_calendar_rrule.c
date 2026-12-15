@@ -186,6 +186,54 @@ static void test_time_lists_bounded(void) {
    TEST_ASSERT_TRUE(time(NULL) - t0 <= 5);
 }
 
+/* libical writes a list's end marker after its last entry, so a list filled
+ * to its size by repeated values ends the next list at its first entry and
+ * leaves the rest, which libical still walks: here 61 minutes and 62 seconds
+ * left the times uncounted, and libical tried every one inside one step
+ * (over a minute).  Refused up front, before any step; a list of every
+ * allowed value (61 seconds) is kept. */
+static void test_overfilled_list_refused(void) {
+   seen_t s;
+   int n = 7;
+   TEST_ASSERT_EQUAL_INT(
+       FAILURE, expand("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYMONTH=2;BYHOUR=" HOURS_0_23
+                       ";BYMINUTE=" MINUTES_0_59 ",0;BYSECOND=" MINUTES_0_59 ",0,0",
+                       OCT_1_2026 - 30 * DAY, OCT_1_2026, OCT_1_2026 + 395 * DAY, &s, &n));
+   TEST_ASSERT_EQUAL_INT(0, n);
+   TEST_ASSERT_EQUAL_INT(0, s.n);
+   TEST_ASSERT_EQUAL_INT(SUCCESS,
+                         expand("FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=" MINUTES_0_59 ",60",
+                                JAN_1_2020, OCT_1_2026, OCT_1_2026 + DAY - 1, &s, &n));
+   TEST_ASSERT_EQUAL_INT(61, n);
+}
+
+/* A weekly rule repeating every few weeks, started at the window in a week it
+ * skips, makes libical walk every listed time since its first week inside one
+ * step: every hour and minute every other week since 1970 took 1.3 s, every
+ * second of them 50 s.  It is counted from the first week, whichever week the
+ * window starts in.  A biweekly rule with a few days and times since 1970
+ * keeps its instances. */
+static void test_sparse_weeks_counted_from_start(void) {
+   seen_t s;
+   int n = 7;
+   TEST_ASSERT_EQUAL_INT(
+       FAILURE, expand("FREQ=WEEKLY;INTERVAL=2;BYHOUR=" HOURS_0_23 ";BYMINUTE=" MINUTES_0_59,
+                       JAN_1_1970 + 9 * 3600, OCT_1_2026, OCT_1_2026 + DAY, &s, &n));
+   TEST_ASSERT_EQUAL_INT(0, n);
+   TEST_ASSERT_EQUAL_INT(
+       FAILURE, expand("FREQ=WEEKLY;INTERVAL=3;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR=" HOURS_0_23
+                       ";BYMINUTE=" MINUTES_0_59,
+                       JAN_1_2020, OCT_1_2026, OCT_1_2026 + DAY, &s, &n));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, expand("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;BYHOUR=9,14;"
+                                         "BYMINUTE=0,15,30,45",
+                                         JAN_1_1970 + 9 * 3600, OCT_1_2026,
+                                         OCT_1_2026 + 28 * DAY - 1, &s, &n));
+   TEST_ASSERT_EQUAL_INT(48, n); /* two weeks of three days, eight times each */
+   TEST_ASSERT_EQUAL_INT64(OCT_1_2026 + 4 * DAY + 9 * 3600, (int64_t)s.first); /* Oct 5 09:00 */
+   TEST_ASSERT_EQUAL_INT64(OCT_1_2026 + 22 * DAY + 14 * 3600 + 45 * 60,
+                           (int64_t)s.last); /* Oct 23 */
+}
+
 /* The bound's edge: a daily rule with a date part (here one every day meets)
  * over 395 days (397 days counted, with the window's lookback and one period
  * more) may list 24 hours times 26 minutes (624 times, 247,728 tries) but not
@@ -501,6 +549,8 @@ int main(void) {
    RUN_TEST(test_all_day_has_no_time_of_day);
    RUN_TEST(test_time_lists_bounded);
    RUN_TEST(test_time_lists_edge);
+   RUN_TEST(test_overfilled_list_refused);
+   RUN_TEST(test_sparse_weeks_counted_from_start);
    RUN_TEST(test_dense_time_lists_without_dates_kept);
    RUN_TEST(test_position_among_times_refused);
    RUN_TEST(test_ordinary_time_lists_kept);

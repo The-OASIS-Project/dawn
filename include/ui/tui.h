@@ -29,9 +29,23 @@
 #ifndef TUI_H
 #define TUI_H
 
+#include <locale.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * @brief The user's locale for the terminal's characters (UTF-8 output,
+ *        typed input) only:
+ *        the rest stays "C", since the daemon formats numbers and dates for
+ *        machines (a decimal comma in dawn.toml makes it unreadable after the
+ *        next settings save; a local month name in a mail Date header or an
+ *        IMAP search is rejected).
+ */
+static inline void tui_set_locale(void) {
+   setlocale(LC_CTYPE, "");
+}
 
 /**
  * @brief Color scheme options for the TUI

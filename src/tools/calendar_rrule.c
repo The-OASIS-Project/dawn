@@ -72,6 +72,24 @@ static int by_count(const short *list, int size) {
    return n;
 }
 
+/* Whether a BY* list is filled to libical's array size (for seconds, minutes,
+ * hours and months only repeated values can).
+ * libical writes the end marker after a list's last entry, so a full list's
+ * marker lands on the next list's first entry: that list then reads as absent
+ * here, while libical puts the start's value back in that one entry and walks
+ * the rest, unbounded by the estimates below. */
+static bool by_overfilled(const struct icalrecurrencetype *r) {
+   return by_count(r->by_second, ICAL_BY_SECOND_SIZE) == ICAL_BY_SECOND_SIZE ||
+          by_count(r->by_minute, ICAL_BY_MINUTE_SIZE) == ICAL_BY_MINUTE_SIZE ||
+          by_count(r->by_hour, ICAL_BY_HOUR_SIZE) == ICAL_BY_HOUR_SIZE ||
+          by_count(r->by_day, ICAL_BY_DAY_SIZE) == ICAL_BY_DAY_SIZE ||
+          by_count(r->by_month_day, ICAL_BY_MONTHDAY_SIZE) == ICAL_BY_MONTHDAY_SIZE ||
+          by_count(r->by_year_day, ICAL_BY_YEARDAY_SIZE) == ICAL_BY_YEARDAY_SIZE ||
+          by_count(r->by_week_no, ICAL_BY_WEEKNO_SIZE) == ICAL_BY_WEEKNO_SIZE ||
+          by_count(r->by_month, ICAL_BY_MONTH_SIZE) == ICAL_BY_MONTH_SIZE ||
+          by_count(r->by_set_pos, ICAL_BY_SETPOS_SIZE) == ICAL_BY_SETPOS_SIZE;
+}
+
 /* Empties a libical BY* list.  Every entry: libical 3.0 still reads a list
  * whose first entry alone is the end marker. */
 static void by_clear(short *list, int size) {
@@ -250,6 +268,7 @@ static int expand_parsed(const char *rrule,
     * - repeating every second or minute: no calendar app makes it, and libical
     *   tries every second (or minute) between matches;
     * - a non-Gregorian calendar scale (RSCALE), whose search may never end;
+    * - a BY list filled to libical's array size (by_overfilled);
     * - an all-day event repeating hourly (no app makes one): libical doesn't
     *   move a date by hours, so one step could walk every hour since its
     *   first day;
@@ -264,7 +283,7 @@ static int expand_parsed(const char *rrule,
     * Times of day listed on an all-day event (RFC 5545 forbids them with a
     * date start) are ignored: the event repeats on its dates. */
    if (recur.freq == ICAL_NO_RECURRENCE || recur.freq == ICAL_SECONDLY_RECURRENCE ||
-       recur.freq == ICAL_MINUTELY_RECURRENCE || recur.rscale)
+       recur.freq == ICAL_MINUTELY_RECURRENCE || recur.rscale || by_overfilled(&recur))
       return FAILURE;
    if (all_day && recur.freq == ICAL_HOURLY_RECURRENCE)
       return FAILURE;
@@ -341,6 +360,20 @@ static int expand_parsed(const char *rrule,
    if (dated && units > CALENDAR_RRULE_MAX_CANDIDATES / per_unit) {
       OLOG_WARNING("calendar: RRULE '%s' lists too many times to try", rrule);
       return FAILURE;
+   }
+   /* A weekly rule repeating every few weeks, started at the window in a week
+    * it skips, makes libical start from its first week instead: inside one
+    * step it walks every listed time of every listed weekday of each week it
+    * repeats in since then.  Which weeks the window starts in changes as the
+    * window moves, so this is counted whatever the week. */
+   if (recur.freq == ICAL_WEEKLY_RECURRENCE && recur.interval > 1 && recur.count == 0 &&
+       window_start > first_t) {
+      const long long weeks = (long long)(window_start - first_t) / period + 1;
+      const long long days = on_days ? by_count(recur.by_day, ICAL_BY_DAY_SIZE) : 1;
+      if (weeks * days > CALENDAR_RRULE_MAX_CANDIDATES / per_unit) {
+         OLOG_WARNING("calendar: RRULE '%s' lists too many times to try since it began", rrule);
+         return FAILURE;
+      }
    }
 
    /* An hourly rule with no COUNT starts at the window, moved by whole periods
