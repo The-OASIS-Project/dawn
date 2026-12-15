@@ -151,8 +151,8 @@ void memory_db_fact_attach_sources(const struct session_fact_source *facts,
  *
  * Replaces N sequential calls to `memory_db_fact_get_source()` in list paths.
  * Outputs are indexed to match the input `fact_ids[]` array; entries with no
- * provenance (legacy rows, NULL source, or private conversation) have
- * out_conv_ids[i] = 0.
+ * provenance (legacy rows, NULL source, a private conversation, or one that is
+ * no longer the user's) have out_conv_ids[i] = 0.
  *
  * Accepts any positive N; chunks internally in MAX_PROVENANCE_BATCH-sized
  * passes (one DB lock cycle per chunk).

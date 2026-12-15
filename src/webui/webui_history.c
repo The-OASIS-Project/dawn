@@ -34,6 +34,7 @@
 #include "config/dawn_config.h"
 #include "core/conv_event.h"
 #include "core/conv_images.h"
+#include "core/conv_refs.h"
 #include "core/conv_stream.h"
 #include "core/conv_turn_lease.h"
 #include "core/image_rehydrate.h"
@@ -1100,6 +1101,7 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
       }
 
       if (result == AUTH_DB_SUCCESS) {
+         conv_refs_rows_add(msg_array, conn->auth_user_id);
          /* Restore to session context on initial load of non-archived conversations.
           * Skip if session already has conversation history (e.g., auto-create already
           * restored this conversation — re-restoring would wipe any user messages

@@ -347,6 +347,17 @@ void test_summaries_get_sources_private_conv_filter(void) {
    TEST_ASSERT_EQUAL(0, conv[0]);
 }
 
+/* A source conversation now someone else's (reassigned) is not named. */
+void test_summaries_get_sources_other_owner_filter(void) {
+   q_exec("INSERT INTO conversations (id, user_id, is_private) VALUES (41, 2, 0)");
+   int64_t sid = insert_summary_with_prov(1, 41, 400, 405);
+   TEST_ASSERT_GREATER_THAN(0, sid);
+   int64_t conv[1] = { 99 }, start[1] = { 99 }, end[1] = { 99 };
+   TEST_ASSERT_EQUAL(MEMORY_DB_SUCCESS,
+                     memory_db_summaries_get_sources(1, &sid, 1, conv, start, end));
+   TEST_ASSERT_EQUAL(0, conv[0]);
+}
+
 void test_summaries_get_sources_n_chunked_succeeds(void) {
    int64_t sid = insert_summary_with_prov(1, 10, 100, 101);
    TEST_ASSERT_GREATER_THAN(0, sid);
@@ -1795,6 +1806,7 @@ int main(void) {
    RUN_TEST(test_summaries_get_sources_roundtrip);
    RUN_TEST(test_summaries_get_sources_null_prov_returns_zero);
    RUN_TEST(test_summaries_get_sources_private_conv_filter);
+   RUN_TEST(test_summaries_get_sources_other_owner_filter);
    RUN_TEST(test_summaries_get_sources_n_chunked_succeeds);
 
    /* Pin the facts batch reader against the same chunked-success contract. */

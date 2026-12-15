@@ -121,6 +121,12 @@ static const char *const s_features[] = {
     * MEMORY_EXPORT_SAVED_DAYS) and from=saved (put that copy back);
     * GET /api/memory/export/saved downloads the copy. */
    "memory_replace",
+   /* A reply's [words](conversation:ID) and [words](conversation:ID#MSG)
+    * links name only conversations its user may open (the rest are saved as
+    * their words), and an assistant row in load_conversation_response and
+    * message_appended carries conversation_refs, the ones it may open now,
+    * with their titles. */
+   "conversation_refs",
 };
 
 /* The email panel's check (webui_email_panel.c); a build without the panel has

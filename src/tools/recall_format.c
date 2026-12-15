@@ -29,6 +29,7 @@
 #include "core/text_filter.h" /* SURFACED_ID_FMT, CITED_TAG_ID_EXAMPLE */
 #include "dawn_error.h"
 #include "memory/memory_citation.h" /* record_tool_fact_current + memory_citation_enabled (Option B) */
+#include "memory/memory_summary_pointer.h"
 #include "utils/string_utils.h"
 
 /* RECALL_LINE_TEXT_MAX (recall_format.h): the per-line one-liner cap, so one
@@ -98,6 +99,7 @@ static bool filename_from_text(const char *text, char *buf, size_t buflen) {
 #define ONELINE_BUF (RECALL_LINE_TEXT_MAX + 4)
 /* Longest read-pointer: the document form, with its label. */
 #define POINTER_BUF (32 + RECALL_FNAME_MAX)
+_Static_assert(POINTER_BUF >= MEMORY_SUMMARY_POINTER_MAX, "a summary's pointer fits");
 /* The bullet before each line ("  • " is 6 bytes in UTF-8) and its newline. */
 #define BULLET_BYTES 6
 #define NEWLINE_BYTES 1
@@ -158,8 +160,12 @@ static long long fact_id_of(const focus_candidate_t *c) {
 }
 
 /* The read-pointer after candidate @p c's line, in @p buf (POINTER_BUF
- * bytes); empty when its family has none.  Returns its length. */
-static size_t read_pointer(const focus_candidate_t *c, recall_family_t fam, char *buf) {
+ * bytes); empty when its family has none.  @p turn_conv is the turn's
+ * conversation (memory_summary_pointer).  Returns its length. */
+static size_t read_pointer(const focus_candidate_t *c,
+                           recall_family_t fam,
+                           int64_t turn_conv,
+                           char *buf) {
    buf[0] = '\0';
    int n = 0;
    switch (fam) {
@@ -171,11 +177,10 @@ static size_t read_pointer(const focus_candidate_t *c, recall_family_t fam, char
          break;
       }
       case FAM_SUMMARY:
-         /* No fetch pointer: summary item_ids are `summary:<id>`, a different
-          * id space than facts, and `memory get` resolves only fact ids — an
-          * `[ID:x]` marker here would dead-end.  Summaries are self-describing
-          * narrative context, like entities/relations above. */
-         break;
+         /* Not an [ID:x] marker (`memory get` reads facts only): the read of
+          * the conversation it summarizes, when the summary adapter found one
+          * the user may read. */
+         return memory_summary_pointer(buf, POINTER_BUF, &c->provenance, turn_conv);
       case FAM_DOC: {
          char fname[RECALL_FNAME_MAX];
          if (filename_from_text(c->text, fname, sizeof(fname)))
@@ -201,31 +206,39 @@ int recall_format_item_bytes(const focus_candidate_t *c) {
    char line[ONELINE_BUF];
    char pointer[POINTER_BUF];
    const recall_family_t fam = family_of(c->source_id);
+   /* The budget is packed before the turn's conversation is known here, so a
+    * summary's pointer is counted at its longest: as if it named that one. */
    return (int)(BULLET_BYTES + kind_bytes(c) + oneline(c->text, line) +
-                read_pointer(c, fam, pointer) + NEWLINE_BYTES);
+                read_pointer(c, fam, c->provenance.conv_id, pointer) + NEWLINE_BYTES);
 }
 
 /* Emit one candidate's line (without leading marker), including its
  * source-appropriate read-pointer, and record a surfaced fact as citeable
- * this turn (Option B). */
-static void append_candidate_line(strbuf_t *sb, const focus_candidate_t *c, recall_family_t fam) {
+ * this turn.  Returns whether it printed a pointer. */
+static bool append_candidate_line(strbuf_t *sb,
+                                  const focus_candidate_t *c,
+                                  recall_family_t fam,
+                                  int64_t turn_conv) {
    char line[ONELINE_BUF];
    char pointer[POINTER_BUF];
    oneline(c->text, line);
    if (kind_bytes(c) > 0)
       (void)strbuf_appendf(sb, "(%s) ", c->kind);
    (void)strbuf_append(sb, line);
-   if (read_pointer(c, fam, pointer) > 0)
+   const bool has_pointer = read_pointer(c, fam, turn_conv, pointer) > 0;
+   if (has_pointer)
       (void)strbuf_append(sb, pointer);
    const long long fid = (fam == FAM_MEMORY) ? fact_id_of(c) : 0;
    if (fid)
       memory_citation_record_tool_fact_current(fid);
+   return has_pointer;
 }
 
 char *recall_format_result(const char *query,
                            const focus_compose_result_t *result,
                            const char *const *injected_ids,
-                           int injected_count) {
+                           int injected_count,
+                           int64_t turn_conv) {
    const int n = (result != NULL) ? result->candidate_count : 0;
 
    /* Zero-result: be explicit so the LLM doesn't hallucinate coverage. */
@@ -247,6 +260,7 @@ char *recall_format_result(const char *query,
 
    int per_family[FAM_COUNT] = { 0 };
    int injected_shown = 0;
+   int summary_pointers = 0;
 
    for (int fam = 0; fam < FAM_COUNT; fam++) {
       /* First pass: count this family so we can print a header with a count. */
@@ -266,7 +280,9 @@ char *recall_format_result(const char *query,
             continue;
          bool dup = is_injected(c->item_id, injected_ids, injected_count);
          (void)strbuf_append(&sb, dup ? "  · " : "  • ");
-         append_candidate_line(&sb, c, (recall_family_t)fam);
+         if (append_candidate_line(&sb, c, (recall_family_t)fam, turn_conv) && fam == FAM_SUMMARY) {
+            summary_pointers++;
+         }
          if (dup) {
             (void)strbuf_append(&sb, "   (already in current context)");
             injected_shown++;
@@ -285,9 +301,10 @@ char *recall_format_result(const char *query,
                        "summary. If the user asked \"how are we looking / where do things stand\", "
                        "lead with the concrete items (e.g. \"4 of 8 tasks done\", exact dates), "
                        "not just a percentage or a headline.\n");
-   (void)strbuf_append(&sb,
-                       "For exact/full text, follow a pointer: document_read \"<label>\" for a "
-                       "note/document, or memory get <id> for a fact.\n");
+   (void)strbuf_appendf(&sb,
+                        "For exact/full text, follow a pointer: document_read \"<label>\" for a "
+                        "note/document, or memory get <id> for a fact%s.\n",
+                        summary_pointers > 0 ? ", or context_expand for a past conversation" : "");
 
    /* Citation hint AT the tool result (adjacency — the Phase-1 salience lesson:
     * the cite reminder must sit next to the [ID:x] items, not only in the far

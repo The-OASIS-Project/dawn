@@ -26,6 +26,8 @@
 #ifndef TOOLS_RECALL_FORMAT_H
 #define TOOLS_RECALL_FORMAT_H
 
+#include <stdint.h>
+
 #include "core/focus/focus_source.h"
 
 #ifdef __cplusplus
@@ -39,7 +41,8 @@ extern "C" {
 /**
  * @brief Bytes recall_format_result prints for candidate @p c: its capped
  * line, its read-pointer and the line's bullet and newline.  For
- * focus_limits_t.item_bytes, so recall's budget counts what it shows.  Not
+ * focus_limits_t.item_bytes, so recall's budget counts what it shows (a
+ * summary's pointer at its longest, as if it named the turn's conversation).  Not
  * counted: the per-call section headers and footer, and the ~30-byte
  * "(already in current context)" note an item already injected this turn
  * gets (not known while the budget is packed).
@@ -65,12 +68,15 @@ int recall_format_item_bytes(const focus_candidate_t *c);
  * @param result         Composed focus result (candidates + breakdowns).
  * @param injected_ids   Item-ids already injected this turn, or NULL.
  * @param injected_count Length of injected_ids (0 when NULL).
+ * @param turn_conv      The turn's conversation (a summary pointing to it
+ *                       says so), 0 for none.
  * @return Newly-allocated string the caller owns and frees, or NULL on OOM.
  */
 char *recall_format_result(const char *query,
                            const focus_compose_result_t *result,
                            const char *const *injected_ids,
-                           int injected_count);
+                           int injected_count,
+                           int64_t turn_conv);
 
 #ifdef __cplusplus
 }

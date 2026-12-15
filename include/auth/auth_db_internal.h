@@ -1041,10 +1041,11 @@ _Static_assert(OUTSIDE_RESEARCH == 3 && OUTSIDE_DOCUMENT == 5 && OUTSIDE_OTHER =
    "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_WEB) " THEN 1 " \
    "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_DOCUMENT) " THEN 5 " \
    "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_CALENDAR) " THEN 9 " \
-   "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_AGENT) " THEN 6 END)"
+   "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_AGENT) " THEN 6 " \
+   "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_CONVERSATION) " THEN 7 END)"
 /* clang-format on */
 _Static_assert(OUTSIDE_WEB == 1 && OUTSIDE_EMAIL == 2 && OUTSIDE_DOCUMENT == 5 &&
-                   OUTSIDE_MCP == 6 && OUTSIDE_CALENDAR == 9,
+                   OUTSIDE_MCP == 6 && OUTSIDE_OTHER == 7 && OUTSIDE_CALENDAR == 9,
                "CONV_TOOL_FRAME_KIND_SQL writes these outside kinds");
 
 /* The SET clause marking a conversations row extracted up to now (what was

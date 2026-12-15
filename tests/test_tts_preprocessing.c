@@ -182,6 +182,25 @@ static void test_preprocess_strips_asterisks(void) {
    TEST_ASSERT_EQUAL_STRING("bold text", out);
 }
 
+/* A link to a past conversation is spoken as its words: never its brackets
+ * or target, with or without a message, nor a target whose "[" went out with
+ * an earlier sentence.  Other links and a malformed target are left alone. */
+static void test_preprocess_speaks_conversation_link_words(void) {
+   const char *cases[][2] = {
+      { "See [the garden talk](conversation:42) for it.", "See the garden talk for it." },
+      { "At [this point](conversation:42#9001).", "At this point." },
+      { "[a [b] c](conversation:7) and [d](conversation:8)", "a [b] c and d" },
+      { "talk](conversation:42) went well.", "talk went well." },
+      { "[x](conversation:abc) stays", "[x](conversation:abc) stays" },
+   };
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+      char out[128];
+      int written = 0;
+      TEST_ASSERT_EQUAL_INT(0, preprocess_text_for_tts_c(cases[i][0], out, sizeof(out), &written));
+      TEST_ASSERT_EQUAL_STRING(cases[i][1], out);
+   }
+}
+
 /* Multi-hash runs (`##`, `###`, etc.) inline must be stripped so Piper doesn't
  * read "hash hash hash" out loud.  Single '#' is preserved so C#, hashtags,
  * and "#1" still vocalize naturally.  The leading-markdown scrubber upstream
@@ -709,6 +728,7 @@ int main(void) {
 
    /* preprocess: passthrough */
    RUN_TEST(test_preprocess_plain_text);
+   RUN_TEST(test_preprocess_speaks_conversation_link_words);
    RUN_TEST(test_preprocess_empty_string);
 
    /* preprocess: transformations */
