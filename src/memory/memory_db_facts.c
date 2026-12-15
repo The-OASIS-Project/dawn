@@ -127,9 +127,13 @@ int memory_db_internal_fact_insert_locked(int user_id,
    if (id_out)
       *id_out = 0;
 
-   /* The fact, its keyword-index entry and its source commit together (a
-    * savepoint nests inside a caller's transaction). */
-   const bool sp = sqlite3_exec(s_db.db, "SAVEPOINT fact_create", NULL, NULL, NULL) == SQLITE_OK;
+   /* The fact, its keyword-index entry and its source commit together.  In a
+    * caller's transaction a savepoint adds nothing (a failed insert is undone
+    * by its own statement, and the index and source writes that follow never
+    * undo the fact), and each one makes the keyword index flush a segment, so
+    * one is taken only when there is no transaction to commit them together. */
+   const bool sp = sqlite3_get_autocommit(s_db.db) &&
+                   sqlite3_exec(s_db.db, "SAVEPOINT fact_create", NULL, NULL, NULL) == SQLITE_OK;
 
    sqlite3_stmt *stmt = s_db.stmt_memory_fact_create;
    sqlite3_reset(stmt);

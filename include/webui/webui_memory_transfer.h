@@ -17,9 +17,10 @@
  * the project author(s).
  *
  * Memory export and import over HTTP.  GET /api/memory/export?format=json|text
- * downloads the user's memory as a file.  POST /api/memory/import?commit=0|1
- * [&format=json|text][&forgotten=1][&as_in_file=1] takes the file or pasted
- * text as the body.  The body is read on
+ * downloads the user's memory as a file, GET /api/memory/export/saved the copy
+ * a Replace saved.  POST /api/memory/import?commit=0|1[&format=json|text]
+ * [&forgotten=1][&as_in_file=1][&replace=1] takes the file or pasted text as
+ * the body; &from=saved (no body) puts the saved copy back.  The body is read on
  * the HTTP connection, then a detached worker (holding the user's memory-job
  * slot) runs the import and pushes a memory_import frame to the user's tabs.
  */
@@ -41,8 +42,10 @@ typedef struct memory_import_upload memory_import_upload_t;
 /**
  * @brief Start an upload for @p user_id (the route's login checked)
  *
- * Reads the query (commit, format, forgotten) and the Content-Length: one over
- * MEMORY_IMPORT_MAX_BYTES is answered 413 {error, max_bytes}, an empty body 400.
+ * Reads the query (commit, format, forgotten, as_in_file, replace, from) and
+ * the Content-Length: one over MEMORY_IMPORT_MAX_BYTES is answered 413 {error,
+ * max_bytes}, an empty body 400.  from=saved reads no body: the job starts at
+ * once (202, or 404 when there is no saved copy, 409 when busy).
  *
  * @param wsi     The HTTP connection
  * @param out     Receives the upload (NULL when answered already)
@@ -97,6 +100,19 @@ int webui_memory_import_upload_complete(struct lws *wsi, memory_import_upload_t 
  * @return 0 while the file is sent, else the connection's close code
  */
 int webui_memory_export_serve(struct lws *wsi, const auth_session_t *session);
+
+/**
+ * @brief Answer GET /api/memory/export/saved: the copy of the user's memory
+ *        the last Replace saved, as an attachment
+ *        ("dawn-memory-before-replace-YYYY-MM-DD.json", the date it was
+ *        saved); 404 when there is none.  Audit-logged as MEMORY_EXPORTED
+ *        ("saved copy").  The copy stays.
+ *
+ * @param wsi     The HTTP connection (the route's login and origin checked)
+ * @param session The logged-in user's login
+ * @return 0 while the file is sent, else the connection's close code
+ */
+int webui_memory_export_saved_serve(struct lws *wsi, const auth_session_t *session);
 
 /**
  * @brief Free an upload the connection closed on

@@ -34,6 +34,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "memory/memory_db_import.h"
 #include "memory/memory_import.h"
@@ -85,6 +86,12 @@ typedef struct {
    /** The file's own tags, confidence and origins are kept (as_in_file, for a
     *  JSON file; text carries none). */
    bool trust;
+   /** Putting the saved copy back: every row goes in as the store held it,
+    *  tidied by no import rule (no repeats within the file, no one-at-a-time
+    *  rule, no unused entities, alias links as written); only the store's own
+    *  unique keys (an entity's name, the user's own entity, an open relation,
+    *  a preference's category) and forget records made since decide a row. */
+   bool as_stored;
    /** The trust switch was asked for and not applied: more rows read like
     *  instructions than a report lists (they can't all be shown). */
    bool trust_withheld;
@@ -101,6 +108,15 @@ typedef struct {
    struct memory_import_forget *forgets; /**< sorted by fold */
    int64_t *forget_ids;                  /**< in the same order */
    int n_forgets;
+   /** A Replace's database session while its transaction is open (NULL
+    *  otherwise): every write runs in it. */
+   memory_db_import_session_t *session;
+   memory_replace_counts_t removes; /**< a Replace: what is (was) there */
+   bool replaced;                   /**< a Replace committed */
+   bool saved;                      /**< its copy of what was there is in place */
+   /** A Replace's preview: when the copy it would replace was saved; after it,
+    *  when its own was (0: none). */
+   time_t copy_at;
    int applied; /**< rows decided before the import stopped (n when it didn't) */
    bool stopped;
    const char *error;
@@ -325,7 +341,8 @@ bool memory_import_is_dawn_text(const char *body, size_t len);
  * A superseded_by naming no fact of the file, or a cycle, makes the row
  * invalid; an alias_of naming an alias goes to the one it names, deeper (or
  * a cycle) leaves no link; the first entity marked as the user is the
- * user, and its alias_of is ignored.  A relation or contact naming an entity
+ * user, and its alias_of is ignored (kept when a saved copy is put back).  A
+ * relation or contact naming an entity
  * the file hasn't is detached.
  *
  * @param imp The import
@@ -338,6 +355,9 @@ bool memory_import_plan_refs(memory_import_state_t *imp);
  *        (row->first): a fact's text (a history fact's under the same
  *        keeper), a preference's category, an entity's canonical name, a
  *        summary's time and text, a contact's entity, field and value
+ *
+ * Putting the saved copy back (as_stored), only an entity's canonical name
+ * and a preference's category: keys the store holds unique.
  *
  * @param imp The import
  * @return false when out of memory
@@ -383,6 +403,8 @@ void memory_import_set_roots(memory_import_state_t *imp,
  * @brief Relations [@p from, @p to) made ready once entities and facts are
  *        decided: references to local ids, detached and forgotten ones
  *        decided, a filter-marked fact's tag carried, ordinals among equal keys
+ *        (a one-at-a-time relation's class first not set when putting the
+ *        saved copy back)
  *
  * @param imp  The import
  * @param from First row
@@ -394,7 +416,8 @@ bool memory_import_plan_relations(memory_import_state_t *imp, int from, int to);
 /**
  * @brief Contacts [@p from, @p to) once entities are decided: each later one
  *        with an earlier one's local entity, field and value (case aside) is
- *        decided by it (two entities of the file may be one here)
+ *        decided by it (two entities of the file may be one here); none when
+ *        putting the saved copy back
  *
  * @param imp  The import
  * @param from First row
@@ -407,10 +430,12 @@ bool memory_import_plan_contacts(memory_import_state_t *imp, int from, int to);
  * @brief A preview: entities it would add that nothing it adds names, which
  *        a commit removes again (unused)
  *
- * @param imp The import
+ * @param imp  The import
+ * @param kept Per row, an entity a commit keeps whatever names it: one a
+ *             Replace gives a photo (NULL: none)
  * @return false when out of memory
  */
-bool memory_import_predict_unused(memory_import_state_t *imp);
+bool memory_import_predict_unused(memory_import_state_t *imp, const bool *kept);
 
 /* memory_import_report.c */
 

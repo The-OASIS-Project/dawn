@@ -71,8 +71,8 @@ typedef struct {
 
 /**
  * @brief Insert one fact with its normalized hash, its keyword-index entry and
- *        its source, in a savepoint of its own (inside the caller's
- *        transaction, or alone)
+ *        its source, atomically: in the caller's transaction, or in a
+ *        savepoint of its own when there is none
  *
  * The ids @p row gives (subject_entity_id, superseded_by) must be rows of
  * @p user_id: the helper does not check.  memory_facts has no unique index, so
@@ -259,6 +259,27 @@ int memory_db_internal_alias_link_locked(int user_id,
                                          int64_t *link_id_out);
 
 /**
+ * @brief Entity @p source_id made an alias of @p target_id as given, with its
+ *        audit row, inside the caller's transaction
+ *
+ * As memory_db_internal_alias_link_locked, but neither redirected to the
+ * entity @p target_id names nor refused when the source has aliases of its
+ * own: putting a saved copy back links its entities as the store held them.
+ * Caller holds the lock.
+ *
+ * @param user_id   Owner of both entities
+ * @param source_id The entity that becomes an alias
+ * @param target_id The entity it is linked to
+ * @param reason    Why, for the audit row (non-NULL)
+ * @return MEMORY_DB_SUCCESS, MEMORY_DB_NOT_FOUND (either entity not the
+ *         user's) or MEMORY_DB_FAILURE
+ */
+int memory_db_internal_alias_link_as_stored_locked(int user_id,
+                                                   int64_t source_id,
+                                                   int64_t target_id,
+                                                   const char *reason);
+
+/**
  * @brief Make an entity the user's own (is_user_self)
  *
  * Only a row that isn't already and isn't an alias, and only while the user
@@ -277,6 +298,16 @@ int memory_db_internal_fact_find_similar_locked(int user_id,
                                                 memory_fact_t *out_facts,
                                                 int max_facts,
                                                 int *count_out);
+
+/* memory_db_entity_delete_orphans with the lock held (no cache dropped). */
+int memory_db_internal_entity_delete_orphans_locked(int user_id,
+                                                    const int64_t *ids,
+                                                    int n,
+                                                    int *deleted_out);
+
+/* memory_db_delete_user_memories_ex's deletes inside the caller's
+ * transaction (no cache dropped).  Caller holds the lock. */
+int memory_db_internal_delete_user_memories_locked(int user_id, unsigned flags);
 
 /* Remove a fact's keyword-index (FTS5) entry.  Needs the stems it was indexed
  * with (stem the fact text outside the lock).  Caller must hold AUTH_DB_LOCK.

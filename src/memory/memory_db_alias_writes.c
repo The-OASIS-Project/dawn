@@ -277,7 +277,8 @@ bool memory_alias_internal_should_swap(int user_id,
 }
 
 /* memory_db_internal_alias_link_locked, with the entity linked to (the
- * target, or the entity it names) into *target_out. */
+ * target, or the entity it names) into *target_out; @p as_stored links the
+ * two as given (memory_db_internal_alias_link_as_stored_locked). */
 static int alias_link_locked(int user_id,
                              int64_t source_id,
                              int64_t target_id,
@@ -285,7 +286,8 @@ static int alias_link_locked(int user_id,
                              float composite_score,
                              const char *evidence_json,
                              int64_t *link_id_out,
-                             int64_t *target_out) {
+                             int64_t *target_out,
+                             bool as_stored) {
    if (link_id_out)
       *link_id_out = 0;
    *target_out = target_id;
@@ -305,7 +307,7 @@ static int alias_link_locked(int user_id,
       return rc;
    /* A target that is itself an alias: link to the entity it names, so a
     * class stays one level deep (an alias of an alias names nothing). */
-   if (tgt_canon > 0 && tgt_canon != source_id) {
+   if (!as_stored && tgt_canon > 0 && tgt_canon != source_id) {
       target_id = tgt_canon;
       rc = memory_alias_internal_load_entity_full_locked(user_id, target_id, &tgt, &tgt_canon,
                                                          NULL);
@@ -315,7 +317,7 @@ static int alias_link_locked(int user_id,
 
    /* Refuse to link if the source already has aliases pointing at it (it's
     * canonical for an equivalence class) — would orphan its dependents. */
-   {
+   if (!as_stored) {
       sqlite3_stmt *chk = NULL;
       if (sqlite3_prepare_v2(s_db.db,
                              "SELECT 1 FROM memory_entities WHERE user_id = ? AND "
@@ -423,7 +425,16 @@ int memory_db_internal_alias_link_locked(int user_id,
                                          int64_t *link_id_out) {
    int64_t linked_to = 0;
    return alias_link_locked(user_id, source_id, target_id, reason, composite_score, evidence_json,
-                            link_id_out, &linked_to);
+                            link_id_out, &linked_to, false);
+}
+
+int memory_db_internal_alias_link_as_stored_locked(int user_id,
+                                                   int64_t source_id,
+                                                   int64_t target_id,
+                                                   const char *reason) {
+   int64_t linked_to = 0;
+   return alias_link_locked(user_id, source_id, target_id, reason, -1.0f, NULL, NULL, &linked_to,
+                            true);
 }
 
 int memory_db_entity_alias_link(int user_id,
@@ -460,7 +471,7 @@ int memory_db_entity_alias_link(int user_id,
    }
    int64_t link_id = 0;
    int result_rc = alias_link_locked(user_id, source_id, target_id, reason, composite_score,
-                                     evidence_json, &link_id, &target_id);
+                                     evidence_json, &link_id, &target_id, false);
    if (auth_db_txn_end_locked(result_rc == MEMORY_DB_SUCCESS ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE,
                               "memory_db_alias: link") != AUTH_DB_SUCCESS &&
        result_rc == MEMORY_DB_SUCCESS) {

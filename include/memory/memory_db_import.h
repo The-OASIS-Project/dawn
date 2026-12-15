@@ -141,8 +141,12 @@ typedef struct {
    int64_t last_seen;
    int mention_count;
    bool is_self; /**< the file's own "you" (the first one marked) */
-   /** The entity row it is an alias of, flattened to one level (NULL: none). */
+   /** The entity row it is an alias of, flattened to one level; putting a
+    *  saved copy back, the one it names (NULL: none, or a cycle). */
    const memory_db_import_row_t *alias_of;
+   /** Putting a saved copy back: the image the entity had (NULL: none); given
+    *  back when the user still has that image. */
+   const char *photo;
 
    /* Out */
    int64_t root_id;    /**< its alias class's canonical row (local id) */
@@ -248,10 +252,23 @@ static inline const memory_db_import_row_t *memory_import_fact_root(
    return row->first ? row->first : row;
 }
 
+/** A Replace's hold of the database (memory_db_replace_begin): the lock and
+ *  one transaction, owned from begin to end. */
+typedef struct memory_db_import_session memory_db_import_session_t;
+
 /** How memory_db_import_rows() treats a chunk. */
 typedef struct {
    bool commit;            /**< write (false: decide only, as a preview) */
    bool restore_forgotten; /**< insert rows naming a forget record, and delete those records */
+   /** Match nothing in the store (a Replace: it is emptied first, so only the
+    *  file's own repeats, forget records, expiry and retention decide), so a
+    *  preview decides as its commit does. */
+   bool assume_empty;
+   /** Run inside this session (its lock and transaction; none of the call's
+    *  own); NULL: the call takes the lock and, on commit, a transaction.  The
+    *  database mutex isn't recursive: inside a session only the _locked
+    *  helpers run, never a function that takes the lock itself. */
+   memory_db_import_session_t *session;
    /** Rows to be added in a preview get local id -(index + 1): the index of
     *  the chunk's first row in the caller's whole list. */
    int first_index;
@@ -279,7 +296,7 @@ typedef struct {
  * restore_forgotten a forgotten row's forget records go with its insert.
  * Every id a row is written with is a local_id this import set (a row of
  * this user), never an id from the file.  Takes the database lock: call with
- * none held.
+ * none held (with a session: the session's, held).
  *
  * @param user_id Owner
  * @param opts    Commit or preview, and whether forgotten rows come back
@@ -303,37 +320,177 @@ int memory_db_import_rows(int user_id,
  * refused is left out and the rest go on.
  *
  * @param user_id   Owner
+ * @param session   A Replace's session to run in, or NULL (its own lock and
+ *                  transaction)
  * @param pairs     (source, target) local ids
  * @param n         How many
+ * @param as_stored Link each pair as given (putting a saved copy back:
+ *                  memory_db_internal_alias_link_as_stored_locked)
  * @param linked    Receives, per pair, whether it was linked (non-NULL, n long)
  * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE (nothing linked)
  */
-int memory_db_import_alias_links(int user_id, const int64_t (*pairs)[2], int n, bool *linked);
+int memory_db_import_alias_links(int user_id,
+                                 memory_db_import_session_t *session,
+                                 const int64_t (*pairs)[2],
+                                 int n,
+                                 bool as_stored,
+                                 bool *linked);
 
 /**
  * @brief Point facts this import added at the facts they were merged from
  *
  * Each pair is (fact, merged from), both local ids of @p user_id's rows this
  * import matched or added; a fact that already names one is left as it is.
- * One transaction.
+ * One transaction (or the session's).
  *
  * @param user_id Owner
+ * @param session A Replace's session to run in, or NULL
  * @param pairs   (fact, merged from) local ids
  * @param n       How many
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE (nothing written)
  */
-int memory_db_import_fact_links(int user_id, const int64_t (*pairs)[2], int n);
+int memory_db_import_fact_links(int user_id,
+                                memory_db_import_session_t *session,
+                                const int64_t (*pairs)[2],
+                                int n);
 
 /**
- * @brief Which of @p ids are rows of @p user_id's entities
+ * @brief Remove the entities of @p ids (this import added them) that nothing
+ *        names, as memory_db_entity_delete_orphans does, and say which are
+ *        still there
  *
  * @param user_id Owner
+ * @param session A Replace's session to run in, or NULL
  * @param ids     Entity ids
  * @param n       How many
- * @param exists  Receives, per id, whether it is there (non-NULL, n long)
+ * @param exists  Receives, per id, whether it is still there (non-NULL, n long)
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE (*exists all true)
+ */
+int memory_db_import_remove_unused(int user_id,
+                                   memory_db_import_session_t *session,
+                                   const int64_t *ids,
+                                   int n,
+                                   bool *exists);
+
+/** What a Replace removes: the user's rows of each kind. */
+typedef struct {
+   int facts; /**< current ones (history and note glosses aside) */
+   int preferences;
+   int entities;
+   int relations;
+   int summaries;
+   int contacts;
+} memory_replace_counts_t;
+
+/**
+ * @brief The rows a Replace of @p user_id's memory would remove now (a
+ *        preview's count)
+ *
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
  */
-int memory_db_import_entities_exist(int user_id, const int64_t *ids, int n, bool *exists);
+int memory_db_replace_counts(int user_id, memory_replace_counts_t *out);
+
+struct memory_export_snapshot;
+
+/**
+ * @brief Start a Replace: take the lock, begin a transaction, read what is
+ *        there and delete it
+ *
+ * In this one hold: @p removes counted, @p before snapshotted (the copy to
+ * save), the entities' photos kept by canonical name, then every memory row of
+ * the user deleted (memory_db_delete_user_memories_ex, keeping the forget
+ * records and the conversations' extraction marks).  Nothing stored between
+ * the read and the delete can be missed: they are one hold.  On success the
+ * session owns the lock and the transaction until memory_db_replace_end; the
+ * import runs inside it (memory_db_import_opts_t.session).  Call with no lock
+ * held; while the session lasts, every other user of the database waits.
+ *
+ * @param user_id Owner
+ * @param before  Receives the snapshot of what was there (NULL: none taken;
+ *                free with memory_db_export_snapshot_free)
+ * @param removes Receives the rows removed (may be NULL)
+ * @param out     Receives the session
+ * @return MEMORY_DB_SUCCESS, or MEMORY_DB_FAILURE (nothing changed, no lock
+ *         held, *before empty)
+ */
+int memory_db_replace_begin(int user_id,
+                            struct memory_export_snapshot *before,
+                            memory_replace_counts_t *removes,
+                            memory_db_import_session_t **out);
+
+/**
+ * @brief A Replace's preview: which added entities its commit would give a
+ *        photo (and so never remove as unused): the store has a pictured
+ *        entity of that canonical name, or @p photo names an image of the
+ *        user's that is still there
+ *
+ * @param user_id   Owner
+ * @param canonical Each entity's canonical name
+ * @param photo     Each one's photo id from a saved copy put back (or NULL)
+ * @param n         How many
+ * @param out       Receives, per entity, whether it gets a photo
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_replace_pictured(int user_id,
+                               const char *const *canonical,
+                               const char *const *photo,
+                               int n,
+                               bool *out);
+
+/**
+ * @brief Mark, in @p s's transaction, the copy this Replace saves: the user's
+ *        copy mark is @p token once (and only if) the Replace commits, so a
+ *        start after a stop knows which saved copy is a committed Replace's
+ *        (memory_export_saved_recover)
+ *
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_replace_mark_copy(memory_db_import_session_t *s, const char *token);
+
+/**
+ * @brief The user's committed copy mark into @p token ("" when none)
+ *
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE (token "")
+ */
+int memory_db_replace_copy_mark(int user_id, char *token, size_t size);
+
+/**
+ * @brief Remove @p user_id's copy mark (0: every user's)
+ *
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_replace_clear_marks(int user_id);
+
+/**
+ * @brief Whether SQLite ended @p s's transaction (and undid it): every write
+ *        after that would commit on its own, so the Replace must stop
+ *
+ * @param s The session (NULL: none, never lost)
+ * @return true when the transaction is gone
+ */
+bool memory_db_import_session_lost(const memory_db_import_session_t *s);
+
+/**
+ * @brief Give each entity the import made the photo the store's entity of the
+ *        same canonical name had (inside the session)
+ *
+ * @param s       The session
+ * @param carried Receives how many were carried
+ * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
+ */
+int memory_db_replace_photos(memory_db_import_session_t *s, int *carried);
+
+/**
+ * @brief End a Replace: commit (or, @p commit false, roll back to the store as
+ *        it was), release the lock, free the session
+ *
+ * @param s       The session (freed)
+ * @param commit  Keep what the session did
+ * @param held_ms Receives how long the lock was held, begin to end (may be NULL)
+ * @return MEMORY_DB_SUCCESS when it committed; MEMORY_DB_FAILURE when it was
+ *         rolled back (asked, or the commit failed: the store is as it was)
+ */
+int memory_db_replace_end(memory_db_import_session_t *s, bool commit, int64_t *held_ms);
 
 /** A forget record as the import reads it: its whole text. */
 typedef struct {

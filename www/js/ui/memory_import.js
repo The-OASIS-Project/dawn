@@ -46,6 +46,12 @@
        * ones its preview echoed. */
       includeForgotten: false,
       asInFile: false,
+      /* A complete DAWN export chosen (version 2): Replace is offered, and
+       * replace says whether the next preview is one. */
+      completeExport: false,
+      replace: false,
+      done: false, // an import has run (the dialog shows its result)
+      replaceOut: false, // a Replace or a put back is out: the dialog stays open
       switchMoved: null, // the id of the switch whose move asked for a preview again, else null
       maxBytes: DEFAULT_MAX_BYTES,
    };
@@ -65,7 +71,7 @@
    let importFocusTrapCleanup = null;
 
    /* Injected at init() time — references to parent module helpers (the
-    * post-import refresh path). */
+    * post-import refresh path, and the stats request for the copy's line). */
    let ctx = null;
 
    /* =============================================================================
@@ -199,9 +205,10 @@
 
    function openImportModal() {
       const modal = byId('memory-import-modal');
-      if (!modal) return;
+      if (!modal || importState.replaceOut) return; /* open, and waiting for a Replace */
       modal.classList.remove('hidden');
       resetImportState();
+      requestStats(); /* the copy's line as it is now (a Replace may have ended unseen) */
       /* Focus the textarea for immediate input.  Defer via
        * setTimeout(0) so the .hidden-removed visibility transition
        * settles before focus moves — consistent with the same
@@ -232,9 +239,12 @@
       }
    }
 
-   /* Close the dialog.  A commit still running keeps going: its result
-    * refreshes the list and comes as a toast (myCommits). */
+   /* Close the dialog.  An import still running keeps going: its result
+    * refreshes the list and comes as a toast (myCommits).  Not while a Replace
+    * or a put back is out (a few seconds): the dialog stays for its result. */
    function closeImportModal() {
+      /* A Replace or a put back runs a few seconds: its result is shown here. */
+      if (importState.replaceOut) return;
       const modal = byId('memory-import-modal');
       if (modal) modal.classList.add('hidden');
       resetImportState();
@@ -268,6 +278,8 @@
       const line = byId('memory-import-status');
       if (!line) return;
       line.textContent = text || '';
+      /* Progress is read out politely; an error interrupts. */
+      line.setAttribute('role', isError ? 'alert' : 'status');
       line.classList.toggle('error', !!isError);
       line.classList.toggle('hidden', !text);
    }
@@ -280,6 +292,27 @@
    function stopWaiting() {
       clearTimers();
       importState.waiting = null;
+      setReplaceOut(false);
+   }
+
+   /* A Replace or a put back is out (its POST, then its result): the entry
+    * view is frozen, so nothing can change or post what the dialog waits for,
+    * until the result, the give-up timer, a failed start or a disconnect. */
+   function setReplaceOut(out) {
+      importState.replaceOut = out;
+      ['memory-import-text', 'memory-import-file-input', 'memory-import-change'].forEach((id) => {
+         const input = byId(id);
+         if (input) input.disabled = out;
+      });
+      document.querySelectorAll('.memory-import-tab').forEach((tab) => (tab.disabled = out));
+      byId('memory-import-dropzone')?.classList.toggle('disabled', out);
+      if (out) setButton('memory-import-preview-btn', { disabled: true });
+      syncMode(); /* the mode radios follow busy() */
+   }
+
+   /* The Add / Replace choice and the copy's line (memory_import_replace.js). */
+   function syncMode() {
+      if (window.DawnMemoryImportReplace) DawnMemoryImportReplace.syncMode();
    }
 
    function resetImportState() {
@@ -293,7 +326,10 @@
       importState.previewData = null;
       importState.includeForgotten = false;
       importState.asInFile = false;
+      importState.completeExport = false;
+      importState.replace = false;
       importState.switchMoved = null;
+      syncMode();
 
       const textArea = byId('memory-import-text');
       if (textArea) textArea.value = '';
@@ -321,11 +357,14 @@
 
    /* The Cancel button is Done, styled primary, once an import has run. */
    function setDone(done) {
+      importState.done = done;
       const btn = byId('memory-import-cancel');
-      if (!btn) return;
-      btn.textContent = done ? 'Done' : 'Cancel';
-      btn.classList.toggle('btn-primary', done);
-      btn.classList.toggle('btn-link', !done);
+      if (btn) {
+         btn.textContent = done ? 'Done' : 'Cancel';
+         btn.classList.toggle('btn-primary', done);
+         btn.classList.toggle('btn-link', !done);
+      }
+      syncMode();
    }
 
    function switchPanels(source) {
@@ -346,6 +385,11 @@
       if (chosen) chosen.classList.add('hidden');
       const preview = byId('memory-import-preview');
       if (preview) preview.classList.add('hidden');
+      syncMode();
+   }
+
+   function inEntryView() {
+      return !!byId('memory-import-preview')?.classList.contains('hidden');
    }
 
    /* The report view: the source named in one line (Change goes back). */
@@ -376,7 +420,7 @@
       importState.previewData = null;
       importState.previewBody = null;
       importState.includeForgotten = false;
-      importState.asInFile = false;
+      importState.asInFile = importState.replace; /* kept as written by default for Replace */
       showEntryView();
       showStatus('');
       setButton('memory-import-preview-btn', { hidden: false, text: 'Preview' });
@@ -386,14 +430,22 @@
    }
 
    function switchImportSource(source) {
+      if (importState.replaceOut) return;
       importState.source = source;
+      if (source !== 'file') {
+         importState.replace = false; /* a paste can only be added */
+         importState.asInFile = false;
+      }
+      syncMode();
       if (importTablist) importTablist.sync();
       switchPanels(source);
       onImportContentChanged();
    }
 
    function updateImportPreviewBtn() {
-      if (importState.source === 'paste') {
+      if (importState.replaceOut) {
+         setButton('memory-import-preview-btn', { disabled: true });
+      } else if (importState.source === 'paste') {
          const textArea = byId('memory-import-text');
          setButton('memory-import-preview-btn', {
             disabled: !textArea || textArea.value.trim().length < 3,
@@ -405,7 +457,7 @@
 
    /* A file chosen with the picker or dropped on the zone. */
    function selectFile(file) {
-      if (!file) return;
+      if (!file || importState.replaceOut) return;
       /* No size check here: the daemon states its cap (413 with max_bytes). */
       importState.file = file;
       const filenameEl = byId('memory-import-filename');
@@ -413,6 +465,7 @@
          filenameEl.textContent = file.name;
          filenameEl.classList.remove('hidden');
       }
+      if (window.DawnMemoryImportReplace) DawnMemoryImportReplace.onFileChosen(file);
       onImportContentChanged();
    }
 
@@ -466,6 +519,8 @@
          importState.switchMoved = null;
          importState.asInFile = !!p.as_in_file;
          importState.includeForgotten = !!p.include_forgotten;
+         importState.replace = !!p.replace && !p.replace.from_saved;
+         syncMode();
          const trust = byId('memory-import-as-in-file');
          if (trust) trust.checked = importState.asInFile;
          const forgotten = byId('memory-import-forgotten');
@@ -474,14 +529,18 @@
       setButton('memory-import-preview-btn', { text: 'Preview' });
       updateImportPreviewBtn();
       updateCommitButton();
+      document.querySelectorAll('.memory-import-put-back').forEach((b) => (b.disabled = false));
    }
 
    /* Post the import; the result comes as a memory_import frame.  An import
     * posts exactly the body and switches its preview was made from (as the
-    * preview echoed them); a preview again after a switch moved, the same body. */
-   async function postImport(commit, again) {
-      const body = commit || again ? importState.previewBody : importBody();
-      if (!body) return false;
+    * preview echoed them); a preview again after a switch moved, the same body.
+    * @p fromSaved: put back the copy a Replace kept (no body); @p progress: the
+    * status line while it is out. */
+   async function postImport(commit, again, fromSaved, progress) {
+      if (importState.replaceOut) return false; /* one Replace's result is waited for */
+      const body = fromSaved ? '' : commit || again ? importState.previewBody : importBody();
+      if (!body && !fromSaved) return false;
       const gen = importState.gen;
       if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) {
          showStatus('Not connected to DAWN; try again when the connection is back.', true);
@@ -491,11 +550,15 @@
       const shown = importState.previewData;
       const forgotten = commit ? !!shown?.include_forgotten : importState.includeForgotten;
       const trusted = commit ? !!shown?.as_in_file : importState.asInFile;
-      if (forgotten) params.set('forgotten', '1');
-      if (trusted) params.set('as_in_file', '1');
+      if (forgotten && !fromSaved) params.set('forgotten', '1');
+      if (trusted && !fromSaved) params.set('as_in_file', '1');
+      if (fromSaved) params.set('from', 'saved');
+      const replacing = fromSaved || (commit ? !!shown?.replace : importState.replace);
+      if (replacing) params.set('replace', '1');
 
-      showStatus('');
+      showStatus(progress || '');
       importState.posting = true;
+      setReplaceOut(commit && replacing); /* the dialog stays open for it */
       importState.early.clear();
       updateCommitButton(); /* the switch and Import stay off while this is out */
       let response;
@@ -511,6 +574,7 @@
          /* A newer request owns the posting flag and the status line by now. */
          if (gen !== importState.gen) return true;
          importState.posting = false;
+         setReplaceOut(false);
          showStatus('Could not reach DAWN; try again.', true);
          return false;
       }
@@ -525,6 +589,7 @@
       }
       importState.posting = false;
       if (!response.ok || !reply || !reply.import_id) {
+         setReplaceOut(false);
          importState.early.clear();
          let msg = reply?.error || 'The import could not start.';
          if (response.status === 413)
@@ -533,7 +598,8 @@
          return false;
       }
       if (commit) myCommits.add(reply.import_id);
-      startWaiting(reply.import_id, commit, gen, body);
+      startWaiting(reply.import_id, commit, gen, fromSaved ? null : body);
+      setReplaceOut(commit && replacing); /* the dialog stays open for it */
       /* The frame may have come before this reply; others are stale. */
       const early = importState.early.get(reply.import_id);
       importState.early.clear();
@@ -555,22 +621,29 @@
       if (box.id === 'memory-import-forgotten') importState.includeForgotten = !!box.checked;
       importState.switchMoved = box.id;
       importState.gen++;
-      showStatus('Checking the file again…', false);
       /* On a failure the report shown is still the last preview's, and
        * restoreButtons puts the switch back to match it. */
-      if (!(await postImport(false, true))) restoreButtons();
+      if (!(await postImport(false, true, false, 'Checking the file again…'))) restoreButtons();
    }
 
    async function handleImportCommit() {
-      if (!importState.previewData) return;
-      setButton('memory-import-commit-btn', { disabled: true, text: 'Importing...' });
-      if (!(await postImport(true))) restoreButtons();
+      const p = importState.previewData;
+      if (!p) return;
+      if (p.replace && !(await DawnMemoryImportReplace.confirmReplace(p))) return;
+      if (importState.previewData !== p || busy()) return; /* changed while asked */
+      setButton('memory-import-commit-btn', {
+         disabled: true,
+         text: p.replace ? 'Replacing...' : 'Importing...',
+      });
+      const progress = p.replace ? DawnMemoryImportReplace.progressText : '';
+      if (!(await postImport(true, false, false, progress))) restoreButtons();
    }
 
    /**
     * Reset to preview mode when content changes after a preview
     */
    function onImportContentChanged() {
+      if (importState.replaceOut) return; /* frozen until its result */
       importState.gen++; /* a reply to what was posted before is for other content */
       updateImportPreviewBtn();
       if (importState.waiting && !importState.waiting.commit) {
@@ -591,19 +664,34 @@
       }
    }
 
+   /* The memory stats, for the saved copy's line (answered to memory.js). */
+   function requestStats() {
+      if (ctx && typeof ctx.requestStats === 'function') ctx.requestStats();
+   }
+
+   /* The socket is back: with the dialog open, the copy's line is asked for
+    * again (a Replace may have ended while it was down). */
+   function onReconnect() {
+      if (modalOpen()) requestStats();
+   }
+
    /* The socket dropped: a frame for the import waited on can't come now. */
    function onDisconnect() {
       if (!busy()) return;
       /* A reply to a POST still out is for a result this socket may have
        * missed: drop it too. */
+      const replacing = importState.replaceOut;
       importState.gen++;
       stopWaiting();
       importState.posting = false;
       importState.early.clear();
       restoreButtons();
       showStatus(
-         'The connection dropped before the result came. Importing again is safe: ' +
-            "nothing that's here is added twice.",
+         replacing
+            ? 'The connection dropped while replacing. Open Import again to see whether it ' +
+                 'finished: the copy of what was there is listed there if it did.'
+            : 'The connection dropped before the result came. Importing again is safe: ' +
+                 "nothing that's here is added twice.",
          true
       );
    }
@@ -628,6 +716,7 @@
       const w = importState.waiting;
       const mine = myCommits.delete(id);
       if (mine) refreshList();
+      if (window.DawnMemoryImportReplace) DawnMemoryImportReplace.noteReport(payload);
       if (!w || w.id !== id || w.gen !== importState.gen || !modalOpen()) {
          if (importState.posting) {
             importState.early.set(id, payload);
@@ -666,11 +755,13 @@
        * trust): the next preview again starts from what is shown. */
       importState.asInFile = !!payload.as_in_file;
       importState.includeForgotten = !!payload.include_forgotten;
+      importState.replace = !!payload.replace;
       renderImportReport(payload, false);
       showReportView();
       setButton('memory-import-preview-btn', { hidden: true });
       setButton('memory-import-commit-btn', { hidden: false });
       updateCommitButton();
+      syncMode();
       const moved = importState.switchMoved ? byId(importState.switchMoved) : null;
       importState.switchMoved = null;
       if (moved) {
@@ -682,7 +773,7 @@
        * (the switch when the only thing to import is what was forgotten). */
       const added = DawnMemoryImportReport.changeTotal(payload);
       const next =
-         added > 0
+         added > 0 || payload.replace
             ? byId('memory-import-commit-btn')
             : forgottenTotal(payload) > 0
               ? byId('memory-import-forgotten')
@@ -705,6 +796,7 @@
          setButton('memory-import-commit-btn', { hidden: true });
       }
       setDone(true);
+      syncMode();
       const done = byId(payload.stopped ? 'memory-import-commit-btn' : 'memory-import-cancel');
       if (done) done.focus();
    }
@@ -717,8 +809,15 @@
       /* While a request is out nothing re-arms: one import with one set of options. */
       if (forgotten) forgotten.disabled = busy();
       if (trust) trust.disabled = busy();
+      syncMode();
       if (busy()) {
          setButton('memory-import-commit-btn', { disabled: true });
+         return;
+      }
+      byId('memory-import-commit-btn')?.classList.toggle('confirm-danger', !!p.replace);
+      if (p.replace) {
+         /* Replacing with what removes everything is still a choice to make. */
+         setButton('memory-import-commit-btn', { disabled: false, text: 'Replace My Memory' });
          return;
       }
       /* The preview's own counts: it was made with the switches shown. */
@@ -789,6 +888,15 @@
       if (textArea) textArea.addEventListener('input', onImportContentChanged);
       const changeBtn = byId('memory-import-change');
       if (changeBtn) changeBtn.addEventListener('click', changeSource);
+      if (window.DawnMemoryImportReplace) {
+         DawnMemoryImportReplace.attach({
+            state: () => importState,
+            busy,
+            inEntryView,
+            post: postImport,
+            restoreButtons,
+         });
+      }
       wireDropZone();
 
       // Help popup toggle
@@ -868,6 +976,8 @@
       handleImportFrame,
       /* The socket dropped (dawn.js): a result waited on can't arrive. */
       onDisconnect,
+      /* The socket is back, its session authenticated (dawn.js, once a connection). */
+      onReconnect,
       /* Opened from the memory popover's Import button (wired in init). */
       openImportModal,
    };

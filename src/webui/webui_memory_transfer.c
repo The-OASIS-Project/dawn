@@ -44,6 +44,7 @@
 
 #include "auth/auth_db.h"
 #include "config/dawn_config.h"
+#include "core/session_prefix.h"
 #include "dawn_error.h"
 #include "logging.h"
 #include "memory/memory_export.h"
@@ -64,6 +65,10 @@
 /* A query argument this route reads (commit=, format=, forgotten=,
  * as_in_file=) or a Content-Length: a few characters each. */
 #define SHORT_HEADER_MAX 32
+
+/* An import's audit details: its outcome and row counts (never a memory's
+ * text). */
+#define AUDIT_DETAILS_MAX 128
 
 /* First buffer for a body sent without a Content-Length. */
 #define UPLOAD_INITIAL_CAP (64u * 1024u)
@@ -131,11 +136,52 @@ static bool arg_is(struct lws *wsi, const char *name, const char *value) {
    return v && strcmp(v, value) == 0;
 }
 
+static int start_job(struct lws *wsi, memory_import_upload_t *up, bool claimed);
+
+/* POST .../import?from=saved: no body is read; the import puts back the copy
+ * the last Replace saved, read by the worker.  Under the user's memory-job
+ * slot (no Replace of theirs can be running), a copy a committed Replace left
+ * waiting is put in place first, so it is found; one that can't be is left to
+ * the worker, which says so. */
+static int start_saved(struct lws *wsi, const auth_session_t *session) {
+   const int user_id = session->user_id;
+   if (!webui_memory_job_claim(user_id)) {
+      return send_error(wsi, HTTP_STATUS_CONFLICT, ERR_BUSY);
+   }
+   if (memory_export_saved_settle(user_id) == SUCCESS && memory_export_saved_at(user_id) == 0) {
+      webui_memory_job_release(user_id);
+      return send_json(wsi, HTTP_STATUS_NOT_FOUND,
+                       "{\"success\":false,\"error\":\"" MEMORY_EXPORT_SAVED_NONE_TEXT "\"}");
+   }
+   memory_import_upload_t *up = calloc(1, sizeof(*up));
+   if (!up) {
+      webui_memory_job_release(user_id);
+      return send_error(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Out of memory");
+   }
+   up->user_id = user_id;
+   snprintf(up->username, sizeof(up->username), "%s", session->username);
+   snprintf(up->ip, sizeof(up->ip), "unknown");
+   lws_get_peer_simple(wsi, up->ip, sizeof(up->ip));
+   up->opts = (memory_import_opts_t){
+      .user_id = user_id,
+      .commit = arg_is(wsi, "commit=", "1"),
+      .include_forgotten = arg_is(wsi, "forgotten=", "1"),
+      .as_in_file = true,
+      .replace = true,
+      .from_saved = true,
+      .format = MEMORY_IMPORT_FORMAT_JSON,
+   };
+   return start_job(wsi, up, true);
+}
+
 int webui_memory_import_upload_start(struct lws *wsi,
                                      memory_import_upload_t **out,
                                      const auth_session_t *session) {
    const int user_id = session->user_id;
    *out = NULL;
+   if (arg_is(wsi, "from=", "saved")) {
+      return start_saved(wsi, session); /* no body */
+   }
    char cl[SHORT_HEADER_MAX];
    size_t expect = 0;
    if (lws_hdr_copy(wsi, cl, sizeof(cl), WSI_TOKEN_HTTP_CONTENT_LENGTH) > 0) {
@@ -169,6 +215,7 @@ int webui_memory_import_upload_start(struct lws *wsi,
    up->opts.commit = arg_is(wsi, "commit=", "1");
    up->opts.include_forgotten = arg_is(wsi, "forgotten=", "1");
    up->opts.as_in_file = arg_is(wsi, "as_in_file=", "1");
+   up->opts.replace = arg_is(wsi, "replace=", "1");
    up->opts.format = arg_is(wsi, "format=", "json")   ? MEMORY_IMPORT_FORMAT_JSON
                      : arg_is(wsi, "format=", "text") ? MEMORY_IMPORT_FORMAT_TEXT
                                                       : MEMORY_IMPORT_FORMAT_AUTO;
@@ -216,6 +263,21 @@ void webui_memory_import_upload_free(memory_import_upload_t *up) {
    }
 }
 
+/* The rows a Replace's report says it removed, all kinds together. */
+static int replace_removed(json_object *payload) {
+   json_object *rp = NULL;
+   json_object *removes = NULL;
+   int n = 0;
+   if (json_object_object_get_ex(payload, "replace", &rp) &&
+       json_object_object_get_ex(rp, "removes", &removes)) {
+      json_object_object_foreach(removes, key, val) {
+         (void)key;
+         n += json_object_get_int(val);
+      }
+   }
+   return n;
+}
+
 /* Whether a commit's run completed.  One that stopped part way was stopped by
  * a failed write or the daemon going down: no more work is started after it. */
 static bool import_completed(json_object *payload) {
@@ -231,6 +293,14 @@ static void *import_worker(void *arg) {
    json_object *payload = memory_import_run(&job->opts, job->body, job->len, &added);
    free(job->body);
    job->body = NULL;
+   const bool replaced = job->opts.replace && job->opts.commit && import_completed(payload);
+   if (replaced) {
+      /* Conversations still open were sent the old USER MEMORY: their next
+       * turn sends the new one.  Nothing is marked removed, so item lines
+       * already sent stay (for a file of the same store, the same memories
+       * under new ids).  Before the reply, as Delete All's. */
+      (void)session_withdraw_forgotten(user_id, true);
+   }
    int glosses = 0;
    if (job->opts.commit && import_completed(payload)) {
       /* Notes' memory glosses aren't in a file: any note without one gets it
@@ -256,10 +326,18 @@ static void *import_worker(void *arg) {
                         json_object_get_boolean(ok);
       const bool part = json_object_object_get_ex(payload, "stopped", &stopped) &&
                         json_object_get_boolean(stopped);
-      char details[64];
-      snprintf(details, sizeof(details), "%s, %d rows added",
-               done ? "complete" : (part ? "stopped" : "failed"), added);
-      auth_db_log_event("MEMORY_IMPORTED", job->username, job->ip, details);
+      char details[AUDIT_DETAILS_MAX];
+      if (job->opts.replace) {
+         snprintf(details, sizeof(details), "%s%s, %d rows removed, %d rows added",
+                  job->opts.from_saved ? "saved copy put back, " : "",
+                  done ? "complete" : "failed (nothing changed)",
+                  done ? replace_removed(payload) : 0, done ? added : 0);
+      } else {
+         snprintf(details, sizeof(details), "%s, %d rows added",
+                  done ? "complete" : (part ? "stopped" : "failed"), added);
+      }
+      auth_db_log_event(job->opts.replace ? "MEMORY_REPLACED" : "MEMORY_IMPORTED", job->username,
+                        job->ip, details);
    }
    json_object_object_add(payload, "import_id", json_object_new_int64(job->import_id));
    json_object_object_add(payload, "committed", json_object_new_boolean(job->opts.commit));
@@ -267,7 +345,7 @@ static void *import_worker(void *arg) {
    json_object *frame = json_object_new_object();
    json_object_object_add(frame, "type", json_object_new_string("memory_import"));
    json_object_object_add(frame, "payload", payload);
-   if (job->opts.commit && (added > 0 || glosses > 0)) {
+   if (job->opts.commit && (added > 0 || glosses > 0 || replaced)) {
       memory_graph_changed_notify(user_id);
    }
    webui_broadcast_json_to_user(user_id, frame, /*browsers_only=*/true);
@@ -286,7 +364,14 @@ int webui_memory_import_upload_complete(struct lws *wsi, memory_import_upload_t 
       webui_memory_import_upload_free(up);
       return send_error(wsi, HTTP_STATUS_BAD_REQUEST, "Empty file");
    }
-   if (!webui_memory_job_claim(up->user_id)) {
+   return start_job(wsi, up, false);
+}
+
+/* The user's memory-job slot claimed (unless the caller has, @p claimed) and
+ * the worker started on @p up (freed): 202 {import_id}, or 409 while another
+ * memory job of the user's runs. */
+static int start_job(struct lws *wsi, memory_import_upload_t *up, bool claimed) {
+   if (!claimed && !webui_memory_job_claim(up->user_id)) {
       OLOG_INFO("memory_import: user %d upload refused: busy (%zu bytes)", up->user_id, up->len);
       webui_memory_import_upload_free(up);
       return send_error(wsi, HTTP_STATUS_CONFLICT, ERR_BUSY);
@@ -340,20 +425,20 @@ static struct timespec mono_now(void) {
 }
 
 /* The download's extra headers into @p out: the security headers, no caching,
- * and the attachment named with today's date.  Their length, or 0. */
-static int export_headers(char *out, size_t size, bool text) {
+ * and the attachment named "dawn-memory-<@p what>YYYY-MM-DD" with @p when's
+ * date.  Their length, or 0. */
+static int export_headers(char *out, size_t size, bool text, const char *what, time_t when) {
    char date[sizeof("YYYY-MM-DD")];
-   const time_t now = time(NULL);
    struct tm tm;
-   if (!localtime_r(&now, &tm) || strftime(date, sizeof(date), "%Y-%m-%d", &tm) == 0) {
+   if (!localtime_r(&when, &tm) || strftime(date, sizeof(date), "%Y-%m-%d", &tm) == 0) {
       snprintf(date, sizeof(date), "export");
    }
    int sec_len = 0;
    const char *sec = webui_get_static_security_headers(&sec_len);
    const int len = snprintf(out, size,
                             "%.*sCache-Control: no-store\r\n"
-                            "Content-Disposition: attachment; filename=\"dawn-memory-%s.%s\"\r\n",
-                            sec_len, sec, date, text ? "txt" : "json");
+                            "Content-Disposition: attachment; filename=\"dawn-memory-%s%s.%s\"\r\n",
+                            sec_len, sec, what, date, text ? "txt" : "json");
    return len > 0 && (size_t)len < size ? len : 0;
 }
 
@@ -414,7 +499,7 @@ int webui_memory_export_serve(struct lws *wsi, const auth_session_t *session) {
                              "again.\"}");
    }
    char headers[EXPORT_HEADERS_MAX];
-   const int len = export_headers(headers, sizeof(headers), text);
+   const int len = export_headers(headers, sizeof(headers), text, "", time(NULL));
    const int n = len > 0
                      ? lws_serve_http_file(wsi, path,
                                            text ? "text/plain; charset=utf-8" : "application/json",
@@ -430,6 +515,30 @@ int webui_memory_export_serve(struct lws *wsi, const auth_session_t *session) {
    char ip[AUTH_IP_MAX] = "unknown";
    lws_get_peer_simple(wsi, ip, sizeof(ip));
    auth_db_log_event("MEMORY_EXPORTED", session->username, ip, text ? "text" : "json");
+   if (n > 0 && lws_http_transaction_completed(wsi)) {
+      return LWS_CLOSE_CONNECTION;
+   }
+   return 0;
+}
+
+int webui_memory_export_saved_serve(struct lws *wsi, const auth_session_t *session) {
+   char path[CONFIG_PATH_MAX + NAME_MAX];
+   const time_t saved_at = memory_export_saved_at(session->user_id);
+   if (saved_at == 0 || !memory_export_saved_path(session->user_id, path, sizeof(path))) {
+      return send_json(wsi, HTTP_STATUS_NOT_FOUND,
+                       "{\"success\":false,\"error\":\"There is no saved copy.\"}");
+   }
+   char headers[EXPORT_HEADERS_MAX];
+   const int len = export_headers(headers, sizeof(headers), false, "before-replace-", saved_at);
+   /* The copy stays: it is put back from, until it is replaced or ages out. */
+   const int n = len > 0 ? lws_serve_http_file(wsi, path, "application/json", headers, len) : -1;
+   if (n < 0) {
+      OLOG_ERROR("WebUI: user %d's saved memory copy couldn't be served", session->user_id);
+      return LWS_CLOSE_CONNECTION;
+   }
+   char ip[AUTH_IP_MAX] = "unknown";
+   lws_get_peer_simple(wsi, ip, sizeof(ip));
+   auth_db_log_event("MEMORY_EXPORTED", session->username, ip, "saved copy");
    if (n > 0 && lws_http_transaction_completed(wsi)) {
       return LWS_CLOSE_CONNECTION;
    }

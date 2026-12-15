@@ -130,7 +130,8 @@ static const char SUMMARIES_SQL[] =
     "WHERE user_id = ?1 AND created_at >= ?2 ORDER BY created_at, id";
 static const char ENTITIES_SQL[] =
     "SELECT id, name, entity_type, first_seen, COALESCE(last_seen, 0), "
-    "COALESCE(mention_count, 1), COALESCE(canonical_id, 0), is_user_self FROM memory_entities "
+    "COALESCE(mention_count, 1), COALESCE(canonical_id, 0), is_user_self, photo_id "
+    "FROM memory_entities "
     "WHERE user_id = ?1 ORDER BY id";
 static const char RELATIONS_SQL[] =
     "SELECT subject_entity_id, relation, COALESCE(object_entity_id, 0), object_value, "
@@ -213,6 +214,7 @@ static bool read_entity(memory_export_snapshot_t *s, sqlite3_stmt *st, int *cap)
    e->mention_count = sqlite3_column_int(st, 5);
    e->alias_of = sqlite3_column_int64(st, 6);
    e->is_user_self = sqlite3_column_int(st, 7);
+   e->photo_id = col_text(s, st, 8, true, &ok);
    s->entity_count += ok;
    return ok;
 }
@@ -259,7 +261,7 @@ typedef bool (*read_row_fn)(memory_export_snapshot_t *s, sqlite3_stmt *st, int *
 
 /* The oldest summary the store keeps: the nightly prune deletes older ones
  * (memory_db_prune_old_summaries) and an import skips them as too old. */
-static int64_t summary_cutoff(void) {
+int64_t memory_db_export_summary_cutoff(void) {
    const int days = g_config.memory.summary_retention_days;
    return days > 0 ? (int64_t)time(NULL) - (int64_t)days * SUMMARY_DAY_SECONDS : 0;
 }
@@ -473,25 +475,45 @@ void memory_db_export_snapshot_free(memory_export_snapshot_t *s) {
    memset(s, 0, sizeof(*s));
 }
 
-int memory_db_export_snapshot(int user_id, memory_export_snapshot_t *out) {
-   memset(out, 0, sizeof(*out));
-   if (user_id <= 0) {
-      return MEMORY_DB_FAILURE;
-   }
-   AUTH_DB_LOCK_OR_FAIL();
-   const bool read = read_table_locked(out, ENTITIES_SQL, user_id, 0, read_entity) &&
-                     read_table_locked(out, FACTS_SQL, user_id, memory_db_fact_expiry_cutoff(),
-                                       read_fact) &&
-                     read_table_locked(out, PREFS_SQL, user_id, 0, read_pref) &&
-                     read_table_locked(out, SUMMARIES_SQL, user_id, summary_cutoff(),
-                                       read_summary) &&
-                     read_table_locked(out, RELATIONS_SQL, user_id, 0, read_relation) &&
-                     read_table_locked(out, CONTACTS_SQL, user_id, 0, read_contact);
-   AUTH_DB_UNLOCK();
+/* The six tables read, facts past @p fact_cutoff (expires_at) left out.  The
+ * lock is held. */
+static bool read_all_locked(int user_id, memory_export_snapshot_t *out, int64_t fact_cutoff) {
+   return read_table_locked(out, ENTITIES_SQL, user_id, 0, read_entity) &&
+          read_table_locked(out, FACTS_SQL, user_id, fact_cutoff, read_fact) &&
+          read_table_locked(out, PREFS_SQL, user_id, 0, read_pref) &&
+          read_table_locked(out, SUMMARIES_SQL, user_id, memory_db_export_summary_cutoff(),
+                            read_summary) &&
+          read_table_locked(out, RELATIONS_SQL, user_id, 0, read_relation) &&
+          read_table_locked(out, CONTACTS_SQL, user_id, 0, read_contact);
+}
+
+/* What was read, settled; on a failure *out is freed (empty). */
+static int settle(int user_id, bool read, memory_export_snapshot_t *out) {
    if (!read || !settle_facts(out) || !settle_references(out)) {
       OLOG_ERROR("memory_db: reading user %d's memory to export failed", user_id);
       memory_db_export_snapshot_free(out);
       return MEMORY_DB_FAILURE;
    }
    return MEMORY_DB_SUCCESS;
+}
+
+int memory_db_export_snapshot(int user_id, memory_export_snapshot_t *out) {
+   memset(out, 0, sizeof(*out));
+   if (user_id <= 0) {
+      return MEMORY_DB_FAILURE;
+   }
+   AUTH_DB_LOCK_OR_FAIL();
+   const bool read = read_all_locked(user_id, out, memory_db_fact_expiry_cutoff());
+   AUTH_DB_UNLOCK();
+   return settle(user_id, read, out);
+}
+
+int memory_db_export_snapshot_locked(int user_id, memory_export_snapshot_t *out) {
+   memset(out, 0, sizeof(*out));
+   if (user_id <= 0) {
+      return MEMORY_DB_FAILURE;
+   }
+   /* Every fact the store still holds, expired ones too (hidden, not yet
+    * pruned): a Replace deletes them, so its copy keeps them. */
+   return settle(user_id, read_all_locked(user_id, out, 0), out);
 }

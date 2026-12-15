@@ -1253,7 +1253,44 @@ Format rules:
                   <span id="memory-import-chosen-name"></span>
                   <button id="memory-import-change" class="btn-link" type="button">Change</button>
                </div>
-               <p id="memory-import-status" class="memory-import-status hidden" role="alert"></p>
+               <div id="memory-import-mode" class="memory-import-mode hidden">
+                  <span id="memory-import-mode-label" class="persona-mode-label"
+                     >This file is a complete DAWN memory export. What do you want to do with
+                     it?</span
+                  >
+                  <div
+                     class="persona-mode-options"
+                     role="radiogroup"
+                     aria-labelledby="memory-import-mode-label"
+                  >
+                     <label class="persona-mode-option selected" for="memory-import-mode-add">
+                        <input
+                           type="radio"
+                           id="memory-import-mode-add"
+                           name="memory_import_mode"
+                           value="add"
+                           checked
+                        />
+                        <span class="mode-label">Add what's missing</span>
+                        <span class="mode-desc">Nothing already in your memory changes.</span>
+                     </label>
+                     <label class="persona-mode-option" for="memory-import-mode-replace">
+                        <input
+                           type="radio"
+                           id="memory-import-mode-replace"
+                           name="memory_import_mode"
+                           value="replace"
+                        />
+                        <span class="mode-label">Replace my memory with this file</span>
+                        <span id="memory-import-mode-replace-desc" class="mode-desc"
+                           >Everything in your memory now is removed and this file is put in its
+                           place.</span
+                        >
+                     </label>
+                  </div>
+               </div>
+               <div id="memory-import-saved" class="memory-import-saved hidden"></div>
+               <p id="memory-import-status" class="memory-import-status hidden" role="status"></p>
                <div id="memory-import-preview" class="hidden">
                   <div class="memory-import-summary" role="status" aria-live="polite"></div>
                   <div class="memory-import-list"></div>
@@ -3973,6 +4010,7 @@ token = "eyJ..."</pre
       <script defer src="/js/ui/export.js"></script>
       <script defer src="/js/ui/history.js"></script>
       <script defer src="/js/ui/memory_aliases.js"></script>
+      <script defer src="/js/ui/memory_import_replace.js"></script>
       <script defer src="/js/ui/memory_import_report.js"></script>
       <script defer src="/js/ui/memory_import.js"></script>
       <script defer src="/js/ui/memory_source.js"></script>
