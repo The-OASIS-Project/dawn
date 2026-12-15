@@ -1126,6 +1126,7 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_note_bridge.c
     src/memory/memory_context.c
     src/memory/memory_callback.c
+    src/memory/memory_summary_pointer.c
     src/memory/memory_callback_restore.c
     src/memory/memory_callback_forget.c
     src/memory/memory_extraction.c

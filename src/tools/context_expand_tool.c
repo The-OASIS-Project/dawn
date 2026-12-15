@@ -31,17 +31,30 @@
 #include <string.h>
 
 #include "auth/auth_db.h"
+#include "core/outside_kind.h"
+#include "core/outside_markers.h"
 #include "core/session_manager.h"
 #include "llm/llm_third_party.h"
 #include "llm/llm_tools.h"
 #include "logging.h"
 #include "tools/tool_registry.h"
+#include "utils/string_utils.h"
 #ifdef ENABLE_WEBUI
 #include "webui/webui_server.h"
 #endif
 
 #define EXPAND_TOKEN_BUDGET 4000
 #define EXPAND_CHAR_BUDGET (EXPAND_TOKEN_BUDGET * 4)
+/* Most rows one read returns.  A cap on rows, not on the span of ids: message
+ * ids are global, so one conversation's range spans other conversations' ids. */
+#define EXPAND_MAX_ROWS 500
+/* Room kept after the rows for the note a cut read ends with (its words and
+ * two ids of up to 19 digits), so the rows never crowd it out. */
+#define EXPAND_NOTE_MAX 192
+/* Ends a row cut short because it alone is longer than a read (a message
+ * carrying an attached document, a long report): a read always shows at least
+ * one row, so following the continuation notes always reaches the end. */
+#define EXPAND_CUT_MARK " [... message cut: too long to show whole]"
 
 /* Whether @p target is @p turn_conv or one it continues (following
  * continued_from up, as far as a continuation chain can go). */
@@ -155,10 +168,11 @@ static const tool_metadata_t context_expand_metadata = {
    .aliases = { NULL },
    .alias_count = 0,
 
-   .description = "Show the original messages a CONVERSATION SUMMARY block replaced. "
+   .description = "Show the original messages a CONVERSATION SUMMARY block replaced, or of a "
+                  "past conversation a recall or memory result points to. "
                   "Call it with no IDs for the latest summary's messages; use "
-                  "start_id/end_id for a range of message IDs, or node_id to drill down "
-                  "through earlier summaries.",
+                  "start_id/end_id (with conversation_id for another conversation) for a "
+                  "range of message IDs, or node_id to drill down through earlier summaries.",
    .params = context_expand_params,
    .param_count = TOOL_PARAM_COUNT(context_expand_params),
 
@@ -179,30 +193,67 @@ typedef struct {
    int offset;
    int capacity;
    int count;
+   int64_t last_id;   /* the last row shown: where a further read starts after */
+   bool rows_cut;     /* more rows than EXPAND_MAX_ROWS were in the range */
+   bool budget_cut;   /* a row didn't fit the output budget */
+   bool outside_row;  /* a row carries outside text DAWN marked (outside_markers.h) */
    const char *frame; /* a frame one of the rows was in (an email's first) */
 } expand_ctx_t;
 
+/* Whether stored row @p msg holds outside text by one of DAWN's markers: a
+ * document attached to the user's message, a background job's result, a
+ * device's relayed data (the live extraction scan's rules for a row). */
+static bool row_has_outside_marker(const conversation_message_t *msg) {
+   const char *text = msg->content;
+   if (text == NULL || strcmp(msg->role, "user") != 0) {
+      return false;
+   }
+   return strstr(text, OUTSIDE_MARKER_DOC_OPEN) != NULL ||
+          strncmp(text, OUTSIDE_MARKER_JOB_UPDATE, sizeof(OUTSIDE_MARKER_JOB_UPDATE) - 1) == 0 ||
+          strncmp(text, OUTSIDE_MARKER_DEVICE_DATA, sizeof(OUTSIDE_MARKER_DEVICE_DATA) - 1) == 0;
+}
+
 static int expand_message_cb(const conversation_message_t *msg, void *ctx) {
    expand_ctx_t *ec = (expand_ctx_t *)ctx;
-
-   int remaining = ec->capacity - ec->offset - 1;
-   if (remaining < 100)
+   /* The read asks for one row past the cap, to know whether any were left. */
+   if (ec->count >= EXPAND_MAX_ROWS) {
+      ec->rows_cut = true;
       return 1;
+   }
 
-   int written = snprintf(ec->buf + ec->offset, remaining, "[%s]: %s\n", msg->role,
+   int remaining = ec->capacity - EXPAND_NOTE_MAX - ec->offset - 1;
+   if (remaining < 100) {
+      ec->budget_cut = true;
+      return 1;
+   }
+
+   char *row = ec->buf + ec->offset;
+   int written = snprintf(row, remaining, "[%s]: %s\n", msg->role,
                           msg->content ? msg->content : "");
    if (written >= remaining) {
-      ec->buf[ec->offset] = '\0';
-      return 1;
+      if (ec->count > 0) {
+         row[0] = '\0'; /* the next read starts at this row, with the whole budget */
+         ec->budget_cut = true;
+         return 1;
+      }
+      /* The read's first row, longer than the whole budget: shown cut on a
+       * character, so the next read starts after it (a row after it finds no
+       * room and ends the read with the note naming where). */
+      row[remaining - (int)sizeof(EXPAND_CUT_MARK) - 1] = '\0';
+      utf8_trim_incomplete(row);
+      strcat(row, EXPAND_CUT_MARK "\n");
+      written = (int)strlen(row);
    }
    ec->offset += written;
    ec->count++;
+   ec->last_id = msg->id;
    /* A stored email or page: its frame lines are defused when this result is
     * neutralized, so the whole result goes in its frame instead. */
    const char *frame = llm_third_party_present(msg->content);
    if (frame && (!ec->frame || strcmp(frame, TOOL_FRAME_EMAIL) == 0)) {
       ec->frame = frame;
    }
+   ec->outside_row = ec->outside_row || row_has_outside_marker(msg);
    return 0;
 }
 
@@ -255,14 +306,11 @@ static char *context_expand_callback(const char *action, char *value, int *shoul
 
    /* Nothing named: the messages this conversation's summary replaced (the
     * CONVERSATION SUMMARY block carries no ids; its range is the latest
-    * summary's).  The output budget bounds it, not the span of ids (global and
+    * summary's).  The rows read are capped, not the span of ids (global and
     * sparse). */
-   bool latest_summary = false;
-   if (node_id <= 0 && start_id <= 0 && end_id <= 0) {
-      if (!latest_summary_range(&conv_id, &start_id, &end_id)) {
-         return strdup("This conversation has no summary to expand.");
-      }
-      latest_summary = true;
+   if (node_id <= 0 && start_id <= 0 && end_id <= 0 &&
+       !latest_summary_range(&conv_id, &start_id, &end_id)) {
+      return strdup("This conversation has no summary to expand.");
    }
 
    /* Node-based expansion: return the node's prior summary for multi-resolution drill-down */
@@ -350,8 +398,6 @@ static char *context_expand_callback(const char *action, char *value, int *shoul
                     "Error: start_id and end_id are required (positive integers).");
    if (end_id < start_id)
       return strdup(TOOL_RESULT_ERROR_MARK "Error: end_id must be >= start_id.");
-   if (!latest_summary && end_id - start_id > 500)
-      return strdup(TOOL_RESULT_ERROR_MARK "Error: range too large (max 500 messages).");
 
    int user_id = tool_get_current_user_id();
    if (user_id <= 0)
@@ -383,7 +429,7 @@ static char *context_expand_callback(const char *action, char *value, int *shoul
              (long long)start_id, (long long)end_id, (long long)conv_id, user_id);
 
    expand_ctx_t ec = { 0 };
-   ec.capacity = EXPAND_CHAR_BUDGET + 256;
+   ec.capacity = EXPAND_CHAR_BUDGET + 256 + EXPAND_NOTE_MAX;
    ec.buf = malloc(ec.capacity);
    if (!ec.buf)
       return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
@@ -400,7 +446,7 @@ static char *context_expand_callback(const char *action, char *value, int *shoul
    /* A private conversation's messages come back only into its own lineage
     * (private_readable); ownership is checked either way. */
    const bool include_private = private_readable(conv_id, turn_conv, user_id);
-   int rc = conv_db_get_messages_by_range(conv_id, user_id, start_id, end_id, /*max_rows=*/0,
+   int rc = conv_db_get_messages_by_range(conv_id, user_id, start_id, end_id, EXPAND_MAX_ROWS + 1,
                                           include_private, expand_message_cb, &ec);
 
    if (rc == AUTH_DB_FORBIDDEN) {
@@ -417,12 +463,32 @@ static char *context_expand_callback(const char *action, char *value, int *shoul
       return strdup("No messages found in the specified range.");
    }
 
-   if (ec.offset >= EXPAND_CHAR_BUDGET) {
+   /* The rows carry no ids, so a cut names the last one shown: the model's
+    * next read starts after it. */
+   if (ec.budget_cut || ec.rows_cut) {
       snprintf(ec.buf + ec.offset, ec.capacity - ec.offset,
-               "\n[... truncated at token budget, %d messages shown]", ec.count);
+               "\n[... %s: the first %d messages shown, the last of them id %lld; for more, "
+               "ask for a range starting at id %lld]",
+               ec.budget_cut ? "truncated at token budget" : "more messages in this range",
+               ec.count, (long long)ec.last_id, (long long)ec.last_id + 1);
    }
 
    OLOG_INFO("context_expand: returned %d messages (%d bytes)", ec.count, ec.offset);
+   /* Text others wrote can sit in these rows: a stored email or page (its own
+    * frame), or anything a conversation that read outside text quotes or
+    * paraphrased.  The whole result then goes in a frame, which also makes
+    * the turn's memory treat it as outside text.  Nothing is refused; a
+    * conversation that can't be judged (stored before the kind was recorded,
+    * or a failed read) is framed. */
+   if (!ec.frame) {
+      int conv_outside = OUTSIDE_NONE;
+      const bool clean = !ec.outside_row &&
+                         conv_db_get_outside(conv_id, user_id, &conv_outside) == AUTH_DB_SUCCESS &&
+                         outside_is_clean(conv_outside);
+      if (!clean) {
+         ec.frame = TOOL_FRAME_CONVERSATION;
+      }
+   }
    if (ec.frame) {
       llm_tools_result_third_party(ec.frame);
    }

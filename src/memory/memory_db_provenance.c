@@ -23,7 +23,8 @@
  * that return the source-conversation back-link recorded at extraction time.
  *
  * Privacy: each batch query JOINs `conversations c ON ... = c.id` and filters
- * `c.is_private = 0` in SQL, so private-conversation rows return
+ * `c.is_private = 0` and `c.user_id` (the row's owner: a conversation can be
+ * reassigned) in SQL, so a private or no-longer-owned source returns
  * out_conv_ids[i] = 0 in the output array.  The single-record path checks
  * privacy via `conv_db_is_private()` after the lock is released (auth_db
  * mutex is non-reentrant).
@@ -61,8 +62,8 @@
 
 /* The fixed SELECT/JOIN prefix and the closing ")" must fit alongside N IDs.
  * Measured with "memory_preferences" (longer than any table name read now):
- *   SELECT/JOIN/WHERE/AND ... ≈ 277 bytes; closing ")" + NUL ≈ 2 bytes.
- * Reserve 320 bytes (= 277 + 43 headroom) so a future variant that grows the
+ *   SELECT/JOIN/WHERE/AND ... ≈ 285 bytes; closing ")" + NUL ≈ 2 bytes.
+ * Reserve 320 bytes (= 285 + 35 headroom) so a future variant that grows the
  * format string by a few %s still fits.  If you change build_in_clause's
  * format string, re-measure and bump this if needed. */
 #define PROV_FIXED_OVERHEAD 320
@@ -162,11 +163,11 @@ static int build_in_clause(char *sql,
                       "%s.source_msg_id_start, %s.source_msg_id_end "
                       "FROM %s %s "
                       "JOIN conversations c ON %s.source_conversation_id = c.id "
-                      "WHERE %s.user_id = ? AND c.is_private = 0 "
+                      "WHERE %s.user_id = ? AND c.user_id = %s.user_id AND c.is_private = 0 "
                       "AND %s.source_conversation_id IS NOT NULL "
                       "AND %s.id IN (%lld",
                       tbl_alias, tbl_alias, tbl_alias, tbl_alias, tbl_name, tbl_alias, tbl_alias,
-                      tbl_alias, tbl_alias, tbl_alias, (long long)ids[0]);
+                      tbl_alias, tbl_alias, tbl_alias, tbl_alias, (long long)ids[0]);
    if (off < 0 || (size_t)off >= sql_size)
       return MEMORY_DB_FAILURE;
    for (int i = 1; i < n; i++) {

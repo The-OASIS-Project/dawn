@@ -80,8 +80,14 @@ Memory extraction happens at session end, not during conversation — zero laten
 - **memory_db_provenance.c/h**: Phase B provenance batch readers (May 2026)
    - Three batch source readers: `memory_db_facts_get_sources`, `_relations_get_sources`, `_summaries_get_sources`
    - Each returns parallel `conv_id` / `msg_id_start` / `msg_id_end` arrays for any positive N, auto-chunked at 32 IDs per SQL pass
-   - Privacy JOIN against `conversations.is_private` so private conversations don't leak through `with_source` retrievals
+   - Privacy JOIN against `conversations.is_private`, and against `conversations.user_id` (a conversation can be reassigned), so a private conversation or another user's doesn't leak through `with_source` retrievals or a recall pointer
    - Provenance-extend semantics: same-conv widen / no-prov adopt / newer replace / older no-op
+
+- **memory_summary_pointer.c/h**: the pointer after a recalled conversation summary
+   - `recall` (`recall_format.c`) and the memory tool's `search` and `recent` print `-> context_expand conversation_id=N start_id=A end_id=B` after a summary whose source conversation the summaries' provenance read returned (it exists, is the user's and isn't private) with a whole message range; nothing otherwise. The summary adapter carries that read on `candidate.provenance`, so the formatter reads nothing; the memory tool's lines take one batched read (`memory_summary_lines_append`)
+   - A summary of the turn's own conversation says `(this conversation)` after the pointer, which keeps the id (`context_expand` without one reads a continuation's parent)
+   - Not in the per-turn focus block nor the frozen USER MEMORY block: they are sent on most turns or for a conversation's life, and the need comes only when the user asks for the source; the model calls `recall` then
+   - `context_expand` reads at most 500 rows of a range (a cap on rows, not on the span of ids, which are global) and says when more were left; it frames its whole result as `CONVERSATION CONTENT` when the conversation read outside text (`conversations.outside`) or a row carries one of DAWN's outside markers, unless a stored email or page frame is in it (that frame then)
 
 - **memory_focus_adapters.c/h**: Per-turn focus block (May 2026, Dynamic Context Injection Phase 1)
    - Ranks facts / entities / relations / summaries / document chunks / calendar events / user_content

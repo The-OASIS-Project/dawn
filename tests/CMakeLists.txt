@@ -1538,8 +1538,18 @@ dawn_add_unit_test(test_focus_dominant_token
 dawn_add_unit_test(test_recall_format
    SOURCES test_recall_format.c
            ${SRC_ROOT}/src/tools/recall_format.c
+           ${SRC_ROOT}/src/memory/memory_summary_pointer.c
            ${SRC_ROOT}/src/core/strbuf.c
    LIBS    dawn_common unity pthread
+   LABEL   ci)
+
+# context_expand on a real auth_db: rows capped, not the span of ids; framed
+# when the conversation read outside text.
+dawn_add_unit_test(test_context_expand
+   SOURCES test_context_expand.c
+           ${SRC_ROOT}/src/tools/context_expand_tool.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
 
 # Memory-citation <cited> tokenizer + two-set validation (Option B).  Links the
@@ -3049,6 +3059,7 @@ dawn_add_unit_test(bench_retrieval
            # Memory-pipeline mode TUs (dormant unless --memory-pipeline is passed)
            ${AUTH_DB_SOURCES}
            ${SRC_ROOT}/src/memory/memory_callback.c
+           ${SRC_ROOT}/src/memory/memory_summary_pointer.c
            ${SRC_ROOT}/src/memory/memory_callback_restore.c
            ${SRC_ROOT}/src/memory/memory_callback_forget.c
            ${SRC_ROOT}/src/memory/memory_db_facts_restore.c
@@ -3193,6 +3204,7 @@ dawn_add_unit_test(test_memory_remember
            # Memory-pipeline mode TUs (dormant unless --memory-pipeline is passed)
            ${AUTH_DB_SOURCES}
            ${SRC_ROOT}/src/memory/memory_callback.c
+           ${SRC_ROOT}/src/memory/memory_summary_pointer.c
            ${SRC_ROOT}/src/memory/memory_callback_restore.c
            ${SRC_ROOT}/src/memory/memory_callback_forget.c
            ${SRC_ROOT}/src/memory/memory_db_facts_restore.c
@@ -3323,6 +3335,7 @@ dawn_add_unit_test(test_memory_supersede_kinds
            # Memory-pipeline mode TUs (dormant unless --memory-pipeline is passed)
            ${AUTH_DB_SOURCES}
            ${SRC_ROOT}/src/memory/memory_callback.c
+           ${SRC_ROOT}/src/memory/memory_summary_pointer.c
            ${SRC_ROOT}/src/memory/memory_callback_restore.c
            ${SRC_ROOT}/src/memory/memory_callback_forget.c
            ${SRC_ROOT}/src/memory/memory_db_facts_restore.c
@@ -3457,6 +3470,7 @@ set(MEMORY_CONSOLIDATE_TEST_SOURCES
     ${SRC_ROOT}/src/memory/memory_embed_openai.c
     ${AUTH_DB_SOURCES}
     ${SRC_ROOT}/src/memory/memory_callback.c
+    ${SRC_ROOT}/src/memory/memory_summary_pointer.c
     ${SRC_ROOT}/src/memory/memory_callback_restore.c
     ${SRC_ROOT}/src/memory/memory_callback_forget.c
     ${SRC_ROOT}/src/memory/memory_db_facts_restore.c

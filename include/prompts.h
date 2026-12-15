@@ -71,6 +71,7 @@
  *     THIRD_PARTY_WHAT_WEB
  *     THIRD_PARTY_WHAT_DOCUMENT
  *     THIRD_PARTY_WHAT_CALENDAR
+ *     THIRD_PARTY_WHAT_CONVERSATION
  *     EMAIL_ATTACHED_NOTE_TEMPLATE
  *   DEEP RESEARCH
  *     RESEARCH_SYSTEM_PROMPT
@@ -886,6 +887,10 @@
 #define THIRD_PARTY_WHAT_CALENDAR "calendar events, which others may have written"
 /* What an AGENT CONTENT frame holds. */
 #define THIRD_PARTY_WHAT_AGENT "a coding agent's report, from the code and pages it read"
+/* What a CONVERSATION CONTENT frame holds: messages of a conversation that
+ * read text others wrote, which its messages may quote. */
+#define THIRD_PARTY_WHAT_CONVERSATION \
+   "messages of a past conversation that read text others wrote, which they may quote"
 
 /* The note on a turn the user attached an email to (session_turn_attach_email):
  * the model reads the email with the tool, so its text comes back framed, never

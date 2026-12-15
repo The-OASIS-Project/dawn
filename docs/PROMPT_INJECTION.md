@@ -85,7 +85,12 @@ From most to least load-bearing:
    One frame covers the whole result, so a result mixing the user's notes with an upload frames
    the notes too. Another user's shared document is never own. The calendar's reads (`today`,
    `range`, `next`, `search`) go in a `CALENDAR CONTENT` frame, since anyone who shares a calendar
-   or sends an invitation writes event text; its confirmations stay unframed.
+   or sends an invitation writes event text; its confirmations stay unframed. A past
+   conversation read again (`context_expand`) goes in a `CONVERSATION CONTENT` frame when that
+   conversation read outside text, can't be judged (stored before that was recorded), or one of
+   its rows carries DAWN's outside markers (an attached document, a job's result, a device's
+   data): its messages can quote or paraphrase what it read. A conversation known to have read
+   none is the user's and DAWN's words, unframed.
 4. **The neutralizer** (`llm_context_neutralize`): defuses imitations of DAWN's own framing, tags and
    item lines in any text DAWN didn't write; the conversation's secret is masked wherever outside text
    could echo it.
@@ -114,6 +119,17 @@ Layers 1 and 2 hold whatever the model does. Layers 3 to 5 lower the odds that i
   results and the MQTT device-data relay are neutralized but not framed.
 - **Attached documents.** An uploaded document's text goes into the user's message
   (`[ATTACHED DOCUMENT: ...]`, neutralized), not a tool result, and the turn is an ordinary one.
+- **Reading another conversation.** `context_expand` reads any conversation of the user's
+  (ownership checked; a private one only into its own lineage), and a recall or memory result
+  names the source conversation of a summary so the model can. The read is framed when that
+  conversation read outside text, so the turn's memory treats it as outside text, but the turn
+  stays an ordinary one: an action later in it isn't limited, as with "Outside text the user asked
+  for". It reaches nothing the user's own ids didn't already reach (ids are sequential, and
+  `with_source` printed them before). A conversation stored before the kind of outside text was
+  recorded can't be judged, so its read is framed too. A steered turn can read up to 500 rows of
+  any of the user's non-private conversations in one call, where the old limit on the span of ids
+  refused most ranges; sending what it read onward is the gap "Sending data out in a live turn"
+  above, unchanged.
 
 ## The decision rule
 

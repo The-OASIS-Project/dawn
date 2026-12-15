@@ -58,6 +58,7 @@
 #include "memory/memory_fact_search.h"
 #include "memory/memory_forget.h" /* MEMORY_FORGET_WAIT_SEC */
 #include "memory/memory_graph.h"
+#include "memory/memory_summary_pointer.h"
 #include "utils/string_utils.h"
 /* SOURCE_DEDUP_CAP / source_dedup_set_t / source_dedup_{seen,add} live in
  * memory_callback_internal.h so the unit tests can exercise them directly. */
@@ -551,6 +552,13 @@ void memory_append_fact_line(strbuf_t *sb, const memory_fact_t *fact) {
    }
 }
 
+/* The conversation the calling tool's turn belongs to, 0 outside a turn: a
+ * summary of it says so beside its pointer. */
+static int64_t tool_turn_conversation(void) {
+   session_t *session = session_get_command_context();
+   return session ? session_turn_conversation(session) : 0;
+}
+
 /* as_of_ts (v33): timestamp for relation validity in entity recall (0 = now).
  * include_historical (v33): bypass relation validity filter entirely. */
 char *memory_action_search(int user_id,
@@ -756,9 +764,7 @@ char *memory_action_search(int user_id,
       strbuf_append(&sb, "Conversation summaries:\n");
       /* Topics inline, no time prefix: extraction leads a summary with its
        * date. */
-      for (int i = 0; i < summary_count; i++)
-         strbuf_appendf(&sb, "- %s (Topics: %s)%s\n", summaries[i].summary, summaries[i].topics,
-                        outside_is_tainted(summaries[i].outside) ? MEMORY_OUTSIDE_MARK : "");
+      memory_summary_lines_append(&sb, user_id, summaries, summary_count, tool_turn_conversation());
    }
 
    /* The top facts' evidence first, so relation excerpts below get what is
@@ -1440,12 +1446,7 @@ char *memory_action_recent(int user_id,
       if (strbuf_len(&sb) > 0)
          strbuf_append(&sb, "\n");
       strbuf_append(&sb, sort_asc ? "Oldest conversations:\n" : "Recent conversations:\n");
-      for (int i = 0; i < summary_count; i++) {
-         if (strbuf_appendf(&sb, "- %s (Topics: %s)%s\n", summaries[i].summary, summaries[i].topics,
-                            outside_is_tainted(summaries[i].outside) ? MEMORY_OUTSIDE_MARK : "") <
-             0)
-            break;
-      }
+      memory_summary_lines_append(&sb, user_id, summaries, summary_count, tool_turn_conversation());
    }
 
    /* Time-windowed: no query, so fact_text alone ranks each excerpt. */
