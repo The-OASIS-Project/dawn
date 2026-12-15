@@ -59,6 +59,18 @@ bool email_service_message_id_ok(const char *id, bool is_imap) {
 
 #define REF "{\"account_id\":3,\"subject\":\"Lunch\"}"
 
+/* The links a row's text may open (conv_refs_check.c reads the database): one
+ * entry for a text holding a link, none otherwise; records whom it was asked
+ * for. */
+static int s_derive_calls;
+static int s_derive_user;
+
+struct json_object *conv_refs_derive(int user_id, const char *text) {
+   s_derive_calls++;
+   s_derive_user = user_id;
+   return strstr(text, "](conversation:") ? json_tokener_parse("[{\"conversation_id\":5}]") : NULL;
+}
+
 void setUp(void) {
 }
 
@@ -164,6 +176,36 @@ static void test_reasoning(void) {
    json_object_put(f);
 }
 
+/* conversation_refs: read for the row's user from an assistant row's text
+ * (a NULL role is sent as "assistant"), never for a user row; absent when the
+ * text links nothing. */
+static void test_conversation_refs_derived_for_assistant_rows(void) {
+   const char *linked = "See [it](conversation:5).";
+   const char *roles[] = { "assistant", NULL };
+   for (size_t i = 0; i < 2; i++) {
+      json_object *f = webui_message_appended_frame(1, 2, roles[i], linked, NULL, 1, NULL, NULL,
+                                                    false);
+      webui_message_appended_add_refs(f, 42);
+      json_object *refs = NULL;
+      TEST_ASSERT_TRUE(json_object_object_get_ex(payload_of(f), "conversation_refs", &refs));
+      TEST_ASSERT_EQUAL_INT(1, (int)json_object_array_length(refs));
+      TEST_ASSERT_EQUAL_INT(42, s_derive_user);
+      json_object_put(f);
+   }
+
+   s_derive_calls = 0;
+   json_object *f = webui_message_appended_frame(1, 2, "user", linked, NULL, 0, NULL, NULL, false);
+   webui_message_appended_add_refs(f, 42);
+   TEST_ASSERT_FALSE(has(payload_of(f), "conversation_refs"));
+   TEST_ASSERT_EQUAL_INT(0, s_derive_calls);
+   json_object_put(f);
+
+   f = webui_message_appended_frame(1, 2, "assistant", "plain", NULL, 1, NULL, NULL, false);
+   webui_message_appended_add_refs(f, 42);
+   TEST_ASSERT_FALSE(has(payload_of(f), "conversation_refs"));
+   json_object_put(f);
+}
+
 /* email_ref: an object, on a user row holding a valid one; never on another
  * role (a NULL role included, though it is sent as "assistant"). */
 static void test_email_ref(void) {
@@ -233,6 +275,7 @@ int main(void) {
    RUN_TEST(test_session_id);
    RUN_TEST(test_origin_rule);
    RUN_TEST(test_reasoning);
+   RUN_TEST(test_conversation_refs_derived_for_assistant_rows);
    RUN_TEST(test_email_ref);
    RUN_TEST(test_client_ref);
    RUN_TEST(test_stopped);

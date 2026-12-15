@@ -793,6 +793,8 @@ void webui_broadcast_message_appended_origin(int user_id,
 
    json_object *root = webui_message_appended_frame(conv_id, msg_id, role, text, reasoning,
                                                     stream_id, origin, email_ref, stopped);
+   /* Read once here, for every tab, before the fan-out takes the registry lock. */
+   webui_message_appended_add_refs(root, user_id);
 
    /* browsers_only (SERVER_AUTHORITATIVE §8): message_appended is a transcript frame
     * a satellite renders nothing for — keep it strictly WEBUI, matching the

@@ -24,6 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/conv_refs.h"
+#include "core/prompt_builder.h"
 #include "core/session_manager.h"
 #include "core/session_prefix.h"
 #include "core/text_filter.h"
@@ -112,6 +114,19 @@ static char *clean_normalized(session_t *session, char *clean, bool capture) {
                 "(emote %zu, end-of-turn %zu, cited %zu)",
                 openers, len_raw, len_raw - len_cited, len_raw - len_emote, len_emote - len_eot,
                 len_eot - len_cited);
+   }
+
+   /* Model text keeps only links to conversations its user may open, the rest
+    * becoming their words before anything saves or sends it: a reply and what
+    * the model says before a tool call alike, since both are saved.  A reply
+    * shown as text (prompt_reply_shown: the turn was taught links) is checked
+    * for the turn's user; any other is spoken, or may be posted where link
+    * syntax means nothing (a job's report to a messaging channel), so it keeps
+    * none (no user: every link becomes its words, with no read). */
+   const bool shown = prompt_reply_shown(session);
+   if (conv_refs_vet(shown ? session_effective_user_id(session) : 0, &clean) != SUCCESS) {
+      free(clean);
+      return NULL;
    }
 
    /* What the model was led to write that imitates DAWN's framing, or carries

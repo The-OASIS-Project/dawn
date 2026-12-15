@@ -29,6 +29,8 @@
 #include "config/dawn_config.h"
 #include "core/embedding_engine.h"
 #include "core/focus/focus_source.h"
+#include "core/session_history.h"
+#include "core/session_manager.h"
 #include "dawn_error.h"
 #include "logging.h"
 #include "tools/recall_format.h"
@@ -163,7 +165,9 @@ static char *recall_callback(const char *action, char *value, int *should_respon
    /* v1: the turn's injected-id set isn't wired through yet (design §4.2a
     * fallback) — pass NULL so the formatter notes the likely overlap instead
     * of silently re-stating already-injected context. */
-   char *out = recall_format_result(value, &result, NULL, 0);
+   session_t *session = session_get_command_context();
+   char *out = recall_format_result(value, &result, NULL, 0,
+                                    session ? session_turn_conversation(session) : 0);
    focus_result_free(&result);
    return out ? out : strdup(TOOL_RESULT_ERROR_MARK "recall: failed to format result.");
 }

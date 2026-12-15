@@ -239,6 +239,44 @@
    }
 }
 
+/* The conversations a reply links: a list, one full-width row per entry, each
+ * a control that navigates, so it ends in an open arrow that lights with the
+ * border on hover and focus.  Both lines wrap rather than cut, so the whole
+ * label and title are always readable. */
+.conversation-ref-container {
+   display: flex;
+   flex-direction: column;
+   gap: 0.375rem;
+   margin: 0.5rem 0 0;
+   padding: 0;
+   list-style: none;
+}
+
+.transcript-doc-chip.conversation-ref-chip {
+   width: 100%;
+   max-width: none;
+   text-align: left;
+}
+
+.conversation-ref-text {
+   display: flex;
+   flex: 1 1 auto;
+   flex-direction: column;
+   gap: 0.125rem;
+   min-width: 0;
+   overflow-wrap: anywhere;
+}
+
+.conversation-ref-dest {
+   color: var(--text-secondary);
+   font-size: 0.75rem;
+}
+
+.conversation-ref-chip:hover .transcript-doc-download,
+.conversation-ref-chip:focus-visible .transcript-doc-download {
+   color: var(--accent);
+}
+
 .transcript-doc-icon {
    display: inline-flex;
    flex-shrink: 0;

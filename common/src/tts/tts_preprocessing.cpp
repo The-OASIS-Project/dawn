@@ -1657,6 +1657,85 @@ static bool expand_tts_overrides(const std::string &input, std::string &out) {
 }
 
 // ============================================================================
+// Conversation-link pre-pass
+// ============================================================================
+
+/* A link to one of the user's past conversations, "[words](conversation:ID)"
+ * or "[words](conversation:ID#MSG)", is spoken as its words: its brackets and
+ * target never are.  Other links are left to the passes below. */
+static const char CONV_LINK_TARGET[] = "](conversation:";
+static constexpr size_t CONV_LINK_TARGET_LEN = sizeof(CONV_LINK_TARGET) - 1;
+/* Farthest back a link's "[" is looked for: the daemon keeps no link whose
+ * words are longer. */
+static constexpr size_t CONV_LINK_WORDS_MAX = 200;
+
+/* Digits at @p i of @p s: how many. */
+static size_t digit_run(const std::string &s, size_t i) {
+   size_t n = 0;
+   while (i + n < s.size() && std::isdigit((unsigned char)s[i + n]))
+      n++;
+   return n;
+}
+
+/* Bytes of the target at @p at ("](conversation:" ID ["#" MSG] ")"), 0 when
+ * it isn't one. */
+static size_t conv_link_target_len(const std::string &s, size_t at) {
+   size_t i = at + CONV_LINK_TARGET_LEN;
+   size_t n = digit_run(s, i);
+   if (n == 0)
+      return 0;
+   i += n;
+   if (i < s.size() && s[i] == '#') {
+      n = digit_run(s, i + 1);
+      if (n == 0)
+         return 0;
+      i += 1 + n;
+   }
+   return (i < s.size() && s[i] == ')') ? i + 1 - at : 0;
+}
+
+/* Speak each conversation link as its words.  Text arrives a sentence at a
+ * time, so a link a sentence break cut still loses its target here (its "["
+ * went out with the sentence before).  Zero-alloc without one. */
+static bool strip_conversation_links_for_tts(const std::string &input, std::string &out) {
+   size_t at = input.find(CONV_LINK_TARGET);
+   if (at == std::string::npos)
+      return false;
+   out.clear();
+   out.reserve(input.size());
+   size_t from = 0;
+   for (; at != std::string::npos; at = input.find(CONV_LINK_TARGET, at + 1)) {
+      const size_t target = conv_link_target_len(input, at);
+      if (target == 0)
+         continue;
+      /* The "[" that balances this "]", on this line, after the last link. */
+      const size_t lowest = at > CONV_LINK_WORDS_MAX ? at - CONV_LINK_WORDS_MAX : 0;
+      const size_t stop = from > lowest ? from : lowest;
+      size_t open = std::string::npos;
+      int depth = 1;
+      for (size_t j = at; j > stop && input[j - 1] != '\n';) {
+         j--;
+         if (input[j] == ']') {
+            depth++;
+         } else if (input[j] == '[' && --depth == 0) {
+            open = j;
+            break;
+         }
+      }
+      if (open != std::string::npos) {
+         out.append(input, from, open - from);
+         out.append(input, open + 1, at - open - 1);
+      } else {
+         out.append(input, from, at - from);
+      }
+      from = at + target;
+      at = from - 1;
+   }
+   out.append(input, from, std::string::npos);
+   return true;
+}
+
+// ============================================================================
 // Main Preprocessing Function (Optimized Two-Pass)
 // ============================================================================
 
@@ -1670,8 +1749,13 @@ std::string preprocess_text_for_tts(const std::string &input) {
     * octets + "dot", then phone numbers -> spaced digits, before the number/
     * currency passes. IP runs first so it owns the dotted-quad; phone rejects IP
     * shapes anyway. */
+   /* Conversation links first: their ids are never read as numbers. */
+   std::string link_buf;
+   const std::string &unlinked = strip_conversation_links_for_tts(input, link_buf) ? link_buf
+                                                                                   : input;
+
    std::string ip_buf;
-   const std::string &ip_expanded = expand_ips_for_tts(input, ip_buf) ? ip_buf : input;
+   const std::string &ip_expanded = expand_ips_for_tts(unlinked, ip_buf) ? ip_buf : unlinked;
 
    std::string ovr_buf;
    const std::string &ovr_expanded = expand_tts_overrides(ip_expanded, ovr_buf) ? ovr_buf

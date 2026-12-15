@@ -34,6 +34,7 @@
  *     AI_PERSONA_VOICE
  *     DEFAULT_VOICE_OUTPUT_DIRECTIVE
  *     DEFAULT_VOICE_OUTPUT_DIRECTIVE_WEBUI
+ *     CONVERSATION_LINK_DIRECTIVE
  *     DEFAULT_ASR_DISAMBIGUATION_HINT
  *   SYSTEM PROMPT
  *     SYSTEM_PROMPT_MEMORY_INSTRUCTIONS
@@ -71,6 +72,7 @@
  *     THIRD_PARTY_WHAT_WEB
  *     THIRD_PARTY_WHAT_DOCUMENT
  *     THIRD_PARTY_WHAT_CALENDAR
+ *     THIRD_PARTY_WHAT_CONVERSATION
  *     EMAIL_ATTACHED_NOTE_TEMPLATE
  *   DEEP RESEARCH
  *     RESEARCH_SYSTEM_PROMPT
@@ -226,6 +228,16 @@
    "still available for things better seen than heard: use the render_visual tool " \
    "(charts, diagrams, tables) or images for those - that content displays "        \
    "without being spoken."
+
+// Standing direction for a WebUI turn whose reply is shown, not spoken: how to
+// link a past conversation.  A link the turn's user may not open is turned into
+// its words when the reply is saved (conv_refs.c), so this only teaches the form.
+#define CONVERSATION_LINK_DIRECTIVE                                                        \
+   "To point the user to one of their past conversations, link it in your reply: "         \
+   "[a few words](conversation:ID), or [a few words](conversation:ID#MESSAGE_ID) to open " \
+   "it at a message, with ids from a tool result. The user can open it from there. Its "   \
+   "words label it in a list under your reply, so make them say what it leads to. Link "   \
+   "each target once per reply."
 
 // ASR-disambiguation hint for any voice-input turn (input was speech-transcribed).
 #define DEFAULT_ASR_DISAMBIGUATION_HINT                                                \
@@ -886,6 +898,10 @@
 #define THIRD_PARTY_WHAT_CALENDAR "calendar events, which others may have written"
 /* What an AGENT CONTENT frame holds. */
 #define THIRD_PARTY_WHAT_AGENT "a coding agent's report, from the code and pages it read"
+/* What a CONVERSATION CONTENT frame holds: messages of a conversation that
+ * read text others wrote, which its messages may quote. */
+#define THIRD_PARTY_WHAT_CONVERSATION \
+   "messages of a past conversation that read text others wrote, which they may quote"
 
 /* The note on a turn the user attached an email to (session_turn_attach_email):
  * the model reads the email with the tool, so its text comes back framed, never

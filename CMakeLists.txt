@@ -613,6 +613,8 @@ set(DAWN_SOURCES
     src/core/command_router.c
     src/core/command_executor.c
     src/core/llm_response_finalize.c  # model text as stored and sent back; needed by voice
+    src/core/conv_refs.c              # conversation links in a reply: parse, rewrite
+    src/core/conv_refs_check.c        # ...and their checks against the database
     src/core/component_status.c
     src/core/dawn_events.c
     src/core/device_types.c
@@ -1061,6 +1063,7 @@ list(APPEND DAWN_SOURCES
     src/auth/auth_db_migrations_v119.c
     src/auth/auth_db_messages.c
     src/auth/auth_db_conv_prefix.c
+    src/auth/auth_db_conv_refs.c
     src/auth/auth_db_focus_handles.c
     src/auth/auth_db_tool_results.c
     src/auth/auth_db_storage.c
@@ -1126,6 +1129,7 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_note_bridge.c
     src/memory/memory_context.c
     src/memory/memory_callback.c
+    src/memory/memory_summary_pointer.c
     src/memory/memory_callback_restore.c
     src/memory/memory_callback_forget.c
     src/memory/memory_extraction.c

@@ -50,6 +50,22 @@ int dawn_build_prompt(session_t *session,
                       const char *user_turn_text,
                       composed_prompt_t *out);
 
+/**
+ * @brief Whether @p session's reply is shown as text and not spoken: a WebUI
+ *        session whose turn's prompt was built with speech off
+ *        (session_t.reply_spoken)
+ *
+ * The one test for both the standing direction that teaches conversation links
+ * and the finaliser that keeps them; any other reply (spoken, a satellite's, a
+ * job's, a messaging channel's) is told nothing of them and keeps none.  A
+ * WebUI session no prompt was built for since its tab went counts as shown.
+ * NULL: false.
+ */
+static inline bool prompt_reply_shown(session_t *session) {
+   return session != NULL && session->type == SESSION_TYPE_WEBUI &&
+          !atomic_load(&session->reply_spoken);
+}
+
 #ifdef __cplusplus
 }
 #endif

@@ -510,6 +510,9 @@
                if (payload.stopped && typeof DawnTranscript !== 'undefined') {
                   DawnTranscript.markStopped(e.el, payload.text);
                }
+               if (window.DawnConversationChip) {
+                  DawnConversationChip.attach(e.el, payload.conversation_refs);
+               }
                return;
             }
          }
@@ -579,6 +582,9 @@
          DawnTranscript.markStopped(
             transcript.querySelector('.transcript-entry[data-message-id="' + String(msgId) + '"]')
          );
+      }
+      if (window.DawnConversationChip) {
+         DawnConversationChip.attachToRow(msgId, payload.conversation_refs);
       }
    }
 
