@@ -18,6 +18,9 @@
    // 'session' messages per (re)connect (reconnect + capability-update), and each would
    // otherwise re-issue a full load_conversation. Reset on disconnect (updateConnectionStatus).
    let restoredConvIdThisConnection = null;
+   // Whether this connection has told the Import dialog it is (re)connected:
+   // once per connection, not per 'session' message. Reset with the above.
+   let importToldThisConnection = false;
    // Page-load-lifetime latch — NOT reset per socket (a HARD REFRESH is a fresh JS context where
    // this starts false again; a transient in-context socket reconnect keeps it true). A true
    // reconnect normally skips the reload because the transcript DOM is already current — but a
@@ -430,6 +433,12 @@
                // A Forget sent from the review dialog may have lost its answer.
                if (window.DawnMemoryForgetReview) {
                   DawnMemoryForgetReview.handleReconnect();
+               }
+               // An open Import dialog asks for the saved copy's line again (a
+               // Replace may have ended while the socket was down).
+               if (msg.payload.authenticated && !importToldThisConnection) {
+                  importToldThisConnection = true;
+                  if (window.DawnMemoryImport) DawnMemoryImport.onReconnect();
                }
                // Recover conversation-list changes missed while the socket was
                // down (the list-changed frame is never replayed). Diffs into the
@@ -1734,6 +1743,7 @@
       // generating dots.
       if (status !== 'connected' && status !== 'stale') {
          restoredConvIdThisConnection = null;
+         importToldThisConnection = false;
          // Background turns are aborted server-side on disconnect — drop stale dots.
          if (typeof DawnHistory !== 'undefined' && DawnHistory.clearGenerating) {
             DawnHistory.clearGenerating();
@@ -1751,7 +1761,6 @@
       DawnElements.connectionStatus.title = ''; // Clear any previous tooltip
       if (status === 'connected') {
          DawnElements.connectionStatus.textContent = 'Connected';
-         if (window.DawnMemoryImport) DawnMemoryImport.onReconnect();
          // Debug mode persists across refreshes; re-request the System Prompt block on
          // (re)connect so it reappears when debug is restored on.
          if (typeof DawnState !== 'undefined' && DawnState.getDebugMode()) {

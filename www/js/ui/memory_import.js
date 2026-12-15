@@ -976,7 +976,7 @@
       handleImportFrame,
       /* The socket dropped (dawn.js): a result waited on can't arrive. */
       onDisconnect,
-      /* The socket is back (dawn.js). */
+      /* The socket is back, its session authenticated (dawn.js, once a connection). */
       onReconnect,
       /* Opened from the memory popover's Import button (wired in init). */
       openImportModal,

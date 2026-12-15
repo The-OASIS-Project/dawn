@@ -281,11 +281,11 @@ static bool alias_cycle(const memory_import_state_t *imp, int e) {
    return true;
 }
 
-/* Entities: the first marked as the user is the user (its alias_of ignored),
- * in the user's own backup only (trust): otherwise it is an entity like any
- * other, kept for the report to say so; alias_of flattened one level
- * (deeper, or a cycle, leaves no link), or, putting the saved copy back, as
- * the store held it (a cycle leaves no link). */
+/* Entities: the first marked as the user is the user (its alias_of ignored,
+ * but for a saved copy put back), in the user's own backup only (trust):
+ * otherwise it is an entity like any other, kept for the report to say so;
+ * alias_of flattened one level (deeper, or a cycle, leaves no link), or,
+ * putting the saved copy back, as the store held it (a cycle leaves no link). */
 static void resolve_entities(memory_import_state_t *imp, const id_entry_t *ents, int ne) {
    bool self_seen = false;
    int self = -1;
@@ -305,7 +305,10 @@ static void resolve_entities(memory_import_state_t *imp, const id_entry_t *ents,
          } else if (imp->rows[i].outcome == MEMORY_IMPORT_PENDING) {
             self_seen = true;
             self = i;
-            x->refs[MEMORY_IMPORT_REF_ALIAS] = 0;
+            if (!imp->as_stored) {
+               /* A saved copy's keeps it: the user's entity merged into another. */
+               x->refs[MEMORY_IMPORT_REF_ALIAS] = 0;
+            }
          } else {
             imp->rows[i].entity.is_self = false;
          }

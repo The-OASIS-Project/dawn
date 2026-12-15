@@ -1271,7 +1271,25 @@ static void test_recover_drops_a_copy_with_another_token(void) {
    free(now);
 }
 
-/* A mark that can't be read decides nothing: the ".new" stays for later. */
+/* A directory that can't be read leaves every mark for the next start: a
+ * committed copy in it is still placed once it can be read. */
+static void test_recover_keeps_marks_when_the_directory_cant_be_read(void) {
+   if (geteuid() == 0) {
+      TEST_IGNORE_MESSAGE("root reads any directory");
+   }
+   seed(s_user);
+   replace_stopped_before_promote(s_user, true);
+   char dir[PATH_MAX];
+   TEST_ASSERT_TRUE(memory_export_dir(dir, sizeof(dir), false));
+   TEST_ASSERT_EQUAL_INT(0, chmod(dir, 0));
+   memory_export_saved_recover();
+   TEST_ASSERT_EQUAL_INT(0, chmod(dir, 0700));
+   TEST_ASSERT_EQUAL_INT64(1, marks());
+   memory_export_saved_recover(); /* readable again: placed */
+   TEST_ASSERT_FALSE(saved_file_exists(s_user, ".json.new"));
+   TEST_ASSERT_TRUE(memory_export_saved_at(s_user) > 0);
+}
+
 /* A committed copy whose file can't be read is not taken for one that didn't
  * commit: it and its mark stay for the next start. */
 static void test_recover_leaves_a_copy_it_cant_read(void) {
@@ -1294,6 +1312,7 @@ static void test_recover_leaves_a_copy_it_cant_read(void) {
    TEST_ASSERT_TRUE(memory_export_saved_at(s_user) > 0);
 }
 
+/* A mark that can't be read decides nothing: the ".new" stays for later. */
 static void test_recover_leaves_a_copy_when_the_mark_cant_be_read(void) {
    seed(s_user);
    replace_stopped_before_promote(s_user, true);
@@ -1468,7 +1487,8 @@ static int64_t fact_again(int user, const char *text, int64_t subject) {
 /* Rows the store holds that an import of a file would tidy away, on top of
  * the fixture's seed: entities nothing names (one seen once, one of a type
  * extraction no longer makes, one last seen before it was first seen), an
- * alias chain,
+ * alias chain, the user's own entity an alias of another (with an alias of its
+ * own),
  * two open values of a one-at-a-time relation (on one subject, and on two
  * entities of one alias class), two contacts of one value with different
  * labels, two current facts of one text, a history row with its chain's
@@ -1487,6 +1507,11 @@ static void seed_as_stored(int user, const seeded_t *s) {
    const int64_t ladder = entity(user, "Spare Ladder", "thing", 0, false);
    execf("UPDATE memory_entities SET last_seen = first_seen - %d WHERE id = %lld", 3 * DAY,
          (long long)ladder);
+   /* The user's own entity merged into another name (a merge the user or the
+    * model asked for), with its own alias still naming it. */
+   const int64_t full = entity(user, "Example Owner Fullname", "person", 0, false);
+   execf("UPDATE memory_entities SET canonical_id = %lld WHERE id = %lld", (long long)full,
+         (long long)s->self);
    const int64_t top = entity(user, "Chain Top", "place", 0, false);
    const int64_t mid = entity(user, "Chain Mid", "place", top, false);
    entity(user, "Chain Low", "place", mid, false);
@@ -1799,6 +1824,7 @@ int main(void) {
    RUN_TEST(test_recover_drops_a_copy_with_another_token);
    RUN_TEST(test_recover_leaves_a_copy_when_the_mark_cant_be_read);
    RUN_TEST(test_recover_leaves_a_copy_it_cant_read);
+   RUN_TEST(test_recover_keeps_marks_when_the_directory_cant_be_read);
    RUN_TEST(test_a_rolled_back_replace_removes_only_its_own_copy);
    RUN_TEST(test_the_snapshot_is_read_inside_the_hold);
    RUN_TEST(test_preview_equals_commit_for_pictured_entities);

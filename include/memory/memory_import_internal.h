@@ -341,7 +341,8 @@ bool memory_import_is_dawn_text(const char *body, size_t len);
  * A superseded_by naming no fact of the file, or a cycle, makes the row
  * invalid; an alias_of naming an alias goes to the one it names, deeper (or
  * a cycle) leaves no link; the first entity marked as the user is the
- * user, and its alias_of is ignored.  A relation or contact naming an entity
+ * user, and its alias_of is ignored (kept when a saved copy is put back).  A
+ * relation or contact naming an entity
  * the file hasn't is detached.
  *
  * @param imp The import

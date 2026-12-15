@@ -238,18 +238,27 @@ void memory_export_saved_remove(int user_id) {
    }
 }
 
-/* Each "saved-*" entry of the directory, with its path, to @p fn. */
-static void each_saved(void (*fn)(const char *path, const char *name, void *arg), void *arg) {
+/* Each "saved-*" entry of the directory, with its path, to @p fn.  false when
+ * the directory couldn't be read whole (one that isn't there is read whole). */
+static bool each_saved(void (*fn)(const char *path, const char *name, void *arg), void *arg) {
    char dir[CONFIG_PATH_MAX];
+   errno = 0;
    if (!memory_export_dir(dir, sizeof(dir), false)) {
-      return;
+      return errno == ENOENT;
    }
    DIR *d = opendir(dir);
    if (!d) {
-      return;
+      return errno == ENOENT;
    }
    const struct dirent *ent;
-   while ((ent = readdir(d)) != NULL) {
+   bool whole = true;
+   for (;;) {
+      errno = 0;
+      ent = readdir(d);
+      if (!ent) {
+         whole = errno == 0;
+         break;
+      }
       if (strncmp(ent->d_name, SAVED_PREFIX, strlen(SAVED_PREFIX)) != 0) {
          continue;
       }
@@ -258,6 +267,7 @@ static void each_saved(void (*fn)(const char *path, const char *name, void *arg)
       fn(path, ent->d_name, arg);
    }
    closedir(d);
+   return whole;
 }
 
 static void sweep_one(const char *path, const char *name, void *arg) {
@@ -271,7 +281,7 @@ static void sweep_one(const char *path, const char *name, void *arg) {
 
 void memory_export_saved_sweep(time_t now) {
    time_t cutoff = now - (time_t)MEMORY_EXPORT_SAVED_DAYS * DAY_SECONDS;
-   each_saved(sweep_one, &cutoff);
+   (void)each_saved(sweep_one, &cutoff);
 }
 
 /* Whether @p name ends with @p ext. */
@@ -386,7 +396,11 @@ int memory_export_saved_settle(int user_id) {
 static void recover_one(const char *path, const char *name, void *arg) {
    bool *undecided = arg;
    struct stat st;
-   if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+   if (lstat(path, &st) != 0) {
+      *undecided = *undecided || errno != ENOENT; /* not looked at: perhaps a copy */
+      return;
+   }
+   if (!S_ISREG(st.st_mode)) {
       return;
    }
    if (ends_with(name, SAVED_TMP)) {
@@ -414,10 +428,11 @@ static void recover_one(const char *path, const char *name, void *arg) {
 
 void memory_export_saved_recover(void) {
    bool undecided = false;
-   each_saved(recover_one, &undecided);
+   const bool whole = each_saved(recover_one, &undecided);
    /* Every copy that had a mark is placed or removed: none is needed now.
-    * Unless one couldn't be decided: then files and marks stay for the next. */
-   if (!undecided) {
+    * Unless one couldn't be decided, or the directory couldn't be read whole:
+    * then files and marks stay for the next. */
+   if (whole && !undecided) {
       (void)memory_db_replace_clear_marks(0);
    }
 }
