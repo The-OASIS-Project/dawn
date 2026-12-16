@@ -459,16 +459,36 @@ static int open_relations_like(mc_batch_t *b,
    return found;
 }
 
-/* R again, when first come overflowed it: by rank across the candidates'
- * relations, each one's first listed relation before any one's second.  A
- * candidate left short is marked, for the model to be told. */
+/* Where @p k stands among its candidate's found relations, taking that
+ * candidate's relation lists in turn: each list's first before any list's
+ * second.  A rank per list alone would give a candidate with two lists two
+ * first places, and leave a later candidate none. */
+static int turn_of(const mc_rel_pool_t *pool, int k) {
+   const mc_rel_found_t *f = &pool->items[k];
+   int turn = 0;
+   for (int j = 0; j < pool->n; j++) {
+      const mc_rel_found_t *o = &pool->items[j];
+      if (o->c == f->c && (o->rank < f->rank || (o->rank == f->rank && j < k))) {
+         turn++;
+      }
+   }
+   return turn;
+}
+
+/* R again, when first come overflowed it: by turn across the candidates, each
+ * one's first found relation before any one's second.  A candidate left short
+ * is marked, for the model to be told. */
 static void refill_relations(mc_batch_t *b, const mc_rel_pool_t *pool) {
    b->n_r = 0;
-   for (int rank = 0; rank < MC_MAX_RELATIONS; rank++) {
+   int left = pool->n;
+   for (int turn = 0; left > 0; turn++) {
       for (int k = 0; k < pool->n; k++) {
-         const mc_rel_found_t *f = &pool->items[k];
-         if (f->rank == rank && add_relation(b, f) != SUCCESS) {
-            b->c[f->c].rel_cut = true;
+         if (turn_of(pool, k) != turn) {
+            continue;
+         }
+         left--;
+         if (add_relation(b, &pool->items[k]) != SUCCESS) {
+            b->c[pool->items[k].c].rel_cut = true;
          }
       }
    }

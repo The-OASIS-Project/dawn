@@ -463,6 +463,42 @@ void test_one_relation_list_longer_than_r_says_so(void) {
                                 r_head);
 }
 
+/* Candidates with two relations each, one stored match per relation, one more
+ * candidate than R has room to give two: every candidate still gets its first. */
+#define MC_TWO_REL_CANDIDATES 13
+void test_r_gives_every_candidate_one_before_any_gets_two(void) {
+   static char batch[8192];
+   int off = snprintf(batch, sizeof(batch), "{\"facts\": [");
+   for (int i = 0; i < MC_TWO_REL_CANDIDATES; i++) {
+      char pa[16], pb[16], va[24], vb[24];
+      snprintf(pa, sizeof(pa), "q%ca", 'a' + i);
+      snprintf(pb, sizeof(pb), "q%cb", 'a' + i);
+      snprintf(va, sizeof(va), "%sx", pa);
+      snprintf(vb, sizeof(vb), "%sx", pb);
+      open_relations(pa, va, 1);
+      open_relations(pb, vb, 1);
+      off += snprintf(batch + off, sizeof(batch) - (size_t)off,
+                      "%s{\"text\": \"Jonathan Smith %s and %s number %d\", \"subject\": "
+                      "\"Jonathan Smith\", \"relations\": [{\"subject\": \"Jonathan Smith\", "
+                      "\"predicate\": \"%s\", \"object\": \"new\"}, {\"subject\": \"Jonathan "
+                      "Smith\", \"predicate\": \"%s\", \"object\": \"new\"}]}",
+                      i ? ", " : "", pa, pb, i, pa, pb);
+   }
+   snprintf(batch + off, sizeof(batch) - (size_t)off, "]}");
+   script(NULL, NULL);
+   s_plan_message[0] = '\0';
+   s_before_call = keep_plan_message;
+   run(batch, 0, 0);
+   const char *r_head = strstr(s_plan_message, "\nR (");
+   TEST_ASSERT_NOT_NULL_MESSAGE(r_head, s_plan_message);
+   for (int i = 0; i < MC_TWO_REL_CANDIDATES; i++) {
+      char first[24];
+      snprintf(first, sizeof(first), " q%cax00", 'a' + i);
+      TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r_head, first), first);
+   }
+   TEST_ASSERT_NOT_NULL(strstr(r_head, "R had no room for every open relation"));
+}
+
 /* With a second sample, its candidates join the first's: here a forgotten one. */
 /* What a batch stores names its conversation and range, so forgetting the
  * conversation reaches it: the summary and each fact's source row. */
@@ -2008,6 +2044,7 @@ int main(void) {
    RUN_TEST(test_relations_that_fit_r_are_listed_as_found);
    RUN_TEST(test_one_relation_past_r_leaves_room_for_the_next);
    RUN_TEST(test_one_relation_list_longer_than_r_says_so);
+   RUN_TEST(test_r_gives_every_candidate_one_before_any_gets_two);
    RUN_TEST(test_a_batch_links_what_it_stores_to_its_conversation);
    RUN_TEST(test_a_new_entity_nothing_names_is_removed);
    RUN_TEST(test_same_text_is_reinforced_and_forgotten_text_dropped);
