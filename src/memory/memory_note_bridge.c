@@ -136,8 +136,8 @@ int memory_note_bridge_upsert_gloss_from(int user_id,
    memory_embeddings_embed_and_store(user_id, fact_id, text); /* best-effort */
    memory_graph_changed_notify(user_id); /* a live fact came (or was replaced) */
 
-   OLOG_INFO("memory_note_bridge: gloss fact %lld → note %lld ('%s')", (long long)fact_id,
-             (long long)note_doc_id, label);
+   OLOG_INFO("memory_note_bridge: gloss fact %lld → note %lld", (long long)fact_id,
+             (long long)note_doc_id);
    return SUCCESS;
 }
 

@@ -1529,8 +1529,11 @@ static int llm_tools_execute_from_treg(const tool_call_t *call,
       }
    }
 
-   OLOG_INFO("Executing tool '%s' (treg) -> device='%s', action='%s' (%s), value='%s'", call->name,
-             effective_device, action, tool_action_kind_name(kind), value_buf);
+   /* The value is what the model was asked about (an email, a search, a
+    * memory): its size only, its text in a build that defines DEBUG. */
+   OLOG_INFO("Executing tool '%s' (treg) -> device='%s', action='%s' (%s), value %zu bytes",
+             call->name, effective_device, action, tool_action_kind_name(kind), strlen(value_buf));
+   OLOG_DEBUG("Tool '%s' value: %s", call->name, value_buf);
 
    /* The call's scope: the tool reads back the kind decided here
     * (tool_call_policy_decided); a call made inside it gets its own. */

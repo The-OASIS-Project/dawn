@@ -203,10 +203,11 @@ int memory_db_internal_delete_user_memories_locked(int user_id, unsigned flags) 
       return MEMORY_DB_FAILURE;
    }
    /* FK-safe order.  Facts before entities: each entity's delete looks up the
-    * facts naming it (the foreign key's SET NULL), a lookup by
-    * subject_entity_id alone that the (user_id, subject_entity_id) index can't
-    * serve, so it scans memory_facts; with the user's facts gone first, only
-    * other users' are left to scan. */
+    * facts naming it (the foreign key's SET NULL) through
+    * idx_memory_facts_subject_fk; with the user's facts gone first, it finds
+    * none to null out.  Only a database created at schema v47 or later has
+    * this foreign key (an older one got the column without it, and the index
+    * goes unused there). */
    static const struct {
       const char *sql;
       unsigned skip; /* the flag that keeps this step's rows */
@@ -537,16 +538,15 @@ int memory_db_prune_low_confidence(int user_id, float threshold, int *count_out)
    AUTH_DB_LOCK_OR_FAIL();
    sqlite3_stmt *log_stmt = NULL;
    if (sqlite3_prepare_v2(s_db.db,
-                          "SELECT id, fact_text, confidence, source FROM memory_facts "
+                          "SELECT id, confidence, source FROM memory_facts "
                           "WHERE user_id = ? AND confidence < ? AND superseded_by IS NULL",
                           -1, &log_stmt, NULL) == SQLITE_OK) {
       sqlite3_bind_int(log_stmt, 1, user_id);
       sqlite3_bind_double(log_stmt, 2, (double)threshold);
       while (sqlite3_step(log_stmt) == SQLITE_ROW) {
-         OLOG_INFO("memory_decay: pruning fact %ld (%.2f, %s): %.60s",
-                   (long)sqlite3_column_int64(log_stmt, 0), sqlite3_column_double(log_stmt, 2),
-                   (const char *)sqlite3_column_text(log_stmt, 3),
-                   (const char *)sqlite3_column_text(log_stmt, 1));
+         OLOG_INFO("memory_decay: pruning fact %lld (%.2f, %s)",
+                   (long long)sqlite3_column_int64(log_stmt, 0), sqlite3_column_double(log_stmt, 1),
+                   (const char *)sqlite3_column_text(log_stmt, 2));
       }
    }
    sqlite3_finalize(log_stmt);

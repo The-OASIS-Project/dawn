@@ -40,7 +40,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "auth/auth_db.h"
 #include "auth/auth_db_internal.h"
@@ -58,6 +60,7 @@
 #include "llm/llm_third_party.h"
 #include "llm/llm_tool_history.h"
 #include "llm/llm_tools.h"
+#include "logging.h"
 #include "memory/memory_db.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_extraction_range.h"
@@ -305,6 +308,11 @@ void setUp(void) {
    s_turn_tool = NULL;
    s_turn_session = NULL;
 }
+
+/* The binary's log: a file opened in main() before any thread starts and kept
+ * to the end (logging is set up only while no other thread runs, and the
+ * extraction workers are detached, never joined). */
+static char s_log_path[64];
 
 void tearDown(void) {
    memory_recovery_set_test_wait(NULL);
@@ -1208,7 +1216,87 @@ void test_range_run_keeps_the_title(void) {
                            q1("SELECT title = 'Skipped' FROM conversations WHERE id = ?1", conv));
 }
 
+/* What the assistant learns stays out of the log: a batch's fact, entity,
+ * relation, preference and title, each carrying a marker word, are logged by
+ * id and size; the marker appears nowhere in the log. */
+void test_learned_text_stays_out_of_the_log(void) {
+   /* Each line is flushed as written: this test's lines start here. */
+   struct stat before;
+   TEST_ASSERT_EQUAL_INT(0, stat(s_log_path, &before));
+
+   int64_t conv = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(s_user, "Chat", &conv));
+   const char *texts[] = { "placeholder question", "placeholder answer" };
+   const char *roles[] = { "user", "assistant" };
+   int64_t ids[2];
+   for (int i = 0; i < 2; i++) {
+      ids[i] = add(conv, roles[i], texts[i]);
+   }
+   s_reply = "{\"entities\": [{\"name\": \"Zorblax Person\", \"type\": \"person\"}], "
+             "\"facts\": [{\"text\": \"Zorblax Person works at Zorblax Works.\", "
+             "\"subject\": \"Zorblax Person\", \"expires_at\": \"2099-12-25 after the "
+             "zorblax trip\", \"relations\": [{\"subject\": \"Zorblax Person\", "
+             "\"predicate\": \"works_at\", \"object\": \"Zorblax Works\"}, "
+             "{\"subject\": \"Zorblax Person\", \"predicate\": \"zorblax_rides\", "
+             "\"object\": \"a bike\"}]}], "
+             "\"preferences\": [{\"category\": \"zorblax\", \"value\": \"zorblax tea\"}], "
+             "\"title\": \"Zorblax chat\", "
+             "\"summary\": \"The user talked about Zorblax.\", \"topics\": [\"zorblax\"]}";
+   extract(conv, history_of(roles, texts, ids, 2), 2);
+
+   /* Everything the batch stored was logged before its slot was freed. */
+   static char text[65536];
+   FILE *f = fopen(s_log_path, "r");
+   TEST_ASSERT_NOT_NULL(f);
+   TEST_ASSERT_EQUAL_INT(0, fseek(f, (long)before.st_size, SEEK_SET));
+   const size_t n = fread(text, 1, sizeof(text) - 1, f);
+   text[n] = '\0';
+   fclose(f);
+   TEST_ASSERT_NULL(strstr(text, "orblax")); /* either case */
+
+   const int64_t fact = q1("SELECT id FROM memory_facts WHERE user_id = ?1", s_user);
+   const int64_t rel = q1("SELECT id FROM memory_relations WHERE user_id = ?1", s_user);
+   TEST_ASSERT_TRUE(fact > 0);
+   TEST_ASSERT_TRUE(rel > 0);
+   char line[96];
+   snprintf(line, sizeof(line), "stored fact %lld (", (long long)fact);
+   TEST_ASSERT_NOT_NULL(strstr(text, line));
+   snprintf(line, sizeof(line), "relation %lld: #", (long long)rel);
+   TEST_ASSERT_NOT_NULL(strstr(text, line));
+   TEST_ASSERT_NOT_NULL(strstr(text, " upserted (category "));
+   TEST_ASSERT_NOT_NULL(strstr(text, " custom (13 bytes) ")); /* zorblax_rides */
+   TEST_ASSERT_NOT_NULL(strstr(text, " set expires_at="));
+   snprintf(line, sizeof(line), "auto-titled conversation %lld", (long long)conv);
+   TEST_ASSERT_NOT_NULL(strstr(text, line));
+}
+
+/* A failed run's log, its last @p max bytes, for ctest to show. */
+static void print_log_tail(long max) {
+   FILE *f = fopen(s_log_path, "r");
+   if (!f) {
+      return;
+   }
+   if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > max) {
+      fseek(f, -max, SEEK_END);
+   } else {
+      fseek(f, 0, SEEK_SET);
+   }
+   printf("---- log (%s), last %ld bytes ----\n", s_log_path, max);
+   char buf[4096];
+   size_t n;
+   while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+      fwrite(buf, 1, n, stdout);
+   }
+   fclose(f);
+}
+
 int main(void) {
+   snprintf(s_log_path, sizeof(s_log_path), "/tmp/dawn-extract-log-XXXXXX");
+   const int fd = mkstemp(s_log_path);
+   if (fd < 0 || init_logging(s_log_path, LOG_TO_FILE) != 0) {
+      return 1;
+   }
+   close(fd);
    UNITY_BEGIN();
    RUN_TEST(test_history_lacking_another_sessions_rows_sends_them);
    RUN_TEST(test_complete_history_sends_only_new_rows);
@@ -1229,5 +1317,12 @@ int main(void) {
    RUN_TEST(test_range_reply_unusable_leaves_no_record);
    RUN_TEST(test_range_empty_result_keeps_its_record);
    RUN_TEST(test_range_run_keeps_the_title);
-   return UNITY_END();
+   RUN_TEST(test_learned_text_stays_out_of_the_log);
+   const int failures = UNITY_END();
+   if (failures) {
+      print_log_tail(32768);
+   }
+   /* Left open: a detached worker may still write its last line. */
+   unlink(s_log_path);
+   return failures;
 }
