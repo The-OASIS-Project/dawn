@@ -157,8 +157,8 @@ static void field_opt(out_t *o, const char *key, int64_t value) {
    }
 }
 
-/* @p num with the locale's decimal point (a comma in some: TUI start-up sets
- * the user's locale) written as JSON's '.'. */
+/* @p num with the locale's decimal point (a comma in some, should the process
+ * take one: the terminal UI takes only the user's characters) written as JSON's '.'. */
 static void json_decimal_point(char *num) {
    const char *dp = localeconv()->decimal_point;
    const size_t n = dp ? strlen(dp) : 0;

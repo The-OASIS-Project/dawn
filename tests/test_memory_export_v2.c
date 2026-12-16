@@ -308,8 +308,8 @@ static void test_seeded_self_entity_round_trips(void) {
    free(second);
 }
 
-/* The file is JSON whatever the process's locale: TUI start-up sets the
- * user's, and some write a decimal comma. */
+/* The file is JSON whatever the process's numeric locale: some write a
+ * decimal comma. */
 static void test_numbers_ignore_the_locale(void) {
    if (!setlocale(LC_NUMERIC, "en_DK.utf8") && !setlocale(LC_NUMERIC, "de_DE.utf8")) {
       TEST_IGNORE_MESSAGE("no locale with a decimal comma installed");

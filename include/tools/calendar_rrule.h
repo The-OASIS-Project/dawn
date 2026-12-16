@@ -56,11 +56,14 @@ typedef void (*calendar_rrule_emit_fn)(time_t start, void *ctx);
  * owner), so the work is bounded whatever it says: a rule with no COUNT
  * starts at the window, every rule ends at it, a COUNT rule starting too long
  * before it is refused, and rules libical can search for seconds or forever
- * are refused: every second or minute, a non-Gregorian RSCALE, filters that
+ * are refused: every second or minute, a non-Gregorian RSCALE, a BY list
+ * filled to libical's limit, filters that
  * can never match (a sixth Monday, February 30th), an all-day event repeating
  * hourly, a monthly or yearly rule picking by position among several listed
- * times, and a rule with limited dates and more listed hours, minutes and
- * seconds than can be tried quickly in the window.  RFC 5545 allows those,
+ * times, a rule with limited dates and more listed hours, minutes and
+ * seconds than can be tried quickly in the window, and a weekly rule
+ * repeating every few weeks with more listed days and times since its start
+ * than can be tried quickly.  RFC 5545 allows those,
  * but no calendar app makes them.  Times of day listed on an all-day event
  * are ignored.
  *
