@@ -353,6 +353,7 @@ typedef struct {
    const char *subject; /* the candidate's name for it, if the class has none */
    int c;               /* the candidate (index into the batch's c) */
    int rank;            /* its place in its candidate relation's list */
+   int turn;            /* its place among its candidate's, set by the refill */
 } mc_rel_found_t;
 
 typedef struct {
@@ -459,37 +460,45 @@ static int open_relations_like(mc_batch_t *b,
    return found;
 }
 
-/* Where @p k stands among its candidate's found relations, taking that
- * candidate's relation lists in turn: each list's first before any list's
- * second.  A rank per list alone would give a candidate with two lists two
- * first places, and leave a later candidate none. */
-static int turn_of(const mc_rel_pool_t *pool, int k) {
-   const mc_rel_found_t *f = &pool->items[k];
-   int turn = 0;
-   for (int j = 0; j < pool->n; j++) {
-      const mc_rel_found_t *o = &pool->items[j];
-      if (o->c == f->c && (o->rank < f->rank || (o->rank == f->rank && j < k))) {
-         turn++;
+/* Each pooled relation's place among its candidate's, taking that candidate's
+ * relation lists in turn: each list's first before any list's second.  A rank
+ * per list alone would give a candidate with two lists two first places, and
+ * leave a later candidate none.  Worked out once for the whole pool. */
+static void set_turns(mc_rel_pool_t *pool) {
+   for (int k = 0; k < pool->n; k++) {
+      mc_rel_found_t *f = &pool->items[k];
+      f->turn = 0;
+      for (int j = 0; j < pool->n; j++) {
+         const mc_rel_found_t *o = &pool->items[j];
+         if (o->c == f->c && (o->rank < f->rank || (o->rank == f->rank && j < k))) {
+            f->turn++;
+         }
       }
    }
-   return turn;
 }
 
 /* R again, when first come overflowed it: by turn across the candidates, each
- * one's first found relation before any one's second.  A candidate left short
- * is marked, for the model to be told. */
-static void refill_relations(mc_batch_t *b, const mc_rel_pool_t *pool) {
+ * one's first found relation before any one's second, until R is full.  A
+ * candidate with a relation left out is marked, for the model to be told. */
+static void refill_relations(mc_batch_t *b, mc_rel_pool_t *pool) {
+   set_turns(pool);
    b->n_r = 0;
-   int left = pool->n;
-   for (int turn = 0; left > 0; turn++) {
+   int turn = 0;
+   for (bool any = true; any && b->n_r < MC_MAX_RELATIONS; turn++) {
+      any = false;
       for (int k = 0; k < pool->n; k++) {
-         if (turn_of(pool, k) != turn) {
+         if (pool->items[k].turn != turn) {
             continue;
          }
-         left--;
+         any = true;
          if (add_relation(b, &pool->items[k]) != SUCCESS) {
             b->c[pool->items[k].c].rel_cut = true;
          }
+      }
+   }
+   for (int k = 0; k < pool->n; k++) {
+      if (pool->items[k].turn >= turn) {
+         b->c[pool->items[k].c].rel_cut = true;
       }
    }
 }
