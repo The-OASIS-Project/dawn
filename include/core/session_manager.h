@@ -803,6 +803,10 @@ typedef struct session {
    // static string.  Single-writer (the research controller, between dispatches),
    // read on the dispatch thread at loop-params construction and at finalize.
    const char *turn_save_note;
+   // Tool steps a turn may take before its last call (llm_tool_loop_params_t.max_steps;
+   // 0, the default).  Single-writer (the job worker, before its first dispatch), read
+   // on the dispatch thread at loop-params construction.
+   int turn_step_cap;
    // The loop is running a save step's tool batch: the policy lets only state-kind
    // calls through (it narrows every caller to TOOL_CALLER_SAVE_STEP's row).  Set and
    // cleared by the loop around the
@@ -1120,6 +1124,17 @@ static inline void session_set_input_token_ceiling(session_t *session, int64_t c
 static inline void session_set_turn_save_note(session_t *session, const char *note) {
    if (session != NULL) {
       session->turn_save_note = note;
+   }
+}
+
+/**
+ * @brief Let the session's turns take @p steps tool steps before their last
+ *        call (0: the default, LLM_TOOLS_MAX_ITERATIONS).  The job worker sets
+ *        it once, before its first dispatch.
+ */
+static inline void session_set_turn_step_cap(session_t *session, int steps) {
+   if (session != NULL) {
+      session->turn_step_cap = steps;
    }
 }
 

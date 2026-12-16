@@ -1226,7 +1226,9 @@ citation_reinforcement_boost = 0.05
 # url = "http://localhost:9000/sse"  # SSE endpoint of the operator-launched server
 # transport = "http+sse"
 # enabled = true
-# capabilities = "read_only"         # "dangerous" (default) or "read_only"
+# capabilities = "read_only"         # "read_only": its tools change nothing, so background
+#                                    # jobs may call them; "dangerous" (default): they act.
+#                                    # DAWN knows cbm's tools itself: this doesn't change them
 #
 # [[mcp.server]]                     # a stateless server, e.g. the coding agents' gateway
 # alias = "agents"

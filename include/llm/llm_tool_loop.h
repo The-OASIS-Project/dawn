@@ -113,6 +113,8 @@ typedef struct {
    bool pinned;                              /**< Stay on this provider for the whole turn (don't
                                               *   follow a switch_llm made during it). */
    bool tools_ran;                           /**< Out: a tool batch ran in this loop. */
+   int max_steps;                            /**< Tool steps before the last call (0 =
+                                              *   LLM_TOOLS_MAX_ITERATIONS). */
    const char *save_note;                    /**< What the turn's last call is for.  NULL
                                               *   (the default): an answer, tools off.  Set: a
                                               *   save -- this note

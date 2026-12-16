@@ -51,10 +51,12 @@
 #include "llm/llm_tool_views_apply.h"
 #include "llm/llm_tools.h"
 #include "llm/llm_turn_blocks.h"
+#include "prompts.h"
 #include "unity.h"
 
 /* More calls than any turn may make, so an extra one shows. */
-#define TEST_MAX_CALLS (LLM_TOOLS_MAX_ITERATIONS + 4)
+#define TEST_STEPS 25 /* a larger cap, as a job's */
+#define TEST_MAX_CALLS (TEST_STEPS + 4)
 #define TEST_NOTE "Last step: save what you found."
 /* Input tokens each provider call adds to the session's total. */
 #define TEST_TOKENS_PER_CALL 100
@@ -79,8 +81,9 @@ static script_t s_script;
 static int s_at;
 static int s_calls;
 static int s_sent_iteration[TEST_MAX_CALLS];
-static bool s_note_last[TEST_MAX_CALLS];    /* the history's last entry was the note */
-static bool s_flag_in_call[TEST_MAX_CALLS]; /* the save-step flag during the call */
+static bool s_note_last[TEST_MAX_CALLS];     /* the history's last entry was the note */
+static bool s_cap_note_last[TEST_MAX_CALLS]; /* ... was the step-cap note */
+static bool s_flag_in_call[TEST_MAX_CALLS];  /* the save-step flag during the call */
 static int s_batches;
 static int s_lookups_run[TEST_MAX_CALLS];
 static int s_lookups_refused[TEST_MAX_CALLS];
@@ -109,7 +112,7 @@ static void add_call(llm_tool_response_t *r, const char *name, const char *args)
    r->has_tool_calls = true;
 }
 
-static bool history_ends_with_note(struct json_object *history) {
+static bool history_ends_with(struct json_object *history, const char *text) {
    const int n = (int)json_object_array_length(history);
    if (n == 0) {
       return false;
@@ -118,7 +121,7 @@ static bool history_ends_with_note(struct json_object *history) {
    return json_object_object_get_ex(json_object_array_get_idx(history, n - 1), "content",
                                     &content) &&
           json_object_is_type(content, json_type_string) &&
-          strcmp(json_object_get_string(content), TEST_NOTE) == 0;
+          strcmp(json_object_get_string(content), text) == 0;
 }
 
 static int scripted_provider(struct json_object *history,
@@ -139,7 +142,8 @@ static int scripted_provider(struct json_object *history,
    const int call = s_calls++;
    TEST_ASSERT_TRUE_MESSAGE(call < TEST_MAX_CALLS, "more provider calls than any turn makes");
    s_sent_iteration[call] = iteration;
-   s_note_last[call] = history_ends_with_note(history);
+   s_note_last[call] = history_ends_with(history, TEST_NOTE);
+   s_cap_note_last[call] = history_ends_with(history, TOOL_LOOP_DIRECTIVE_ITERATION_CAP);
    s_flag_in_call[call] = atomic_load(&s_session.turn_save_step);
 
    /* Tools off: a server that honors it answers in words. */
@@ -627,6 +631,7 @@ void setUp(void) {
    s_batches = 0;
    memset(s_sent_iteration, 0, sizeof(s_sent_iteration));
    memset(s_note_last, 0, sizeof(s_note_last));
+   memset(s_cap_note_last, 0, sizeof(s_cap_note_last));
    memset(s_flag_in_call, 0, sizeof(s_flag_in_call));
    memset(s_lookups_run, 0, sizeof(s_lookups_run));
    memset(s_lookups_refused, 0, sizeof(s_lookups_refused));
@@ -648,8 +653,8 @@ void tearDown(void) {
    s_saved_reasoning = NULL;
 }
 
-/* A background turn, as research rounds run. */
-static char *run_loop(const char *save_note, int64_t ceiling) {
+/* A background turn, as research rounds run (@p max_steps 0) or a job's. */
+static char *run_loop_steps(const char *save_note, int64_t ceiling, int max_steps) {
    llm_tool_loop_params_t p = {
       .conversation_history = s_history,
       .input_text = "the question",
@@ -664,8 +669,13 @@ static char *run_loop(const char *save_note, int64_t ceiling) {
       .cumulative_input_token_ceiling = ceiling,
       .pinned = true,
       .save_note = save_note,
+      .max_steps = max_steps,
    };
    return llm_tool_iteration_loop(&p);
+}
+
+static char *run_loop(const char *save_note, int64_t ceiling) {
+   return run_loop_steps(save_note, ceiling, 0);
 }
 
 static int history_notes(void) {
@@ -680,8 +690,8 @@ static int history_notes(void) {
    return notes;
 }
 
-/* Without a save note the turn runs as it always has: eight steps with tools,
- * then one answer-only call, whose words are the reply. */
+/* Without a save note the turn runs eight steps with tools, then one
+ * answer-only call, told the tools are spent, whose words are the reply. */
 static void test_default_turn_ends_on_an_answer(void) {
    char *reply = run_loop(NULL, 0);
    TEST_ASSERT_EQUAL_STRING("the answer", reply);
@@ -695,6 +705,23 @@ static void test_default_turn_ends_on_an_answer(void) {
    TEST_ASSERT_EQUAL_INT(LLM_TOOLS_MAX_ITERATIONS, s_sent_iteration[LLM_TOOLS_MAX_ITERATIONS]);
    TEST_ASSERT_EQUAL_INT(LLM_TOOLS_MAX_ITERATIONS, s_batches);
    TEST_ASSERT_EQUAL_INT(0, history_notes());
+   for (int i = 0; i <= LLM_TOOLS_MAX_ITERATIONS; i++) {
+      TEST_ASSERT_EQUAL(i == LLM_TOOLS_MAX_ITERATIONS, s_cap_note_last[i]);
+   }
+}
+
+/* A turn given more steps takes them all, then answers on the step after, told
+ * why; the provider sees every call but the last as one that may use tools. */
+static void test_larger_cap_takes_its_steps(void) {
+   char *reply = run_loop_steps(NULL, 0, TEST_STEPS);
+   TEST_ASSERT_EQUAL_STRING("the answer", reply);
+   free(reply);
+   TEST_ASSERT_EQUAL_INT(TEST_STEPS + 1, s_calls);
+   TEST_ASSERT_EQUAL_INT(TEST_STEPS, s_batches);
+   for (int i = 0; i <= TEST_STEPS; i++) {
+      TEST_ASSERT_EQUAL(i == TEST_STEPS, s_sent_iteration[i] >= LLM_TOOLS_MAX_ITERATIONS);
+      TEST_ASSERT_EQUAL(i == TEST_STEPS, s_cap_note_last[i]);
+   }
 }
 
 /* A save turn: nine calls, none answer-only, so every request has the same
@@ -832,6 +859,7 @@ static void test_token_only_reasoning_saves_no_duration(void) {
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_default_turn_ends_on_an_answer);
+   RUN_TEST(test_larger_cap_takes_its_steps);
    RUN_TEST(test_save_turn_ends_after_its_save_step);
    RUN_TEST(test_save_step_repeat_makes_no_extra_call);
    RUN_TEST(test_early_end_appends_no_note);
