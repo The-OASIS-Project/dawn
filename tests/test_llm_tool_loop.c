@@ -55,7 +55,8 @@
 #include "unity.h"
 
 /* More calls than any turn may make, so an extra one shows. */
-#define TEST_MAX_CALLS (LLM_TOOLS_MAX_ITERATIONS + 4)
+#define TEST_STEPS 25 /* a larger cap, as a job's */
+#define TEST_MAX_CALLS (TEST_STEPS + 4)
 #define TEST_NOTE "Last step: save what you found."
 /* Input tokens each provider call adds to the session's total. */
 #define TEST_TOKENS_PER_CALL 100
@@ -652,8 +653,8 @@ void tearDown(void) {
    s_saved_reasoning = NULL;
 }
 
-/* A background turn, as research rounds run. */
-static char *run_loop(const char *save_note, int64_t ceiling) {
+/* A background turn, as research rounds run (@p max_steps 0) or a job's. */
+static char *run_loop_steps(const char *save_note, int64_t ceiling, int max_steps) {
    llm_tool_loop_params_t p = {
       .conversation_history = s_history,
       .input_text = "the question",
@@ -668,8 +669,13 @@ static char *run_loop(const char *save_note, int64_t ceiling) {
       .cumulative_input_token_ceiling = ceiling,
       .pinned = true,
       .save_note = save_note,
+      .max_steps = max_steps,
    };
    return llm_tool_iteration_loop(&p);
+}
+
+static char *run_loop(const char *save_note, int64_t ceiling) {
+   return run_loop_steps(save_note, ceiling, 0);
 }
 
 static int history_notes(void) {
@@ -701,6 +707,20 @@ static void test_default_turn_ends_on_an_answer(void) {
    TEST_ASSERT_EQUAL_INT(0, history_notes());
    for (int i = 0; i <= LLM_TOOLS_MAX_ITERATIONS; i++) {
       TEST_ASSERT_EQUAL(i == LLM_TOOLS_MAX_ITERATIONS, s_cap_note_last[i]);
+   }
+}
+
+/* A turn given more steps takes them all, then answers on the step after, told
+ * why; the provider sees every call but the last as one that may use tools. */
+static void test_larger_cap_takes_its_steps(void) {
+   char *reply = run_loop_steps(NULL, 0, TEST_STEPS);
+   TEST_ASSERT_EQUAL_STRING("the answer", reply);
+   free(reply);
+   TEST_ASSERT_EQUAL_INT(TEST_STEPS + 1, s_calls);
+   TEST_ASSERT_EQUAL_INT(TEST_STEPS, s_batches);
+   for (int i = 0; i <= TEST_STEPS; i++) {
+      TEST_ASSERT_EQUAL(i == TEST_STEPS, s_sent_iteration[i] >= LLM_TOOLS_MAX_ITERATIONS);
+      TEST_ASSERT_EQUAL(i == TEST_STEPS, s_cap_note_last[i]);
    }
 }
 
@@ -839,6 +859,7 @@ static void test_token_only_reasoning_saves_no_duration(void) {
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_default_turn_ends_on_an_answer);
+   RUN_TEST(test_larger_cap_takes_its_steps);
    RUN_TEST(test_save_turn_ends_after_its_save_step);
    RUN_TEST(test_save_step_repeat_makes_no_extra_call);
    RUN_TEST(test_early_end_appends_no_note);

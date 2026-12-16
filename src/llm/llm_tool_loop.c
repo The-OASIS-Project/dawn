@@ -516,9 +516,13 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
    /* The turn's last call: an answer (tools off), or with a save note, a save. */
    const bool saves = params->save_note != NULL;
 
-   for (int iteration = 0; iteration <= LLM_TOOLS_MAX_ITERATIONS; iteration++) {
+   /* Tool steps before the last call.  A provider is told only whether a call is
+    * the last (call_provider), so any cap reads the same to it. */
+   const int cap = params->max_steps > 0 ? params->max_steps : LLM_TOOLS_MAX_ITERATIONS;
+
+   for (int iteration = 0; iteration <= cap; iteration++) {
       llm_cache_monitor_set_iteration(iteration); /* tags this iteration's provider call */
-      const bool last = iteration >= LLM_TOOLS_MAX_ITERATIONS;
+      const bool last = iteration >= cap;
       const bool save_step = last && saves;
       /* Step 0: cumulative-session input-token ceiling (opt-in; 0 = unlimited).
        * Input tokens are recorded per provider response (session_record_query), so
@@ -756,7 +760,7 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
       fire_tool_iteration_boundary(params);
 
       OLOG_INFO("Tool loop: %d tool call(s) at iteration %d/%d", result.tool_calls.count, iteration,
-                LLM_TOOLS_MAX_ITERATIONS);
+                cap);
 
       for (int i = 0; i < result.tool_calls.count; i++) {
          OLOG_INFO("  Tool call [%d]: id=%s name=%s args=%s", i, result.tool_calls.calls[i].id,
@@ -916,8 +920,7 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
          return strdup("");
       }
       if (last) {
-         OLOG_WARNING("Tool loop: Max iterations (%d) reached, forcing text response",
-                      LLM_TOOLS_MAX_ITERATIONS);
+         OLOG_WARNING("Tool loop: Max iterations (%d) reached, forcing text response", cap);
 
          free_tool_result_resources(results);
          free(results);

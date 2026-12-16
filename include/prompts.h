@@ -469,7 +469,7 @@
 #define TOOL_LOOP_DIRECTIVE_REPORT_OUTCOME \
    "Tell the user how this went: what you did, and anything that failed."
 
-/* The turn reached LLM_TOOLS_MAX_ITERATIONS. */
+/* The turn reached its step cap (LLM_TOOLS_MAX_ITERATIONS, or its session's turn_step_cap). */
 #define TOOL_LOOP_DIRECTIVE_ITERATION_CAP                                          \
    "That is as many tool calls as this turn allows. Answer the user now with the " \
    "information you have gathered, without calling more tools, and say what is left undone."
