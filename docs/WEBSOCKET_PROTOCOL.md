@@ -1764,7 +1764,11 @@ Search through stored memories.
    }
 }
 ```
-Response: `search_memory_response`
+Response: `search_memory_response`, with `facts` (at most 50), `summaries` (10), `preferences` (50) and
+`entities` (50), their counts (`fact_count`, `summary_count`, `pref_count`, `entity_count`), and
+`truncated`: an object with a boolean per list (`facts`, `summaries`, `preferences`, `entities`),
+true when that list had more matches than were sent. A search has no paging: a narrower query
+reaches the rest.
 
 #### `list_memory_entities`
 List entities (the Graph tab), most mentioned first.

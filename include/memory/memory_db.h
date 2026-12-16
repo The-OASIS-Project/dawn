@@ -875,6 +875,9 @@ int memory_db_pref_list(int user_id,
  * @brief List a user's preferences fit for the session-start block: none whose
  *        value came from a batch that read outside text
  *        (memory_preferences.outside tainted)
+ *
+ * The @p max_prefs most useful (stated by the user before inferred, then the
+ * most reinforced, then the latest), returned in category order.
  */
 int memory_db_pref_list_untainted(int user_id,
                                   memory_preference_t *out_prefs,

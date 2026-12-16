@@ -3619,6 +3619,15 @@ dawn_add_unit_test(test_memory_db_insert
            unity ${CURL_LIBRARIES}
    LABEL   ci)
 
+# Memory lists that stop at a cap: an entity's relations best attested first,
+# and the memory tool's 'recent' saying when its window holds more.
+dawn_add_unit_test(test_memory_list_limits
+   SOURCES test_memory_list_limits.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES}
+   LABEL   ci)
+
 # The memory import on a real schema: the merge rule, forget records, the
 # filter's tag, field bounds, pasted text, and rows as the create path writes them.
 dawn_add_unit_test(test_memory_import
@@ -3914,6 +3923,7 @@ add_dependencies(test_memory_import_v2 models_toml_builtin)
 add_dependencies(test_memory_export_v2 models_toml_builtin)
 add_dependencies(test_memory_replace models_toml_builtin)
 add_dependencies(test_memory_db_insert models_toml_builtin)
+add_dependencies(test_memory_list_limits models_toml_builtin)
 add_dependencies(test_memory_extraction_run models_toml_builtin)
 if(ENABLE_WEBUI)
    add_dependencies(test_webui_memory_batches models_toml_builtin)

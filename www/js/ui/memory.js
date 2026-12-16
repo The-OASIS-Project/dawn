@@ -42,6 +42,7 @@
       activeTab: 'facts',
       sortByTab: { facts: 'confidence', summaries: 'created_desc' },
       searchQuery: '',
+      searchTruncated: {}, // per list: the last search had more matches than it sent
       searchTimeout: null,
       tabOffset: { facts: 0, preferences: 0, summaries: 0, entities: 0, contacts: 0 },
       tabHasMore: {
@@ -451,6 +452,7 @@
       memoryState.summaries = sortMemoryArray(payload.summaries || [], 'summaries');
       memoryState.preferences = payload.preferences || [];
       memoryState.entities = payload.entities || [];
+      memoryState.searchTruncated = payload.truncated || {};
 
       // Render search results based on active tab
       if (memoryState.activeTab === 'facts') {
@@ -595,6 +597,14 @@
       memoryElements.list.innerHTML = '<div class="memory-loading">Loading...</div>';
    }
 
+   /* After a search's list when the server had more matches than it sent. */
+   function searchCutNote(tab) {
+      const cut = memoryState.searchQuery && memoryState.searchTruncated[tab];
+      return cut
+         ? '<div class="memory-empty">More results than shown: refine the search</div>'
+         : '';
+   }
+
    function renderFactsList() {
       if (!memoryElements.list) return;
 
@@ -604,7 +614,7 @@
       }
 
       const html = memoryState.facts.map((fact) => renderFactItem(fact)).join('');
-      memoryElements.list.innerHTML = html;
+      memoryElements.list.innerHTML = html + searchCutNote('facts');
 
       // Update load more button - enable if more available
       if (memoryElements.loadMoreBtn) {
@@ -671,7 +681,7 @@
       }
 
       const html = memoryState.preferences.map((pref) => renderPreferenceItem(pref)).join('');
-      memoryElements.list.innerHTML = html;
+      memoryElements.list.innerHTML = html + searchCutNote('preferences');
 
       if (memoryElements.loadMoreBtn) {
          memoryElements.loadMoreBtn.classList.remove('hidden');
@@ -739,7 +749,7 @@
       }
 
       const html = memoryState.summaries.map((summary) => renderSummaryItem(summary)).join('');
-      memoryElements.list.innerHTML = html;
+      memoryElements.list.innerHTML = html + searchCutNote('summaries');
 
       if (memoryElements.loadMoreBtn) {
          memoryElements.loadMoreBtn.classList.remove('hidden');
@@ -805,7 +815,7 @@
       }
 
       const html = memoryState.entities.map((entity) => renderEntityItem(entity)).join('');
-      memoryElements.list.innerHTML = html;
+      memoryElements.list.innerHTML = html + searchCutNote('entities');
       /* Prepend the Phase 1 Suggested-Merges panel (no-op if there are no
        * pending proposals).  Lives in www/js/ui/memory_aliases.js. */
       if (window.DawnMemoryAliases) DawnMemoryAliases.renderProposalsPanel();
