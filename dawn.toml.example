@@ -606,6 +606,8 @@
 # forecasts, scheduled-not-yet-happened events).  Off by default.  When on,
 # extraction tags such facts with an expires_at; they leave retrieval once it
 # passes (reversible) and are hard-deleted by the nightly prune after the window.
+# When off, a date a fact is given is still kept, so turning expiry on applies to
+# facts saved meanwhile.
 # expire_enabled = false          # Master gate for fact expiry
 # expire_grace_days = 7           # Keep an expiring fact visible N days past its reference date
 # prune_expired_days = 30         # Recoverable buffer before hard-delete (0 = delete on expiry)

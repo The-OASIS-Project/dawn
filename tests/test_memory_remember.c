@@ -165,9 +165,9 @@ void test_remember_outside_a_turn_is_stated_outside_any_conversation(void) {
 }
 
 /* A dated fact given as one object, not in a list: its text is stored, not
- * the JSON. */
+ * the JSON, and its date is kept with expiry off (the default). */
 void test_remember_one_object_stores_its_text(void) {
-   g_config.memory.expire_enabled = true;
+   g_config.memory.expire_enabled = false;
    free(remember("{\"text\": \"Dentist visit on 2026-11-02\", \"expires_at\": \"2026-11-02\"}"));
    int64_t source = -1;
    int unsourced = -1;
