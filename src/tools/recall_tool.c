@@ -160,7 +160,8 @@ static char *recall_callback(const char *action, char *value, int *should_respon
                     "document search instead.");
    }
 
-   OLOG_INFO("recall: user=%d query='%.40s' candidates=%d", user_id, value, result.candidate_count);
+   OLOG_INFO("recall: user=%d query %zu bytes candidates=%d", user_id, strlen(value),
+             result.candidate_count);
 
    /* v1: the turn's injected-id set isn't wired through yet (design §4.2a
     * fallback) — pass NULL so the formatter notes the likely overlap instead

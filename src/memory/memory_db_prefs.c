@@ -112,7 +112,8 @@ int memory_db_pref_upsert(int user_id,
          sqlite3_exec(s_db.db, "RELEASE pref_upsert", NULL, NULL, NULL);
       }
       AUTH_DB_UNLOCK();
-      OLOG_INFO("memory_db: preference '%s' kept (the new value came with outside text)", category);
+      OLOG_INFO("memory_db: user %d preference %lld kept (the new value came with outside text)",
+                user_id, (long long)pref_id);
       return MEMORY_DB_SUCCESS;
    }
 
@@ -160,7 +161,8 @@ int memory_db_pref_upsert(int user_id,
       return MEMORY_DB_FAILURE;
    }
 
-   OLOG_INFO("memory_db: upserted preference %s=%s for user %d", category, value, user_id);
+   OLOG_INFO("memory_db: user %d preference %lld upserted (category %zu bytes, value %zu bytes)",
+             user_id, (long long)pref_id, strlen(category), strlen(value));
    return MEMORY_DB_SUCCESS;
 }
 

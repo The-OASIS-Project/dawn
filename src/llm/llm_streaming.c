@@ -1124,9 +1124,8 @@ static void parse_claude_event(llm_stream_context_t *ctx, const char *event_data
             ctx->tool_calls.count++;
             ctx->has_tool_calls = 1;
 
-            OLOG_INFO("Claude: Completed tool_use: %s with args: %.100s%s",
-                      ctx->provider.claude.tool_name, ctx->provider.claude.tool_args,
-                      strlen(ctx->provider.claude.tool_args) > 100 ? "..." : "");
+            OLOG_INFO("Claude: Completed tool_use: %s with args %zu bytes",
+                      ctx->provider.claude.tool_name, strlen(ctx->provider.claude.tool_args));
          }
 
          ctx->provider.claude.tool_block_active = 0;

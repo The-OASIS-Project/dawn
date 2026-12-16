@@ -97,6 +97,90 @@ static void test_shutdown_and_reinit(void) {
    TEST_ASSERT_TRUE(auth_db_is_ready());
 }
 
+/* The root page of @p index, 0 when it doesn't exist. */
+static int index_root(const char *index) {
+   sqlite3_stmt *st = NULL;
+   int root = 0;
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_prepare_v2(s_db.db,
+                                                       "SELECT rootpage FROM sqlite_master WHERE "
+                                                       "type = 'index' AND name = ?",
+                                                       -1, &st, NULL));
+   sqlite3_bind_text(st, 1, index, -1, SQLITE_STATIC);
+   if (sqlite3_step(st) == SQLITE_ROW) {
+      root = sqlite3_column_int(st, 0);
+   }
+   sqlite3_finalize(st);
+   return root;
+}
+
+/* The foreign key's index is made on every start, an upgraded database's too. */
+static void test_facts_subject_fk_index_made_on_every_start(void) {
+   char dir[] = "/tmp/dawn-authdb-XXXXXX";
+   TEST_ASSERT_NOT_NULL(mkdtemp(dir));
+   char path[64];
+   snprintf(path, sizeof(path), "%s/auth.db", dir);
+   auth_db_shutdown();
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_init(path));
+   TEST_ASSERT_NOT_EQUAL_INT(0, index_root("idx_memory_facts_subject_fk"));
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, "DROP INDEX idx_memory_facts_subject_fk",
+                                                 NULL, NULL, NULL));
+   auth_db_shutdown();
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_init(path));
+   TEST_ASSERT_NOT_EQUAL_INT(0, index_root("idx_memory_facts_subject_fk"));
+   auth_db_shutdown();
+   static const char *const suffixes[] = { "", "-wal", "-shm" };
+   for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+      char f[80];
+      snprintf(f, sizeof(f), "%s%s", path, suffixes[i]);
+      unlink(f);
+   }
+   rmdir(dir);
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_init(":memory:"));
+}
+
+/* Whether an entity delete's program (EXPLAIN lists the foreign key's
+ * sub-programs too, each numbering its cursors from 0) reads @p index by a
+ * seek: a cursor opened for reading on its root page, then a Seek* on that
+ * cursor.  A scan opens it and rewinds instead. */
+static bool entity_delete_seeks(const char *index) {
+   const int root = index_root(index);
+   TEST_ASSERT_NOT_EQUAL_INT(0, root);
+   sqlite3_stmt *st = NULL;
+   TEST_ASSERT_EQUAL_INT(
+       SQLITE_OK, sqlite3_prepare_v2(s_db.db, "EXPLAIN DELETE FROM memory_entities WHERE id = 1",
+                                     -1, &st, NULL));
+   bool on_index[64] = { false };
+   bool seeks = false;
+   while (sqlite3_step(st) == SQLITE_ROW) {
+      const int addr = sqlite3_column_int(st, 0);
+      const char *op = (const char *)sqlite3_column_text(st, 1);
+      const int p1 = sqlite3_column_int(st, 2);
+      if (addr == 0) {
+         memset(on_index, 0, sizeof(on_index)); /* a new program's cursors */
+      }
+      if (!op || p1 < 0 || p1 >= (int)(sizeof(on_index) / sizeof(on_index[0]))) {
+         continue;
+      }
+      if (strcmp(op, "OpenRead") == 0) {
+         on_index[p1] = sqlite3_column_int(st, 3) == root;
+      } else if (strncmp(op, "Seek", 4) == 0 && on_index[p1]) {
+         seeks = true;
+      }
+   }
+   sqlite3_finalize(st);
+   return seeks;
+}
+
+/* An entity delete finds the facts naming it (the foreign key's SET NULL)
+ * by seeking the foreign key's index, not by scanning every user's facts;
+ * without that index, the (user_id, subject_entity_id) one is only scanned. */
+static void test_entity_delete_finds_its_facts_by_index(void) {
+   TEST_ASSERT_TRUE(entity_delete_seeks("idx_memory_facts_subject_fk"));
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, "DROP INDEX idx_memory_facts_subject_fk",
+                                                 NULL, NULL, NULL));
+   TEST_ASSERT_FALSE(entity_delete_seeks("idx_memory_facts_subject"));
+}
+
 /* ============================================================================
  * User Tests
  * ============================================================================ */
@@ -1696,6 +1780,8 @@ int main(void) {
    RUN_TEST(test_llm_usage_log_insert_and_retention);
    RUN_TEST(test_llm_usage_rows_follow_privacy_and_deletes);
    RUN_TEST(test_shutdown_and_reinit);
+   RUN_TEST(test_facts_subject_fk_index_made_on_every_start);
+   RUN_TEST(test_entity_delete_finds_its_facts_by_index);
 
    /* Users */
    RUN_TEST(test_create_user);

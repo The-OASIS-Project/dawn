@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "core/llm_response_finalize.h"
 #include "core/session_history.h"
@@ -51,6 +52,7 @@
 #include "llm/llm_tool_views_apply.h"
 #include "llm/llm_tools.h"
 #include "llm/llm_turn_blocks.h"
+#include "logging.h"
 #include "prompts.h"
 #include "unity.h"
 
@@ -646,7 +648,15 @@ void setUp(void) {
    s_history = json_object_new_array();
 }
 
+/* A test's captured log, given back to the console here whatever the test did. */
+static char s_log_path[64];
+
 void tearDown(void) {
+   if (s_log_path[0]) {
+      init_logging(NULL, LOG_TO_CONSOLE);
+      unlink(s_log_path);
+      s_log_path[0] = '\0';
+   }
    json_object_put(s_history);
    s_history = NULL;
    json_object_put(s_saved_reasoning);
@@ -708,6 +718,31 @@ static void test_default_turn_ends_on_an_answer(void) {
    for (int i = 0; i <= LLM_TOOLS_MAX_ITERATIONS; i++) {
       TEST_ASSERT_EQUAL(i == LLM_TOOLS_MAX_ITERATIONS, s_cap_note_last[i]);
    }
+}
+
+/* A call's arguments and its result are the user's matters (a search, an
+ * email, a memory): the log gives their sizes and the call's outcome, never
+ * their text.  A save turn's last step refuses its lookup: an error. */
+static void test_calls_are_logged_by_size(void) {
+   snprintf(s_log_path, sizeof(s_log_path), "/tmp/dawn-tool-loop-log-XXXXXX");
+   const int fd = mkstemp(s_log_path);
+   TEST_ASSERT_TRUE(fd >= 0);
+   close(fd);
+   TEST_ASSERT_EQUAL_INT(0, init_logging(s_log_path, LOG_TO_FILE));
+   free(run_loop(TEST_NOTE, 0));
+   init_logging(NULL, LOG_TO_CONSOLE);
+   FILE *f = fopen(s_log_path, "r");
+   TEST_ASSERT_NOT_NULL(f);
+   static char text[65536];
+   const size_t n = fread(text, 1, sizeof(text) - 1, f);
+   text[n] = '\0';
+   fclose(f);
+   TEST_ASSERT_NULL(strstr(text, "query 1"));
+   TEST_ASSERT_NULL(strstr(text, "a finding"));
+   TEST_ASSERT_NULL(strstr(text, "result=ok"));
+   TEST_ASSERT_NOT_NULL(strstr(text, "args 15 bytes"));         /* {"q":"query 1"} */
+   TEST_ASSERT_NOT_NULL(strstr(text, "result 2 bytes, ok"));    /* ok */
+   TEST_ASSERT_NOT_NULL(strstr(text, "result 7 bytes, error")); /* refused */
 }
 
 /* A turn given more steps takes them all, then answers on the step after, told
@@ -870,5 +905,6 @@ int main(void) {
    RUN_TEST(test_reasoning_saves_its_duration);
    RUN_TEST(test_untimed_reasoning_saves_no_duration);
    RUN_TEST(test_token_only_reasoning_saves_no_duration);
+   RUN_TEST(test_calls_are_logged_by_size);
    return UNITY_END();
 }

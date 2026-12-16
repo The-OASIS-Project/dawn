@@ -1746,8 +1746,8 @@ static char *memory_action_merge_entities(int user_id, const char *value) {
    } else if (rc == MEMORY_DB_NOT_FOUND) {
       /* Race: entity deleted between lookup and link */
       OLOG_WARNING("memory_callback: merge_entities race — entity vanished between lookup and "
-                   "link (source='%s', target='%s')",
-                   source_name, target_name);
+                   "link (source %lld, target %lld)",
+                   (long long)src_entity.id, (long long)tgt_entity.id);
       return strdup(TOOL_RESULT_ERROR_MARK
                     "Error: one or both entities no longer exist (may have been deleted)");
    } else {
@@ -1875,8 +1875,8 @@ char *memoryCallback(const char *actionName, char *value, int *should_respond) {
       return strdup(TOOL_RESULT_ERROR_MARK "Invalid memory action.");
    }
 
-   OLOG_INFO("memory_callback: action='%s', value='%s', user_id=%d", actionName,
-             value ? value : "(null)", user_id);
+   OLOG_INFO("memory_callback: action='%s' (%zu bytes) user_id=%d", actionName,
+             value ? strlen(value) : 0, user_id);
 
    if (strcmp(actionName, "search") == 0) {
       /* Extract base keywords and optional time_range / as_of /

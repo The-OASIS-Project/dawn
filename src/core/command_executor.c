@@ -247,8 +247,8 @@ int command_execute(const char *device,
       result->should_respond = (should_respond != 0);
       result->result = cb_result; /* Takes ownership (may be NULL) */
 
-      OLOG_INFO("command_execute: Tool callback for '%s' -> %s", device,
-                result->result ? result->result : "(no result)");
+      OLOG_INFO("command_execute: Tool callback for '%s' -> %zu bytes%s", device,
+                result->result ? strlen(result->result) : 0, result->result ? "" : " (no result)");
       return 0;
    }
 

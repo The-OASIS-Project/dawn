@@ -424,7 +424,7 @@ DAWN keeps the thread count small. The main thread owns the voice state machine,
 │                    extraction held, the auth_db lock   │
 │                    taken per chunk (a Replace: once,   │
 │                    for the delete, the write and its   │
-│                    saved copy, about 1 s on a large    │
+│                    saved copy, 1 to 2 s on a large     │
 │                    store); its report pushed to the    │
 │                    user's tabs                         │
 │  Memory graph    — detached, one per user with a       │
@@ -639,7 +639,8 @@ Per-module locks (scoped to a single subsystem):
                                                     hold: a memory Replace (memory_db_replace_begin/_end), which
                                                     reads, deletes and writes the user's memory and writes and
                                                     fsyncs the saved copy in one hold; it grows with the store's
-                                                    rows (about 1 s at 16,500 rows on an Orin) and past about 5 s
+                                                    rows (on an Orin, about 1 s at 16,500 rows in a benchmark, 1.2 to
+                                                    1.9 s on a real store of about 16,400) and past about 5 s
                                                     clients start to time out
   tool_registry::s_registry_mutex                 — tool lookup table
   embedding_engine::s_embed_mutex                 — embed provider serialization
