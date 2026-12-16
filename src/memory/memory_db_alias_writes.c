@@ -1206,9 +1206,9 @@ int memory_db_entity_maybe_auto_promote_user_self(int user_id,
 
    if (out_promoted)
       *out_promoted = true;
-   OLOG_INFO("memory_db_alias: auto-promoted entity %lld to is_user_self=1 (canonical='%s' "
+   OLOG_INFO("memory_db_alias: auto-promoted entity %lld to is_user_self=1 (its canonical name "
              "matched users.real_name)",
-             (long long)entity_id, canonical_name);
+             (long long)entity_id);
    return MEMORY_DB_SUCCESS;
 }
 
@@ -1587,10 +1587,10 @@ static int seed_user_self_entity(int user_id,
        * in memory_types.h for resolution path.  Caller surfaces the
        * actionable hint to the operator. */
       if (err == SQLITE_CONSTRAINT_UNIQUE || err == SQLITE_CONSTRAINT_PRIMARYKEY) {
-         OLOG_WARNING("memory_db_alias: seed user-self UNIQUE collision on canonical_name "
-                      "'%s' for user %d — composite scored below promotion threshold; "
+         OLOG_WARNING("memory_db_alias: seed user-self UNIQUE collision on the canonical name "
+                      "for user %d — composite scored below promotion threshold; "
                       "operator must promote manually or change real_name",
-                      canonical_name, user_id);
+                      user_id);
          return MEMORY_DB_SELF_NAME_COLLISION;
       }
       OLOG_ERROR("memory_db_alias: seed user-self failed: %s", sqlite3_errmsg(s_db.db));

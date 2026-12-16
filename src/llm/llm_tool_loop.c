@@ -763,8 +763,10 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
                 cap);
 
       for (int i = 0; i < result.tool_calls.count; i++) {
-         OLOG_INFO("  Tool call [%d]: id=%s name=%s args=%s", i, result.tool_calls.calls[i].id,
-                   result.tool_calls.calls[i].name, result.tool_calls.calls[i].arguments);
+         OLOG_INFO("  Tool call [%d]: id=%s name=%s args %zu bytes", i,
+                   result.tool_calls.calls[i].id, result.tool_calls.calls[i].name,
+                   strlen(result.tool_calls.calls[i].arguments));
+         OLOG_DEBUG("  Tool call [%d] args: %s", i, result.tool_calls.calls[i].arguments);
       }
 
       /* Step 5: Check for duplicate tool calls (prevents infinite loops).  Not on a
@@ -843,8 +845,11 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
       /* Log tool results */
       for (int i = 0; i < results->count; i++) {
          const char *content = tool_result_content(&results->results[i]);
-         OLOG_INFO("  Tool result [%d] id=%s result=%.200s%s", i, results->results[i].tool_call_id,
-                   content, strlen(content) > 200 ? "..." : "");
+         /* The outcome, never an error's text: it often echoes the arguments. */
+         OLOG_INFO("  Tool result [%d] id=%s result %zu bytes, %s", i,
+                   results->results[i].tool_call_id, strlen(content),
+                   results->results[i].is_error ? "error" : "ok");
+         OLOG_DEBUG("  Tool result [%d]: %.200s%s", i, content, strlen(content) > 200 ? "..." : "");
       }
 
       /* Step 7: Check follow-up context BEFORE appending to history.

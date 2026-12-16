@@ -41,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "auth/auth_db.h"
 #include "auth/auth_db_internal.h"
@@ -58,6 +59,7 @@
 #include "llm/llm_third_party.h"
 #include "llm/llm_tool_history.h"
 #include "llm/llm_tools.h"
+#include "logging.h"
 #include "memory/memory_db.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_extraction_range.h"
@@ -306,7 +308,15 @@ void setUp(void) {
    s_turn_session = NULL;
 }
 
+/* A test's captured log, given back to the console here whatever the test did. */
+static char s_log_path[64];
+
 void tearDown(void) {
+   if (s_log_path[0]) {
+      init_logging(NULL, LOG_TO_CONSOLE);
+      unlink(s_log_path);
+      s_log_path[0] = '\0';
+   }
    memory_recovery_set_test_wait(NULL);
    TEST_ASSERT_TRUE(memory_extraction_wait_idle(s_user, WAIT_SEC));
    free(s_prompt);
@@ -1208,6 +1218,67 @@ void test_range_run_keeps_the_title(void) {
                            q1("SELECT title = 'Skipped' FROM conversations WHERE id = ?1", conv));
 }
 
+/* What the assistant learns stays out of the log: a batch's fact, entity,
+ * relation, preference and title, each carrying a marker word, are logged by
+ * id and size; the marker appears nowhere in the log. */
+void test_learned_text_stays_out_of_the_log(void) {
+   snprintf(s_log_path, sizeof(s_log_path), "/tmp/dawn-extract-log-XXXXXX");
+   const int fd = mkstemp(s_log_path);
+   TEST_ASSERT_TRUE(fd >= 0);
+   close(fd);
+   TEST_ASSERT_EQUAL_INT(0, init_logging(s_log_path, LOG_TO_FILE));
+
+   int64_t conv = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(s_user, "Chat", &conv));
+   const char *texts[] = { "placeholder question", "placeholder answer" };
+   const char *roles[] = { "user", "assistant" };
+   int64_t ids[2];
+   for (int i = 0; i < 2; i++) {
+      ids[i] = add(conv, roles[i], texts[i]);
+   }
+   s_reply = "{\"entities\": [{\"name\": \"Zorblax Person\", \"type\": \"person\"}], "
+             "\"facts\": [{\"text\": \"Zorblax Person works at Zorblax Works.\", "
+             "\"subject\": \"Zorblax Person\", \"expires_at\": \"2099-12-25 after the "
+             "zorblax trip\", \"relations\": [{\"subject\": \"Zorblax Person\", "
+             "\"predicate\": \"works_at\", \"object\": \"Zorblax Works\"}, "
+             "{\"subject\": \"Zorblax Person\", \"predicate\": \"zorblax_rides\", "
+             "\"object\": \"a bike\"}]}], "
+             "\"preferences\": [{\"category\": \"zorblax\", \"value\": \"zorblax tea\"}], "
+             "\"title\": \"Zorblax chat\", "
+             "\"summary\": \"The user talked about Zorblax.\", \"topics\": [\"zorblax\"]}";
+   extract(conv, history_of(roles, texts, ids, 2), 2);
+
+   /* The worker logs its last line after its slot is free: read until it is
+    * there, so the log isn't closed under it. */
+   static char text[65536];
+   const time_t until = time(NULL) + WAIT_SEC;
+   do {
+      FILE *f = fopen(s_log_path, "r");
+      TEST_ASSERT_NOT_NULL(f);
+      const size_t n = fread(text, 1, sizeof(text) - 1, f);
+      text[n] = '\0';
+      fclose(f);
+   } while (!strstr(text, "memory_extraction: completed for user") && time(NULL) < until &&
+            usleep(10000) == 0);
+   init_logging(NULL, LOG_TO_CONSOLE);
+   TEST_ASSERT_NULL(strstr(text, "orblax")); /* either case */
+
+   const int64_t fact = q1("SELECT id FROM memory_facts WHERE user_id = ?1", s_user);
+   const int64_t rel = q1("SELECT id FROM memory_relations WHERE user_id = ?1", s_user);
+   TEST_ASSERT_TRUE(fact > 0);
+   TEST_ASSERT_TRUE(rel > 0);
+   char line[96];
+   snprintf(line, sizeof(line), "stored fact %lld (", (long long)fact);
+   TEST_ASSERT_NOT_NULL(strstr(text, line));
+   snprintf(line, sizeof(line), "relation %lld: #", (long long)rel);
+   TEST_ASSERT_NOT_NULL(strstr(text, line));
+   TEST_ASSERT_NOT_NULL(strstr(text, " upserted (category "));
+   TEST_ASSERT_NOT_NULL(strstr(text, " custom (13 bytes) ")); /* zorblax_rides */
+   TEST_ASSERT_NOT_NULL(strstr(text, " set expires_at="));
+   snprintf(line, sizeof(line), "auto-titled conversation %lld", (long long)conv);
+   TEST_ASSERT_NOT_NULL(strstr(text, line));
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_history_lacking_another_sessions_rows_sends_them);
@@ -1229,5 +1300,6 @@ int main(void) {
    RUN_TEST(test_range_reply_unusable_leaves_no_record);
    RUN_TEST(test_range_empty_result_keeps_its_record);
    RUN_TEST(test_range_run_keeps_the_title);
+   RUN_TEST(test_learned_text_stays_out_of_the_log);
    return UNITY_END();
 }

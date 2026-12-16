@@ -2555,6 +2555,24 @@ int auth_db_apply_migrations(int current_version, const char *db_path) {
       errmsg = NULL;
    }
 
+   /* The foreign key's own index: an entity delete looks up the facts naming
+    * it (ON DELETE SET NULL) by subject_entity_id alone, which the index above
+    * can't serve, so without this each one scans every user's facts.  Only a
+    * database made at v47 or later has the foreign key (an older one got the
+    * column by ALTER TABLE, without it); the index is made on every database
+    * all the same, one shape for all. */
+   rc = sqlite3_exec(s_db.db,
+                     "CREATE INDEX IF NOT EXISTS idx_memory_facts_subject_fk "
+                     "ON memory_facts(subject_entity_id) "
+                     "WHERE subject_entity_id IS NOT NULL",
+                     NULL, NULL, &errmsg);
+   if (rc != SQLITE_OK) {
+      OLOG_WARNING("auth_db: could not create memory_facts subject_fk index: %s",
+                   errmsg ? errmsg : "ok");
+      sqlite3_free(errmsg);
+      errmsg = NULL;
+   }
+
    /* v58 post-migration index: idx_memory_facts_expires keeps both the nightly
     * prune_expired scan and the retrieval guard's expiry predicate cheap.
     * Partial (WHERE expires_at IS NOT NULL) because the transient set is a

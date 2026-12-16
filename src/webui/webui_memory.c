@@ -636,7 +636,7 @@ void handle_delete_memory_preference(ws_connection_t *conn, struct json_object *
       json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
       json_object_object_add(resp_payload, "message", json_object_new_string("Preference deleted"));
       session_withdraw_forgotten_async(conn->auth_user_id, true);
-      OLOG_INFO("WebUI: User %d deleted memory preference '%s'", conn->auth_user_id, category);
+      OLOG_INFO("WebUI: User %d deleted a memory preference", conn->auth_user_id);
    } else if (result == MEMORY_DB_NOT_FOUND) {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
       json_object_object_add(resp_payload, "error", json_object_new_string("Preference not found"));
