@@ -63,6 +63,11 @@ typedef struct {
  * history first); its runtime reap bounds it too. */
 #define JOB_CONTINUATIONS_MAX 8
 
+/* Tool steps a job's turn may take before its answer.  A turn someone waits on
+ * keeps LLM_TOOLS_MAX_ITERATIONS; a job is a task asked for at length (a deep
+ * dive through a code project took over 16 steps), and nobody waits on it. */
+#define JOB_TOOL_STEPS 25
+
 static void job_worker_run(job_work_t *work) {
    session_t *s = NULL;
    /* The LLM stored when the job was spawned, applied below for every run. */
@@ -99,6 +104,7 @@ static void job_worker_run(job_work_t *work) {
       return;
    }
    session_set_llm_config(s, &llm);
+   session_set_turn_step_cap(s, JOB_TOOL_STEPS);
    /* queued -> running is a state change WITHIN the active set, so it changes no
     * count — but without it a watcher's row reads 'queued' with started_at 0 for
     * the job's whole runtime, and an elapsed timer computed off that renders

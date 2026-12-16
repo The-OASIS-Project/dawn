@@ -1172,6 +1172,7 @@ static char *run_tool_loop(struct json_object *conversation_history,
    };
    /* A side call is none of the turn's: it ends as an answer. */
    loop_params.save_note = loop_params.has_session ? session->turn_save_note : NULL;
+   loop_params.max_steps = loop_params.has_session ? session->turn_step_cap : 0;
 
    response = llm_tool_iteration_loop(&loop_params);
    run->tools_ran = loop_params.tools_ran;

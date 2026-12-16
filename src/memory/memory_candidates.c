@@ -767,8 +767,9 @@ int memory_store_candidate(memory_store_t *st,
                            !outside_is_tainted(seen.outside);
    /* Expiry the extraction model attached, for a new fact and a stored one
     * said again alike (a transient fact is often stored first by `remember`
-    * and then restated): only ever set, never cleared. */
-   if (g_config.memory.expire_enabled && !onto_clean) {
+    * and then restated): only ever set, never cleared, and kept whether or not
+    * [memory] expire_enabled hides it. */
+   if (!onto_clean) {
       const int64_t ref = (cand->expires_at && *cand->expires_at)
                               ? iso8601_parse_date_utc(cand->expires_at)
                               : 0;

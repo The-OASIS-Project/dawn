@@ -369,6 +369,7 @@ int mcp_bridge_register_tool(mcp_client_t *client,
                              const char *description,
                              mcp_param_set_t *params,
                              bool dangerous,
+                             tool_action_kind_t kind,
                              size_t max_result_chars) {
    if (client == NULL || server_alias == NULL || upstream_tool_name == NULL ||
        dawn_tool_name == NULL || params == NULL) {
@@ -407,8 +408,9 @@ int mcp_bridge_register_tool(mcp_client_t *client,
    meta.param_count = slot->params.param_count;
    meta.device_type = TOOL_DEVICE_TYPE_GETTER;
    meta.results = TOOL_RESULTS_OUTSIDE; /* an upstream server's text */
-   /* default_kind stays TOOL_KIND_ACT: what an upstream tool does is the
-    * server's claim, not something DAWN can check. */
+   /* What an upstream tool does is the server's claim, not something DAWN can
+    * check: its kind comes from mcp_bridge_tool_kind(). */
+   meta.default_kind = kind;
    /* tool_capability_t is a set of flags; any OR of them is valid */
    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
    meta.capabilities = TOOL_CAP_NETWORK | (dangerous ? TOOL_CAP_DANGEROUS : TOOL_CAP_NONE);
@@ -452,6 +454,34 @@ static bool is_dangerous_tool(const char *upstream_name) {
       }
    }
    return false;
+}
+
+/* cbm's lookups, by upstream name.  DAWN knows the cbm server (alias "cbm", as
+ * code projects call it): these only query its code graph, so they read.  A cbm
+ * tool on neither this list nor the denylist acts until it is added here. */
+static bool is_cbm_lookup_tool(const char *upstream_name) {
+   static const char *const lookups[] = { "search_graph",     "query_graph",
+                                          "trace_path",       "get_code_snippet",
+                                          "get_graph_schema", "get_architecture",
+                                          "search_code",      NULL };
+   for (int i = 0; lookups[i] != NULL; i++) {
+      if (strcmp(upstream_name, lookups[i]) == 0) {
+         return true;
+      }
+   }
+   return false;
+}
+
+tool_action_kind_t mcp_bridge_tool_kind(const char *alias, const char *upstream, bool read_only) {
+   if (is_dangerous_tool(upstream)) {
+      return TOOL_KIND_ACT;
+   }
+   if (strcmp(alias, "cbm") == 0) {
+      return is_cbm_lookup_tool(upstream) ? TOOL_KIND_READ : TOOL_KIND_ACT;
+   }
+   /* Another server: the operator's word.  read_only says it changes nothing,
+    * not that it never reaches the hosts a call names, so a fetch. */
+   return read_only ? TOOL_KIND_FETCH : TOOL_KIND_ACT;
 }
 
 /* Tools intentionally NOT exposed to the LLM because a native DAWN tool already
@@ -525,7 +555,10 @@ static bool note_agent_gateway(const char *alias, bool declared, struct json_obj
 /* Register every tool from a connected server's cached tools/list result. A
  * server that is or looks like an agent gateway has none registered: its tools
  * are for DAWN's coding-agent code only. */
-static void register_server_tools(const char *alias, bool declared_gateway, mcp_client_t *client) {
+static void register_server_tools(const char *alias,
+                                  bool declared_gateway,
+                                  bool read_only,
+                                  mcp_client_t *client) {
    struct json_object *root = NULL;
    struct json_object *tools = server_tools(client, &root);
    if (tools == NULL) {
@@ -581,6 +614,7 @@ static void register_server_tools(const char *alias, bool declared_gateway, mcp_
 
       if (mcp_bridge_register_tool(client, alias, upstream, dawn_name, description, &params,
                                    is_dangerous_tool(upstream),
+                                   mcp_bridge_tool_kind(alias, upstream, read_only),
                                    mcp_bridge_result_size_hint(tool)) == SUCCESS) {
          registered++;
       } else {
@@ -677,7 +711,8 @@ int mcp_bridge_init(void) {
        * unlocked. A later lazy reconnect cannot add tools (see mcp_server_entry_t
        * note), so this is the one chance to expose this server's LLM tools. */
       if (mcp_client_connect(client) == SUCCESS) {
-         register_server_tools(srv->alias, s_servers[idx].declared_gateway, client);
+         register_server_tools(srv->alias, s_servers[idx].declared_gateway,
+                               strcmp(srv->capabilities, "read_only") == 0, client);
       } else {
          OLOG_WARNING("MCP bridge: server '%s' (%s) not ready at startup; will connect on "
                       "first use",

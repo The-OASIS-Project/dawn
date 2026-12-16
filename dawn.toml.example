@@ -606,6 +606,8 @@
 # forecasts, scheduled-not-yet-happened events).  Off by default.  When on,
 # extraction tags such facts with an expires_at; they leave retrieval once it
 # passes (reversible) and are hard-deleted by the nightly prune after the window.
+# When off, a date a fact is given is still kept, so turning expiry on applies to
+# facts saved meanwhile.
 # expire_enabled = false          # Master gate for fact expiry
 # expire_grace_days = 7           # Keep an expiring fact visible N days past its reference date
 # prune_expired_days = 30         # Recoverable buffer before hard-delete (0 = delete on expiry)
@@ -1226,7 +1228,9 @@ citation_reinforcement_boost = 0.05
 # url = "http://localhost:9000/sse"  # SSE endpoint of the operator-launched server
 # transport = "http+sse"
 # enabled = true
-# capabilities = "read_only"         # "dangerous" (default) or "read_only"
+# capabilities = "read_only"         # "read_only": its tools change nothing, so background
+#                                    # jobs may call them; "dangerous" (default): they act.
+#                                    # DAWN knows cbm's tools itself: this doesn't change them
 #
 # [[mcp.server]]                     # a stateless server, e.g. the coding agents' gateway
 # alias = "agents"
