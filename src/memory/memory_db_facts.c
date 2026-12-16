@@ -1582,8 +1582,9 @@ int memory_db_fact_prune_stale(int user_id, int stale_days, float min_confidence
 }
 
 /* v58 (C3): hard-delete facts whose expiry passed more than @p retention_days
- * ago — the "hard phase" of fact ephemerality.  The retrieval guard already
- * hides them (soft phase) the moment expires_at < now; this reclaims the row
+ * ago — the "hard phase" of fact ephemerality.  With [memory] expire_enabled on,
+ * the retrieval guard already hides them (soft phase) the moment expires_at <
+ * now, and the nightly pass calls this; it reclaims the row
  * after the recoverable window.  retention_days = 0 collapses to hard-expire on
  * the reference date (cutoff == now). */
 int memory_db_fact_prune_expired(int user_id, int retention_days, int *count_out) {

@@ -827,9 +827,10 @@ char *memory_action_search(int user_id,
  * (memory_action_remember) calls this once per fact; single-fact callers reach it
  * through that dispatcher's non-array fall-through, so behavior is unchanged. */
 /* expires_ref: AI-decided expiry reference date (unix sec) for a transient dated
- * fact, or 0 for durable.  When set and [memory] expire_enabled is on, a fresh
- * fact gets expires_at = expires_ref + grace (v58/C3).  The AI is the judge — we
- * never derive this; it only fires when the model attaches a date. */
+ * fact, or 0 for durable.  When set, a fresh fact gets expires_at = expires_ref
+ * + grace (v58/C3), kept whether or not [memory] expire_enabled hides it.  The
+ * AI is the judge — we never derive this; it only fires when the model attaches
+ * a date. */
 /* Record where a fact a "remember" created (@p created) or restated was learned:
  * the running turn's conversation, so forgetting that conversation forgets what
  * was saved in it too.  A turn whose conversation doesn't exist yet (a voice
@@ -995,11 +996,12 @@ static char *memory_action_remember_single(int user_id,
                     "next reply.");
    }
 
-   /* AI-decided expiry (v58/C3): if the model attached a reference date and
-    * expiry is enabled, set expires_at = ref + grace so this transient fact
-    * leaves retrieval after its date.  Durable facts (expires_ref == 0) are
-    * untouched. */
-   if (g_config.memory.expire_enabled && expires_ref > 0) {
+   /* AI-decided expiry (v58/C3): if the model attached a reference date, keep
+    * expires_at = ref + grace.  [memory] expire_enabled decides whether a fact
+    * past it leaves retrieval; the date is kept either way, so turning expiry
+    * on later applies to facts saved meanwhile.  Durable facts (expires_ref ==
+    * 0) are untouched. */
+   if (expires_ref > 0) {
       int64_t cutoff = expires_ref + (int64_t)g_config.memory.expire_grace_days * 86400;
       memory_db_fact_set_expires_at(fact_id, user_id, cutoff);
       OLOG_INFO("memory_callback: remember set expires_at=%ld (ref+grace=%dd) on fact %lld",
