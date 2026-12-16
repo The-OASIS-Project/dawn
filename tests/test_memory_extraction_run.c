@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -308,15 +309,12 @@ void setUp(void) {
    s_turn_session = NULL;
 }
 
-/* A test's captured log, given back to the console here whatever the test did. */
+/* The binary's log: a file opened in main() before any thread starts and kept
+ * to the end (logging is set up only while no other thread runs, and the
+ * extraction workers are detached, never joined). */
 static char s_log_path[64];
 
 void tearDown(void) {
-   if (s_log_path[0]) {
-      init_logging(NULL, LOG_TO_CONSOLE);
-      unlink(s_log_path);
-      s_log_path[0] = '\0';
-   }
    memory_recovery_set_test_wait(NULL);
    TEST_ASSERT_TRUE(memory_extraction_wait_idle(s_user, WAIT_SEC));
    free(s_prompt);
@@ -1222,11 +1220,9 @@ void test_range_run_keeps_the_title(void) {
  * relation, preference and title, each carrying a marker word, are logged by
  * id and size; the marker appears nowhere in the log. */
 void test_learned_text_stays_out_of_the_log(void) {
-   snprintf(s_log_path, sizeof(s_log_path), "/tmp/dawn-extract-log-XXXXXX");
-   const int fd = mkstemp(s_log_path);
-   TEST_ASSERT_TRUE(fd >= 0);
-   close(fd);
-   TEST_ASSERT_EQUAL_INT(0, init_logging(s_log_path, LOG_TO_FILE));
+   /* Each line is flushed as written: this test's lines start here. */
+   struct stat before;
+   TEST_ASSERT_EQUAL_INT(0, stat(s_log_path, &before));
 
    int64_t conv = 0;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(s_user, "Chat", &conv));
@@ -1248,19 +1244,14 @@ void test_learned_text_stays_out_of_the_log(void) {
              "\"summary\": \"The user talked about Zorblax.\", \"topics\": [\"zorblax\"]}";
    extract(conv, history_of(roles, texts, ids, 2), 2);
 
-   /* The worker logs its last line after its slot is free: read until it is
-    * there, so the log isn't closed under it. */
+   /* Everything the batch stored was logged before its slot was freed. */
    static char text[65536];
-   const time_t until = time(NULL) + WAIT_SEC;
-   do {
-      FILE *f = fopen(s_log_path, "r");
-      TEST_ASSERT_NOT_NULL(f);
-      const size_t n = fread(text, 1, sizeof(text) - 1, f);
-      text[n] = '\0';
-      fclose(f);
-   } while (!strstr(text, "memory_extraction: completed for user") && time(NULL) < until &&
-            usleep(10000) == 0);
-   init_logging(NULL, LOG_TO_CONSOLE);
+   FILE *f = fopen(s_log_path, "r");
+   TEST_ASSERT_NOT_NULL(f);
+   TEST_ASSERT_EQUAL_INT(0, fseek(f, (long)before.st_size, SEEK_SET));
+   const size_t n = fread(text, 1, sizeof(text) - 1, f);
+   text[n] = '\0';
+   fclose(f);
    TEST_ASSERT_NULL(strstr(text, "orblax")); /* either case */
 
    const int64_t fact = q1("SELECT id FROM memory_facts WHERE user_id = ?1", s_user);
@@ -1279,7 +1270,33 @@ void test_learned_text_stays_out_of_the_log(void) {
    TEST_ASSERT_NOT_NULL(strstr(text, line));
 }
 
+/* A failed run's log, its last @p max bytes, for ctest to show. */
+static void print_log_tail(long max) {
+   FILE *f = fopen(s_log_path, "r");
+   if (!f) {
+      return;
+   }
+   if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > max) {
+      fseek(f, -max, SEEK_END);
+   } else {
+      fseek(f, 0, SEEK_SET);
+   }
+   printf("---- log (%s), last %ld bytes ----\n", s_log_path, max);
+   char buf[4096];
+   size_t n;
+   while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+      fwrite(buf, 1, n, stdout);
+   }
+   fclose(f);
+}
+
 int main(void) {
+   snprintf(s_log_path, sizeof(s_log_path), "/tmp/dawn-extract-log-XXXXXX");
+   const int fd = mkstemp(s_log_path);
+   if (fd < 0 || init_logging(s_log_path, LOG_TO_FILE) != 0) {
+      return 1;
+   }
+   close(fd);
    UNITY_BEGIN();
    RUN_TEST(test_history_lacking_another_sessions_rows_sends_them);
    RUN_TEST(test_complete_history_sends_only_new_rows);
@@ -1301,5 +1318,11 @@ int main(void) {
    RUN_TEST(test_range_empty_result_keeps_its_record);
    RUN_TEST(test_range_run_keeps_the_title);
    RUN_TEST(test_learned_text_stays_out_of_the_log);
-   return UNITY_END();
+   const int failures = UNITY_END();
+   if (failures) {
+      print_log_tail(32768);
+   }
+   /* Left open: a detached worker may still write its last line. */
+   unlink(s_log_path);
+   return failures;
 }
