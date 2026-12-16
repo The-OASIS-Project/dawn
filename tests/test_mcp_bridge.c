@@ -356,7 +356,7 @@ static void test_register_into_registry(void) {
    mcp_param_set_t params = empty_params();
    TEST_ASSERT_EQUAL_INT(SUCCESS, mcp_bridge_register_tool(g_client, "cbm", "search_graph",
                                                            "cbm_search_graph", "Search the graph",
-                                                           &params, false, 0));
+                                                           &params, false, TOOL_KIND_ACT, 0));
    const tool_metadata_t *meta = tool_registry_find("cbm_search_graph");
    TEST_ASSERT_NOT_NULL(meta);
    TEST_ASSERT_TRUE((meta->capabilities & TOOL_CAP_NETWORK) != 0);
@@ -366,13 +366,33 @@ static void test_register_into_registry(void) {
    TEST_ASSERT_NOT_NULL(meta->callback);
 }
 
+/* cbm's lookups read and anything else of cbm's acts, whatever its server says;
+ * another server's tools fetch only when it is declared read_only. */
+static void test_tool_kind(void) {
+   TEST_ASSERT_EQUAL_INT(TOOL_KIND_READ, mcp_bridge_tool_kind("cbm", "search_graph", false));
+   TEST_ASSERT_EQUAL_INT(TOOL_KIND_ACT, mcp_bridge_tool_kind("cbm", "index_repository", true));
+   TEST_ASSERT_EQUAL_INT(TOOL_KIND_ACT, mcp_bridge_tool_kind("cbm", "a_new_tool", true));
+   TEST_ASSERT_EQUAL_INT(TOOL_KIND_ACT, mcp_bridge_tool_kind("web", "search_graph", false));
+   TEST_ASSERT_EQUAL_INT(TOOL_KIND_FETCH, mcp_bridge_tool_kind("web", "search_graph", true));
+   TEST_ASSERT_EQUAL_INT(TOOL_KIND_ACT, mcp_bridge_tool_kind("web", "index_repository", true));
+
+   /* The registered tool carries the kind it was given. */
+   mcp_param_set_t params = empty_params();
+   TEST_ASSERT_EQUAL_INT(SUCCESS, mcp_bridge_register_tool(g_client, "cbm", "search_graph",
+                                                           "cbm_search_graph", "desc", &params,
+                                                           false, TOOL_KIND_READ, 0));
+   const tool_metadata_t *meta = tool_registry_find("cbm_search_graph");
+   TEST_ASSERT_NOT_NULL(meta);
+   TEST_ASSERT_EQUAL_INT(TOOL_KIND_READ, tool_action_kind(meta, NULL, NULL, NULL));
+}
+
 /* Granted user -> dispatch forwards a tools/call carrying the upstream name. */
 static void test_dispatch_forwards_toolscall(void) {
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_mcp_grant(g_admin_uid, "cbm"));
    mcp_param_set_t params = empty_params();
-   TEST_ASSERT_EQUAL_INT(SUCCESS,
-                         mcp_bridge_register_tool(g_client, "cbm", "search_graph",
-                                                  "cbm_search_graph", "desc", &params, false, 0));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, mcp_bridge_register_tool(g_client, "cbm", "search_graph",
+                                                           "cbm_search_graph", "desc", &params,
+                                                           false, TOOL_KIND_ACT, 0));
    const tool_metadata_t *meta = tool_registry_find("cbm_search_graph");
    TEST_ASSERT_NOT_NULL(meta);
 
@@ -400,7 +420,7 @@ static void test_dispatch_marks_a_tool_error(void) {
    mcp_param_set_t params = empty_params();
    TEST_ASSERT_EQUAL_INT(SUCCESS,
                          mcp_bridge_register_tool(g_client, "cbm", "fail_tool", "cbm_fail_tool",
-                                                  "desc", &params, false, 0));
+                                                  "desc", &params, false, TOOL_KIND_ACT, 0));
    const tool_metadata_t *meta = tool_registry_find("cbm_fail_tool");
    TEST_ASSERT_NOT_NULL(meta);
    session_t *s = push_session(g_admin_uid);
@@ -419,9 +439,9 @@ static void test_dispatch_marks_a_tool_error(void) {
 static void test_dispatch_denies_without_grant(void) {
    /* No grant for g_admin_uid this test. */
    mcp_param_set_t params = empty_params();
-   TEST_ASSERT_EQUAL_INT(SUCCESS,
-                         mcp_bridge_register_tool(g_client, "cbm", "search_graph",
-                                                  "cbm_search_graph", "desc", &params, false, 0));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, mcp_bridge_register_tool(g_client, "cbm", "search_graph",
+                                                           "cbm_search_graph", "desc", &params,
+                                                           false, TOOL_KIND_ACT, 0));
    const tool_metadata_t *meta = tool_registry_find("cbm_search_graph");
    session_t *s = push_session(g_admin_uid);
    TEST_ASSERT_NOT_NULL(s);
@@ -439,9 +459,9 @@ static void test_dispatch_denies_without_grant(void) {
 static void test_dispatch_denies_without_session(void) {
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_mcp_grant(g_admin_uid, "cbm"));
    mcp_param_set_t params = empty_params();
-   TEST_ASSERT_EQUAL_INT(SUCCESS,
-                         mcp_bridge_register_tool(g_client, "cbm", "search_graph",
-                                                  "cbm_search_graph", "desc", &params, false, 0));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, mcp_bridge_register_tool(g_client, "cbm", "search_graph",
+                                                           "cbm_search_graph", "desc", &params,
+                                                           false, TOOL_KIND_ACT, 0));
    const tool_metadata_t *meta = tool_registry_find("cbm_search_graph");
    session_set_command_context(NULL); /* no authenticated caller */
    int should_respond = 0;
@@ -457,7 +477,7 @@ static void test_dangerous_tool_marked(void) {
    mcp_param_set_t params = empty_params();
    TEST_ASSERT_EQUAL_INT(SUCCESS, mcp_bridge_register_tool(g_client, "cbm", "index_repository",
                                                            "cbm_index_repository", "desc", &params,
-                                                           true, 0));
+                                                           true, TOOL_KIND_ACT, 0));
    const tool_metadata_t *meta = tool_registry_find("cbm_index_repository");
    TEST_ASSERT_NOT_NULL(meta);
    TEST_ASSERT_TRUE((meta->capabilities & TOOL_CAP_DANGEROUS) != 0);
@@ -473,7 +493,7 @@ static void test_dangerous_tool_blocks_non_admin(void) {
    mcp_param_set_t params = empty_params();
    TEST_ASSERT_EQUAL_INT(SUCCESS, mcp_bridge_register_tool(g_client, "cbm", "index_repository",
                                                            "cbm_index_repository", "desc", &params,
-                                                           true, 0));
+                                                           true, TOOL_KIND_ACT, 0));
    const tool_metadata_t *meta = tool_registry_find("cbm_index_repository");
 
    /* Make bob the current caller via a minimal session context. */
@@ -518,9 +538,9 @@ static void test_cbm_project_must_be_visible(void) {
    add_project("mine", bob.id, false);
 
    mcp_param_set_t params = empty_params();
-   TEST_ASSERT_EQUAL_INT(SUCCESS,
-                         mcp_bridge_register_tool(g_client, "cbm", "search_graph",
-                                                  "cbm_search_graph", "desc", &params, false, 0));
+   TEST_ASSERT_EQUAL_INT(SUCCESS, mcp_bridge_register_tool(g_client, "cbm", "search_graph",
+                                                           "cbm_search_graph", "desc", &params,
+                                                           false, TOOL_KIND_ACT, 0));
    const tool_metadata_t *meta = tool_registry_find("cbm_search_graph");
    TEST_ASSERT_NOT_NULL(meta);
    session_t *s = push_session(bob.id);
@@ -594,6 +614,7 @@ int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_result_size_hint);
    RUN_TEST(test_register_into_registry);
+   RUN_TEST(test_tool_kind);
    RUN_TEST(test_dispatch_forwards_toolscall);
    RUN_TEST(test_dispatch_marks_a_tool_error);
    RUN_TEST(test_dispatch_denies_without_grant);

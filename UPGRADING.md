@@ -12,6 +12,20 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-15 — MCP servers: `capabilities = "read_only"` now takes effect
+
+**What changed.** A `[[mcp.server]]` entry's `capabilities` setting was read but did nothing:
+every MCP tool counted as one that acts, so background jobs could call none of them. Now the
+tools of a server set to `"read_only"` count as lookups, which background jobs may call.
+`"dangerous"`, the default, is unchanged. The cbm code-graph server is not affected by the
+setting: DAWN knows its tools, so its lookups are open to jobs whatever it says.
+
+**What you need to do.** If you set `capabilities = "read_only"` on a server other than cbm
+whose tools can change something, set it to `"dangerous"` and restart: background jobs can
+now call that server's tools.
+
+---
+
 ## 2026-12-11 — Memory export: make a new backup
 
 **What changed.** The memory panel's Export now downloads a complete file: entities, facts with

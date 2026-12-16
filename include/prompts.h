@@ -472,7 +472,7 @@
 /* The turn reached LLM_TOOLS_MAX_ITERATIONS. */
 #define TOOL_LOOP_DIRECTIVE_ITERATION_CAP                                          \
    "That is as many tool calls as this turn allows. Answer the user now with the " \
-   "information you have gathered — do not call any more tools."
+   "information you have gathered, without calling more tools, and say what is left undone."
 
 /* Appended after a repeated tool call with identical arguments. */
 #define TOOL_LOOP_NOTE_DUPLICATE_CALL                                            \

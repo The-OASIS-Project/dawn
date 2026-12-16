@@ -342,15 +342,17 @@ static int call_provider(const llm_tool_loop_params_t *params,
    return rc;
 }
 
-/* The turn's last word: @p note appended (and saved) after the tool results,
- * then one call with tools disabled.  Returns the answer (caller frees), or
+/* The turn's last word: @p note (when not NULL) appended (and saved) after the
+ * tool results, then one call with tools disabled.  Returns the answer (caller frees), or
  * NULL when the call fails or brings no text. */
 static char *final_answer_without_tools(llm_tool_loop_params_t *params,
                                         const char *note,
                                         int iteration) {
-   const int note_at = json_object_array_length(params->conversation_history);
-   append_loop_note(params->conversation_history, note);
-   persist_appended_tool_turn(params, note_at, NULL, iteration, NULL);
+   if (note != NULL) {
+      const int note_at = json_object_array_length(params->conversation_history);
+      append_loop_note(params->conversation_history, note);
+      persist_appended_tool_turn(params, note_at, NULL, iteration, NULL);
+   }
 
    OLOG_INFO("Tool loop: Making final call without tools to present gathered results");
    llm_tool_response_t result;
@@ -605,11 +607,13 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
          }
       }
 
-      /* Step 2a: a save step is told what it is for.  After the stops above, so a
-       * turn that ends there appends nothing. */
-      if (save_step) {
+      /* Step 2a: the last step is told what it is for (a save, or an answer with
+       * the tools gone).  Without it a model mid-search can end on its thinking
+       * alone.  After the stops above, so a turn that ends there appends nothing. */
+      if (last) {
          const int note_at = json_object_array_length(params->conversation_history);
-         append_loop_note(params->conversation_history, params->save_note);
+         append_loop_note(params->conversation_history,
+                          saves ? params->save_note : TOOL_LOOP_DIRECTIVE_ITERATION_CAP);
          persist_appended_tool_turn(params, note_at, NULL, iteration, NULL);
       }
 
@@ -918,9 +922,9 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
          free_tool_result_resources(results);
          free(results);
          llm_tool_response_free(&result);
-         /* Plain wording, as the duplicate-call note: a "[System:]" prefix reads
-          * to a reasoning model as an injected directive. */
-         return final_answer_without_tools(params, TOOL_LOOP_DIRECTIVE_ITERATION_CAP, iteration);
+         /* A server that called tools on the answer-only step: the cap note is
+          * already in the history (step 2a). */
+         return final_answer_without_tools(params, NULL, iteration);
       }
 
       /* Step 11: Check interrupt.  Background turns (job / research) break only
