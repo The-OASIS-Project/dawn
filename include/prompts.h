@@ -827,6 +827,16 @@
 #define MEMORY_CONSOLIDATE_HEAD_E "\nE (entities):\n"
 #define MEMORY_CONSOLIDATE_HEAD_F "\nF (the user asked you to forget):\n"
 #define MEMORY_CONSOLIDATE_HEAD_D "\nD (set aside earlier):\n"
+/* After S when it could not hold every stored fact found near the candidates:
+ * the C ids (%s, comma-separated) shown fewer than were found. */
+#define MEMORY_CONSOLIDATE_S_CUT                                                     \
+   "(S had no room for every stored fact like %s: more like them are stored than S " \
+   "shows.)\n"
+/* After R when it could not hold every open relation the candidates' relations
+ * found: the C ids (%s, comma-separated) shown fewer than were found. */
+#define MEMORY_CONSOLIDATE_R_CUT                                                      \
+   "(R had no room for every open relation like those of %s: more are stored than R " \
+   "shows.)\n"
 
 /* The one repair round: what of the plan can't be applied (%s, one line each). */
 #define MEMORY_CONSOLIDATE_REPAIR_TEMPLATE                                               \

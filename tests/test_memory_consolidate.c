@@ -285,6 +285,220 @@ void test_nothing_similar_is_added_without_a_consolidation_round(void) {
    one_disposition_each(res.batch_id, 1);
 }
 
+/* A batch with more stored matches than S holds: every candidate is shown its
+ * closest stored fact (not the first candidates all of theirs and the rest
+ * none), and the model is told which candidates S cut: not one that simply
+ * had fewer matches, all of them shown. */
+#define WIDE_TOPICS 20   /* each with WIDE_PER_TOPIC matches: 60, past S's 40 */
+#define WIDE_PER_TOPIC 3 /* the matches the consolidator looks up per candidate */
+static const char *const k_topics[WIDE_TOPICS] = {
+   "kayak",   "violin",  "orchid", "glacier", "falcon",  "tundra",  "quartz",
+   "saffron", "lantern", "meadow", "harbor",  "cobalt",  "juniper", "pewter",
+   "walnut",  "sequoia", "marble", "ember",   "thistle", "basalt",
+};
+static const char *const k_ranks[WIDE_PER_TOPIC] = { "alpha", "bravo", "charlie" };
+static char s_plan_message[16384]; /* the plan round's message */
+static void keep_plan_message(int call) {
+   if (call == 0) {
+      safe_strscpy(s_plan_message, s_last_user);
+   }
+}
+
+/* The stored facts of topics [0, @p topics), each matched by a candidate
+ * "<topic> delta"; the extraction reply listing those candidates, then
+ * @p extra (a candidate's JSON, or ""), into @p reply. */
+static void wide_batch(int topics, const char *extra, char *reply, size_t cap) {
+   char text[96];
+   for (int t = 0; t < topics; t++) {
+      for (int r = 0; r < WIDE_PER_TOPIC; r++) {
+         snprintf(text, sizeof(text), "%s %s", k_topics[t], k_ranks[r]);
+         stored(text, "explicit", 0);
+      }
+   }
+   size_t off = (size_t)snprintf(reply, cap, "{\"facts\": [");
+   for (int t = 0; t < topics; t++) {
+      off += (size_t)snprintf(reply + off, cap - off,
+                              "%s{\"text\": \"%s delta\", \"subject\": \"Jonathan Smith\"}",
+                              t ? ", " : "", k_topics[t]);
+   }
+   snprintf(reply + off, cap - off, "%s]}", extra);
+}
+
+/* Where topic @p t's first S line is in @p s_head (NULL: none). */
+static const char *topic_line(const char *s_head, int t) {
+   const char *first = NULL;
+   char text[96];
+   for (int r = 0; r < WIDE_PER_TOPIC; r++) {
+      snprintf(text, sizeof(text), " %s %s\n", k_topics[t], k_ranks[r]);
+      const char *at = strstr(s_head, text);
+      if (at && (!first || at < first)) {
+         first = at;
+      }
+   }
+   return first;
+}
+
+void test_a_batch_past_the_stored_pool_shows_every_candidate_its_closest(void) {
+   static char reply[4096];
+   wide_batch(WIDE_TOPICS, ", {\"text\": \"zircon delta\", \"subject\": \"Jonathan Smith\"}", reply,
+              sizeof(reply));
+   stored("zircon alpha", "explicit", 0); /* its one match: shown whole */
+   script(NULL, NULL);
+   s_plan_message[0] = '\0';
+   s_before_call = keep_plan_message;
+   run(reply, 0, 0);
+   TEST_ASSERT_TRUE(s_calls >= 1);
+   const char *s_head = strstr(s_plan_message, "\nS (stored facts):\n");
+   TEST_ASSERT_NOT_NULL(s_head);
+   for (int t = 0; t < WIDE_TOPICS; t++) {
+      TEST_ASSERT_NOT_NULL_MESSAGE(topic_line(s_head, t), k_topics[t]);
+   }
+   TEST_ASSERT_NOT_NULL(strstr(s_head, " zircon alpha\n"));
+   /* Each topic had a match cut; zircon (C21, after them) had none. */
+   char note[256];
+   size_t off = (size_t)snprintf(note, sizeof(note), "S had no room for every stored fact like ");
+   for (int t = 0; t < WIDE_TOPICS; t++) {
+      off += (size_t)snprintf(note + off, sizeof(note) - off, "%sC%d", t ? ", " : "", t + 1);
+   }
+   snprintf(note + off, sizeof(note) - off, ": more");
+   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(s_head, note), s_head);
+}
+
+/* A batch whose matches fit S lists them as found, each candidate's together
+ * (the prompt such a batch always had), with no note. */
+void test_a_batch_that_fits_the_stored_pool_lists_it_as_found(void) {
+   static char reply[1024];
+   wide_batch(2, "", reply, sizeof(reply));
+   script(NULL, NULL);
+   s_plan_message[0] = '\0';
+   s_before_call = keep_plan_message;
+   run(reply, 0, 0);
+   const char *s_head = strstr(s_plan_message, "\nS (stored facts):\n");
+   TEST_ASSERT_NOT_NULL(s_head);
+   char text[96];
+   const char *second = topic_line(s_head, 1);
+   TEST_ASSERT_NOT_NULL(second);
+   for (int r = 0; r < WIDE_PER_TOPIC; r++) {
+      snprintf(text, sizeof(text), " %s %s\n", k_topics[0], k_ranks[r]);
+      const char *at = strstr(s_head, text);
+      TEST_ASSERT_NOT_NULL_MESSAGE(at, text);
+      TEST_ASSERT_TRUE_MESSAGE(at < second, text); /* all of C1's before C2's */
+   }
+   TEST_ASSERT_NULL(strstr(s_head, "had no room"));
+}
+
+/* Open relations of Jonathan Smith: @p n with predicate @p predicate, values
+ * "<prefix>NN". */
+static void open_relations(const char *predicate, const char *prefix, int n) {
+   bool created = false;
+   int64_t jon = 0;
+   memory_db_entity_upsert(s_user, "Jonathan Smith", "person", "jonathan smith", &created, &jon);
+   char value[32];
+   for (int i = 0; i < n; i++) {
+      snprintf(value, sizeof(value), "%s%02d", prefix, i);
+      TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                            memory_db_relation_create(s_user, jon, predicate, 0, value, 0, 0.9f, 0,
+                                                      0, NULL));
+   }
+}
+
+#define REL_BATCH                                                                             \
+   "{\"facts\": [{\"text\": \"Jonathan Smith works at Initech\", \"subject\": \"Jonathan "    \
+   "Smith\", \"relations\": [{\"subject\": \"Jonathan Smith\", \"predicate\": \"works_at\", " \
+   "\"object\": \"Initech\"}]}, {\"text\": \"Jonathan Smith's favorite color is green\", "    \
+   "\"subject\": \"Jonathan Smith\", \"relations\": [{\"subject\": \"Jonathan Smith\", "      \
+   "\"predicate\": \"favorite_color\", \"object\": \"green\"}]}]}"
+
+/* R as the plan round shows it. */
+static const char *plan_r(void) {
+   script(NULL, NULL);
+   s_plan_message[0] = '\0';
+   s_before_call = keep_plan_message;
+   run(REL_BATCH, 0, 0);
+   const char *r_head = strstr(s_plan_message, "\nR (");
+   TEST_ASSERT_NOT_NULL_MESSAGE(r_head, s_plan_message);
+   return r_head;
+}
+
+/* Relations that fit R are listed as found: the first candidate's, then the
+ * second's, with no note. */
+void test_relations_that_fit_r_are_listed_as_found(void) {
+   open_relations("works_at", "wa", 3);
+   open_relations("favorite_color", "fc", 3);
+   const char *r_head = plan_r();
+   const char *second = strstr(r_head, " fc0");
+   TEST_ASSERT_NOT_NULL(second);
+   for (int i = 0; i < 3; i++) {
+      char value[16];
+      snprintf(value, sizeof(value), " wa%02d", i);
+      const char *at = strstr(r_head, value);
+      TEST_ASSERT_NOT_NULL_MESSAGE(at, value);
+      TEST_ASSERT_TRUE_MESSAGE(at < second, value);
+   }
+   TEST_ASSERT_NULL(strstr(r_head, "had no room"));
+}
+
+#define MC_RELATIONS_PAST_R 30 /* more open relations than R (24) holds */
+
+/* One candidate's relation alone finds more open relations than R holds: the
+ * second candidate's are still shown, and the note names only the first. */
+void test_one_relation_past_r_leaves_room_for_the_next(void) {
+   open_relations("works_at", "wa", MC_RELATIONS_PAST_R);
+   open_relations("favorite_color", "fc", 2);
+   const char *r_head = plan_r();
+   TEST_ASSERT_NOT_NULL(strstr(r_head, " fc00"));
+   TEST_ASSERT_NOT_NULL(strstr(r_head, " fc01"));
+   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r_head, "R had no room for every open relation like those "
+                                               "of C1: more"),
+                                r_head);
+}
+
+/* One list longer than R, and nothing else to crowd it: R is full of it and
+ * the model is still told there is more. */
+void test_one_relation_list_longer_than_r_says_so(void) {
+   open_relations("works_at", "wa", MC_RELATIONS_PAST_R);
+   const char *r_head = plan_r();
+   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r_head, "R had no room for every open relation like those "
+                                               "of C1: more"),
+                                r_head);
+}
+
+/* Candidates with two relations each, one stored match per relation, one more
+ * candidate than R has room to give two: every candidate still gets its first. */
+#define MC_TWO_REL_CANDIDATES 13
+void test_r_gives_every_candidate_one_before_any_gets_two(void) {
+   static char batch[8192];
+   int off = snprintf(batch, sizeof(batch), "{\"facts\": [");
+   for (int i = 0; i < MC_TWO_REL_CANDIDATES; i++) {
+      char pa[16], pb[16], va[24], vb[24];
+      snprintf(pa, sizeof(pa), "q%ca", 'a' + i);
+      snprintf(pb, sizeof(pb), "q%cb", 'a' + i);
+      snprintf(va, sizeof(va), "%sx", pa);
+      snprintf(vb, sizeof(vb), "%sx", pb);
+      open_relations(pa, va, 1);
+      open_relations(pb, vb, 1);
+      off += snprintf(batch + off, sizeof(batch) - (size_t)off,
+                      "%s{\"text\": \"Jonathan Smith %s and %s number %d\", \"subject\": "
+                      "\"Jonathan Smith\", \"relations\": [{\"subject\": \"Jonathan Smith\", "
+                      "\"predicate\": \"%s\", \"object\": \"new\"}, {\"subject\": \"Jonathan "
+                      "Smith\", \"predicate\": \"%s\", \"object\": \"new\"}]}",
+                      i ? ", " : "", pa, pb, i, pa, pb);
+   }
+   snprintf(batch + off, sizeof(batch) - (size_t)off, "]}");
+   script(NULL, NULL);
+   s_plan_message[0] = '\0';
+   s_before_call = keep_plan_message;
+   run(batch, 0, 0);
+   const char *r_head = strstr(s_plan_message, "\nR (");
+   TEST_ASSERT_NOT_NULL_MESSAGE(r_head, s_plan_message);
+   for (int i = 0; i < MC_TWO_REL_CANDIDATES; i++) {
+      char first[24];
+      snprintf(first, sizeof(first), " q%cax00", 'a' + i);
+      TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r_head, first), first);
+   }
+   TEST_ASSERT_NOT_NULL(strstr(r_head, "R had no room for every open relation"));
+}
+
 /* With a second sample, its candidates join the first's: here a forgotten one. */
 /* What a batch stores names its conversation and range, so forgetting the
  * conversation reaches it: the summary and each fact's source row. */
@@ -1825,6 +2039,12 @@ void test_a_shortened_candidate_near_a_forgotten_fact_keeps_no_relations(void) {
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_nothing_similar_is_added_without_a_consolidation_round);
+   RUN_TEST(test_a_batch_past_the_stored_pool_shows_every_candidate_its_closest);
+   RUN_TEST(test_a_batch_that_fits_the_stored_pool_lists_it_as_found);
+   RUN_TEST(test_relations_that_fit_r_are_listed_as_found);
+   RUN_TEST(test_one_relation_past_r_leaves_room_for_the_next);
+   RUN_TEST(test_one_relation_list_longer_than_r_says_so);
+   RUN_TEST(test_r_gives_every_candidate_one_before_any_gets_two);
    RUN_TEST(test_a_batch_links_what_it_stores_to_its_conversation);
    RUN_TEST(test_a_new_entity_nothing_names_is_removed);
    RUN_TEST(test_same_text_is_reinforced_and_forgotten_text_dropped);

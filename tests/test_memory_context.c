@@ -22,6 +22,7 @@
  * kind was kept (UNKNOWN) and a clean one go in.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -173,6 +174,49 @@ static void test_tainted_preferences(void) {
    free(block);
 }
 
+/* More preferences than the block holds: it takes the most useful (told
+ * before inferred, then the most reinforced), not the alphabetically first,
+ * and lists them by category so a reinforcement alone leaves it unchanged. */
+static void test_the_block_holds_the_most_useful_preferences(void) {
+   const memory_provenance_t clean = { .outside = OUTSIDE_NONE };
+   char category[8];
+   char value[8];
+   for (int i = 1; i <= 12; i++) {
+      snprintf(category, sizeof(category), "c%02d", i);
+      snprintf(value, sizeof(value), "v%02d", i);
+      TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                            memory_db_pref_upsert(1, category, value, 0.8f,
+                                                  i == 1 ? "explicit" : "inferred", &clean));
+      if (i != 1 && i != 2 && i != 7) { /* said again: reinforced */
+         TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                               memory_db_pref_upsert(1, category, value, 0.8f, "inferred", &clean));
+      }
+   }
+   char *block = memory_build_context(1, NULL, 0);
+   TEST_ASSERT_NOT_NULL(block);
+   TEST_ASSERT_NOT_NULL(strstr(block, "- c01: v01\n")); /* told, once */
+   TEST_ASSERT_NULL(strstr(block, "- c02:"));           /* inferred, once */
+   TEST_ASSERT_NULL(strstr(block, "- c07:"));
+   const char *prev = block;
+   for (int i = 1; i <= 12; i++) {
+      if (i == 2 || i == 7) {
+         continue;
+      }
+      snprintf(category, sizeof(category), "- c%02d:", i);
+      const char *at = strstr(block, category);
+      TEST_ASSERT_NOT_NULL_MESSAGE(at, category);
+      TEST_ASSERT_TRUE_MESSAGE(at > prev, category); /* by category */
+      prev = at;
+   }
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_pref_upsert(1, "c05", "v05", 0.8f, "inferred", &clean));
+   char *again = memory_build_context(1, NULL, 0);
+   TEST_ASSERT_NOT_NULL(again);
+   TEST_ASSERT_EQUAL_STRING(block, again);
+   free(again);
+   free(block);
+}
+
 /* A cursor advance raises the conversation's floor to what the rows it
  * passes read (the first taint sticks); a continuation reads its parent's. */
 static void test_floor_rises_with_the_cursor(void) {
@@ -277,6 +321,7 @@ int main(void) {
    RUN_TEST(test_a_tainted_summary_is_left_out);
    RUN_TEST(test_only_tainted_summaries_make_no_block);
    RUN_TEST(test_tainted_preferences);
+   RUN_TEST(test_the_block_holds_the_most_useful_preferences);
    RUN_TEST(test_floor_rises_with_the_cursor);
    RUN_TEST(test_semantic_summary_keeps_outside);
    RUN_TEST(test_deleted_parent_keeps_taint);

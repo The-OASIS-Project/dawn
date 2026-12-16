@@ -1254,10 +1254,11 @@ static char *memory_action_find_duplicates(int user_id, const char *value) {
          threshold = t;
    }
 
-   memory_dup_cluster_t clusters[MEMORY_DUP_MAX_CLUSTERS];
+   /* One past the cap: whether more clusters exist than are listed. */
+   memory_dup_cluster_t clusters[MEMORY_DUP_MAX_CLUSTERS + 1];
    int cluster_count = 0;
    if (memory_embeddings_find_duplicate_clusters(user_id, threshold, clusters,
-                                                 MEMORY_DUP_MAX_CLUSTERS,
+                                                 MEMORY_DUP_MAX_CLUSTERS + 1,
                                                  &cluster_count) != MEMORY_DB_SUCCESS) {
       return strdup(TOOL_RESULT_ERROR_MARK
                     "Couldn't scan memories for duplicates (embeddings may be unavailable).");
@@ -1270,6 +1271,11 @@ static char *memory_action_find_duplicates(int user_id, const char *value) {
                   "No near-duplicate fact clusters found (similarity >= %.2f). Memory looks clean.",
                   (double)threshold);
       return msg ? msg : strdup("No near-duplicate fact clusters found.");
+   }
+
+   const bool more = cluster_count > MEMORY_DUP_MAX_CLUSTERS;
+   if (more) {
+      cluster_count = MEMORY_DUP_MAX_CLUSTERS;
    }
 
    strbuf_t sb;
@@ -1298,6 +1304,12 @@ static char *memory_action_find_duplicates(int user_id, const char *value) {
             memory_citation_record_tool_fact_current(clusters[c].ids[k]);
          }
       }
+   }
+
+   if (more) {
+      strbuf_append(&sb, "\nMore clusters exist than are listed. Merged facts drop out of the "
+                         "next scan, so run find_duplicates again after merging these; a higher "
+                         "threshold lists only the closest.\n");
    }
 
    if (strbuf_oom(&sb)) {
@@ -1378,9 +1390,13 @@ char *memory_action_recent(int user_id,
     * Total fact-side stack ≈ 31 KB.  Safe on glibc's 8 MB default pthread
     * stack; if MEMORY_RECENT_LIMIT_MAX ever bumps past ~256 (≈150 KB), move
     * these to the heap. */
-   memory_fact_t facts[MEMORY_RECENT_LIMIT_MAX];
+   memory_fact_t facts[MEMORY_RECENT_LIMIT_MAX + 1]; /* one past the limit: whether more exist */
    int fact_count = 0;
-   memory_db_fact_list_window(user_id, since, until, sort_asc, facts, fact_limit, &fact_count);
+   memory_db_fact_list_window(user_id, since, until, sort_asc, facts, fact_limit + 1, &fact_count);
+   const bool more_facts = fact_count > fact_limit;
+   if (more_facts) {
+      fact_count = fact_limit;
+   }
 
    /* See memory_action_search for source_budget clamp rationale. */
    if (source_budget <= 0)
@@ -1439,10 +1455,14 @@ char *memory_action_recent(int user_id,
     * fact arrays above the total reaches ~154 KB.  Safe on glibc's 8 MB
     * default pthread stack but bumping MEMORY_RECENT_LIMIT_MAX past ~256
     * would push past 600 KB — move these to the heap if that bump lands. */
-   memory_summary_t summaries[MEMORY_RECENT_LIMIT_MAX];
+   memory_summary_t summaries[MEMORY_RECENT_LIMIT_MAX + 1];
    int summary_count = 0;
-   memory_db_summary_list_window(user_id, since, until, sort_asc, summaries, summary_limit,
+   memory_db_summary_list_window(user_id, since, until, sort_asc, summaries, summary_limit + 1,
                                  &summary_count);
+   const bool more_summaries = summary_count > summary_limit;
+   if (more_summaries) {
+      summary_count = summary_limit;
+   }
 
    if (summary_count > 0) {
       if (strbuf_len(&sb) > 0)
@@ -1460,6 +1480,20 @@ char *memory_action_recent(int user_id,
       strbuf_appendf(&sb, "No memories found in the past %s.", period_resolved);
    } else {
       strbuf_appendf(&sb, "\nTotal: %d facts, %d conversations", fact_count, summary_count);
+      if (more_facts || more_summaries) {
+         /* The window holds more than the list shows: how to reach the rest. */
+         strbuf_appendf(&sb, "\nMore %s are in this window than shown. To see them: ",
+                        more_facts && more_summaries ? "facts and conversations"
+                        : more_facts                 ? "facts"
+                                                     : "conversations");
+         if (limit < MEMORY_RECENT_LIMIT_MAX) {
+            strbuf_appendf(&sb, "raise 'limit' (up to %d), ", MEMORY_RECENT_LIMIT_MAX);
+         }
+         strbuf_appendf(&sb,
+                        "narrow the window ('before' to skip the newest, a shorter period to "
+                        "skip the oldest), or sort '%s' to start from the other end.",
+                        sort_asc ? "newest" : "oldest");
+      }
       if (fact_count > 0)
          append_tool_citation_hint(&sb); /* adjacency cite hint, only when [ID:x] facts shown */
    }

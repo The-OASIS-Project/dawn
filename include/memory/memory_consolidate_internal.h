@@ -119,9 +119,13 @@ typedef struct {
    mc_ref_t merge_into;             /* MC_DISP_MERGE_S / _C: which */
    char text[MEMORY_FACT_TEXT_MAX]; /* a shortened text (deletion only) */
    bool shortened;
-   int64_t fact_id; /* stored as */
-   bool stored;     /* stored, or dropped as forgotten (once) */
-   float *vec;      /* its embedding (NULL: none) */
+   int64_t fact_id;               /* stored as */
+   bool stored;                   /* stored, or dropped as forgotten (once) */
+   int64_t near[MC_STORED_PER_C]; /* stored facts like it, best first */
+   int n_near;
+   bool near_cut; /* some of near[] did not fit in S */
+   bool rel_cut;  /* some open relations its relations found did not fit in R */
+   float *vec;    /* its embedding (NULL: none) */
    int dims;
    float norm;
 } mc_cand_t;

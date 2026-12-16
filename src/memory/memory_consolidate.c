@@ -286,8 +286,10 @@ static int64_t root_of(int user_id, const char *name) {
 }
 
 /* Up to MC_STORED_PER_C current facts like @p mc's text, above the search
- * floor, into S.  How many were found. */
-static int stored_like(mc_batch_t *b, const mc_cand_t *mc) {
+ * floor, into S first come (and their ids into its near[], for a fair refill
+ * should S overflow).  @p full_out is set when S had no room for one.  How
+ * many were found. */
+static int stored_like(mc_batch_t *b, mc_cand_t *mc, bool *full_out) {
    const char *text = b->cands.items[mc->cand].text;
    memory_fact_t found[MC_STORED_PER_C + 3];
    float scores[MC_STORED_PER_C + 3];
@@ -313,15 +315,101 @@ static int stored_like(mc_batch_t *b, const mc_cand_t *mc) {
           full.superseded_by != 0 || memory_db_fact_expiry_hidden(full.expires_at)) {
          continue;
       }
-      kept++;
-      add_stored(b, &full);
+      mc->near[kept++] = full.id;
+      if (add_stored(b, &full) != SUCCESS) {
+         *full_out = true;
+      }
    }
+   mc->n_near = kept;
    return kept;
 }
 
+/* S again, when first come overflowed it: by rank across the shown
+ * candidates, every candidate's closest stored fact before any one's second,
+ * so each gets the context it most needs instead of the first few taking S.
+ * A candidate left short is marked, for the model to be told. */
+static void refill_stored(mc_batch_t *b) {
+   b->n_s = 0;
+   for (int rank = 0; rank < MC_STORED_PER_C; rank++) {
+      for (int i = 0; i < b->n_shown; i++) {
+         mc_cand_t *mc = &b->c[b->shown[i]];
+         memory_fact_t f;
+         if (rank >= mc->n_near ||
+             memory_db_fact_get(mc->near[rank], b->in->user_id, &f) != MEMORY_DB_SUCCESS) {
+            continue;
+         }
+         if (add_stored(b, &f) != SUCCESS) {
+            mc->near_cut = true;
+         }
+      }
+   }
+}
+
+/* Every open relation the candidates' relations found, once, in the order
+ * found: what R is refilled from when first come overflows it. */
+typedef struct {
+   memory_relation_t rel;
+   int64_t root;        /* its subject's class */
+   const char *subject; /* the candidate's name for it, if the class has none */
+   int c;               /* the candidate (index into the batch's c) */
+   int rank;            /* its place in its candidate relation's list */
+   int turn;            /* its place among its candidate's, set by the refill */
+} mc_rel_found_t;
+
+typedef struct {
+   mc_rel_found_t *items;
+   int n, cap;
+   bool full; /* first come had no room in R for one */
+} mc_rel_pool_t;
+
+static bool rel_listed(const mc_batch_t *b, int64_t id) {
+   for (int k = 0; k < b->n_r; k++) {
+      if (b->r[k].rel.id == id) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/* @p f into R (its subject named by its class); FAILURE when R is full. */
+static int add_relation(mc_batch_t *b, const mc_rel_found_t *f) {
+   if (rel_listed(b, f->rel.id)) {
+      return SUCCESS;
+   }
+   if (b->n_r >= MC_MAX_RELATIONS) {
+      return FAILURE;
+   }
+   b->r[b->n_r].rel = f->rel;
+   int e = 0;
+   safe_strscpy(b->r[b->n_r].subject,
+                add_entity(b, f->root, &e) == SUCCESS ? b->e[e].entity.name : f->subject);
+   b->n_r++;
+   return SUCCESS;
+}
+
+/* The pool's own copy of @p f; false when out of memory. */
+static bool pool_add(mc_rel_pool_t *pool, const mc_rel_found_t *f) {
+   if (pool->n == pool->cap) {
+      const int cap = pool->cap ? pool->cap * 2 : MC_MAX_RELATIONS;
+      mc_rel_found_t *grown = realloc(pool->items, (size_t)cap * sizeof(*grown));
+      if (!grown) {
+         return false;
+      }
+      pool->items = grown;
+      pool->cap = cap;
+   }
+   pool->items[pool->n++] = *f;
+   return true;
+}
+
 /* The open relations of @p rel's subject (any of its names) with the same
- * predicate, into R.  How many there are. */
-static int open_relations_like(mc_batch_t *b, const memory_candidate_rel_t *rel) {
+ * predicate, into R first come and into @p pool.  A relation's list past
+ * MC_MAX_RELATIONS could never all show, so the pool keeps that many and
+ * marks candidate @p ci cut.  How many there are. */
+static int open_relations_like(mc_batch_t *b,
+                               const memory_candidate_rel_t *rel,
+                               int ci,
+                               mc_rel_pool_t *pool) {
    const int user_id = b->in->user_id;
    const int64_t root = root_of(user_id, rel->subject);
    if (root <= 0) {
@@ -334,30 +422,85 @@ static int open_relations_like(mc_batch_t *b, const memory_candidate_rel_t *rel)
       return 0;
    }
    int found = 0;
-   memory_relation_t rels[MC_MAX_RELATIONS];
+   int rank = 0;
+   /* One more than R holds, so a longer list is known to be longer: R can show
+    * all of a list of exactly MC_MAX_RELATIONS, and the model is told when it
+    * shows only part of one. */
+   memory_relation_t rels[MC_MAX_RELATIONS + 1];
    for (int m = 0; m < n_members; m++) {
       int n = 0;
-      if (memory_db_relation_list_open(user_id, members[m], rel->canon, rels, MC_MAX_RELATIONS,
+      if (memory_db_relation_list_open(user_id, members[m], rel->canon, rels, MC_MAX_RELATIONS + 1,
                                        &n) != MEMORY_DB_SUCCESS) {
          continue;
       }
+      if (n > MC_MAX_RELATIONS) {
+         n = MC_MAX_RELATIONS;
+         b->c[ci].rel_cut = true;
+      }
       found += n;
       for (int i = 0; i < n; i++) {
-         bool listed = false;
-         for (int k = 0; k < b->n_r && !listed; k++) {
-            listed = b->r[k].rel.id == rels[i].id;
+         bool pooled = false;
+         for (int k = 0; k < pool->n && !pooled; k++) {
+            pooled = pool->items[k].rel.id == rels[i].id;
          }
-         if (listed || b->n_r >= MC_MAX_RELATIONS) {
+         if (pooled) {
             continue;
          }
-         b->r[b->n_r].rel = rels[i];
-         int e = 0;
-         safe_strscpy(b->r[b->n_r].subject,
-                      add_entity(b, root, &e) == SUCCESS ? b->e[e].entity.name : rel->subject);
-         b->n_r++;
+         const mc_rel_found_t f = { rels[i], root, rel->subject, ci, rank };
+         if (add_relation(b, &f) != SUCCESS) {
+            pool->full = true;
+         }
+         if (rank == MC_MAX_RELATIONS) {
+            b->c[ci].rel_cut = true;
+         } else if (pool_add(pool, &f)) {
+            rank++;
+         }
       }
    }
    return found;
+}
+
+/* Each pooled relation's place among its candidate's, taking that candidate's
+ * relation lists in turn: each list's first before any list's second.  A rank
+ * per list alone would give a candidate with two lists two first places, and
+ * leave a later candidate none.  Worked out once for the whole pool. */
+static void set_turns(mc_rel_pool_t *pool) {
+   for (int k = 0; k < pool->n; k++) {
+      mc_rel_found_t *f = &pool->items[k];
+      f->turn = 0;
+      for (int j = 0; j < pool->n; j++) {
+         const mc_rel_found_t *o = &pool->items[j];
+         if (o->c == f->c && (o->rank < f->rank || (o->rank == f->rank && j < k))) {
+            f->turn++;
+         }
+      }
+   }
+}
+
+/* R again, when first come overflowed it: by turn across the candidates, each
+ * one's first found relation before any one's second, until R is full.  A
+ * candidate with a relation left out is marked, for the model to be told. */
+static void refill_relations(mc_batch_t *b, mc_rel_pool_t *pool) {
+   set_turns(pool);
+   b->n_r = 0;
+   int turn = 0;
+   for (bool any = true; any && b->n_r < MC_MAX_RELATIONS; turn++) {
+      any = false;
+      for (int k = 0; k < pool->n; k++) {
+         if (pool->items[k].turn != turn) {
+            continue;
+         }
+         any = true;
+         if (add_relation(b, &pool->items[k]) != SUCCESS) {
+            b->c[pool->items[k].c].rel_cut = true;
+         }
+      }
+   }
+   for (int k = 0; k < pool->n; k++) {
+      if (pool->items[k].turn >= turn) {
+         b->c[pool->items[k].c].rel_cut = true;
+      }
+   }
 }
 
 /* Whether @p ci may say what another candidate says (no embeddings: any may). */
@@ -420,6 +563,10 @@ static void triage(mc_batch_t *b) {
    memory_forgotten_list_t *fl = b->in->forgotten;
    memory_forgotten_prepare(fl);
    embed_candidates(b);
+   /* S and R fill first come, as found; only a batch that overflows one is
+    * filled again by a fair share across its candidates. */
+   bool s_full = false;
+   mc_rel_pool_t pool = { 0 };
    for (int i = 0; i < b->n_c; i++) {
       mc_cand_t *mc = &b->c[i];
       const memory_candidate_t *cand = &b->cands.items[mc->cand];
@@ -438,10 +585,10 @@ static void triage(mc_batch_t *b) {
       }
       /* Near a forgotten fact: never stored as new without a decision. */
       mc->near_forgotten = memory_forgotten_near(fl, cand->text);
-      bool neighbour = stored_like(b, mc) > 0;
+      bool neighbour = stored_like(b, mc, &s_full) > 0;
       for (int r = 0; r < cand->n_rels; r++) {
          const memory_candidate_rel_t *rel = &b->cands.rels[cand->first_rel + r];
-         neighbour = (!rel->dropped && open_relations_like(b, rel) > 0) || neighbour;
+         neighbour = (!rel->dropped && open_relations_like(b, rel, i, &pool) > 0) || neighbour;
       }
       neighbour = neighbour || mc->near_forgotten || has_sibling(b, i);
       if (!neighbour) {
@@ -453,6 +600,13 @@ static void triage(mc_batch_t *b) {
       b->shown[b->n_shown++] = i;
       entities_of(b, cand);
    }
+   if (s_full) {
+      refill_stored(b);
+   }
+   if (pool.full) {
+      refill_relations(b, &pool);
+   }
+   free(pool.items);
    b->res->to_model = b->n_shown;
 }
 
@@ -636,6 +790,23 @@ static void render_candidate(strbuf_t *sb,
    }
 }
 
+/* @p fmt (S_CUT or R_CUT) naming the candidates whose matches did not all
+ * fit: those with near_cut, or with rel_cut when @p rel.  Nothing if none. */
+static void append_cut(const mc_batch_t *b, strbuf_t *sb, const char *fmt, bool rel) {
+   strbuf_t ids;
+   strbuf_init(&ids, 64);
+   for (int i = 0; i < b->n_shown; i++) {
+      const mc_cand_t *mc = &b->c[b->shown[i]];
+      if (rel ? mc->rel_cut : mc->near_cut) {
+         strbuf_appendf(&ids, "%sC%d", strbuf_len(&ids) > 0 ? ", " : "", i + 1);
+      }
+   }
+   if (strbuf_len(&ids) > 0 && !strbuf_oom(&ids)) {
+      strbuf_appendf(sb, fmt, strbuf_str(&ids));
+   }
+   strbuf_free(&ids);
+}
+
 static char *step_message(mc_batch_t *b) {
    char values_base[CONFIG_DESCRIPTION_MAX];
    llm_persona_half(PERSONA_VALUES, values_base, sizeof(values_base));
@@ -668,6 +839,7 @@ static char *step_message(mc_batch_t *b) {
          strbuf_appendf(&sb, "S%d [%s%s%s] %s\n", i + 1, word ? word : "",
                         word && date[0] ? " " : "", date, b->s[i].fact_text);
       }
+      append_cut(b, &sb, MEMORY_CONSOLIDATE_S_CUT, false);
    }
    if (b->n_r > 0) {
       strbuf_append(&sb, MEMORY_CONSOLIDATE_HEAD_R);
@@ -681,6 +853,7 @@ static char *step_message(mc_batch_t *b) {
             strbuf_append(&sb, "   " MEMORY_OUTSIDE_MARK "\n");
          }
       }
+      append_cut(b, &sb, MEMORY_CONSOLIDATE_R_CUT, true);
    }
    if (b->n_e > 0 && links) { /* E is what a link names */
       strbuf_append(&sb, MEMORY_CONSOLIDATE_HEAD_E);
