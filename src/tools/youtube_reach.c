@@ -152,7 +152,8 @@ static int list_reports(const yt_auth_t *a,
 }
 
 /* Fold a job's reports into @p t; returns the days read, with the first and
- * last report dates in @p first / @p last. */
+ * last report dates in @p first / @p last, and in @p failed the posted reports
+ * that couldn't be downloaded or read. */
 static int read_reports(const yt_auth_t *a,
                         const char *job_id,
                         const char *since,
@@ -160,6 +161,7 @@ static int read_reports(const yt_auth_t *a,
                         yt_reach_table_t *t,
                         char *first,
                         char *last,
+                        int *failed,
                         yt_rc_t *rc,
                         char *err,
                         size_t err_len) {
@@ -169,12 +171,14 @@ static int read_reports(const yt_auth_t *a,
    }
    int n = list_reports(a, job_id, since, refs, MAX_REPORTS, rc, err, err_len);
    int read = 0;
+   *failed = 0;
    for (int i = 0; i < n; i++) {
       char *csv = NULL;
       /* Not cached: one file per day per report would push every other
        * action's cached answers out of the shared cache.  The thread's kept
        * connection makes the re-download cheap. */
       if (yt_get_text(a, refs[i].url, 0, &csv, NULL, 0) != YT_OK) {
+         (*failed)++;
          continue;
       }
       if (yt_reach_accumulate(csv, only_video, t) == 0) {
@@ -185,6 +189,8 @@ static int read_reports(const yt_auth_t *a,
          if (!last[0] || strncmp(refs[i].start, last, 10) > 0) {
             snprintf(last, YT_DATE_LEN, "%.10s", refs[i].start);
          }
+      } else {
+         (*failed)++;
       }
       free(csv);
    }
@@ -207,16 +213,25 @@ static const char *title_of(const yt_video_t *v, int n, const char *id) {
    return "";
 }
 
-static void append_table(strbuf_t *sb, const yt_auth_t *a, yt_reach_table_t *t, int top) {
+/* @p ends_read: end-screen reports read (0: none posted or none readable, so
+ * no end-screen numbers are shown rather than zeros) */
+static void append_table(strbuf_t *sb,
+                         const yt_auth_t *a,
+                         yt_reach_table_t *t,
+                         int top,
+                         int ends_read) {
    const yt_reach_row_t *all = &t->total;
    double es_imp = all->es_impressions, es_clicks = all->es_clicks;
    char n_imp[16];
    yt_fmt_count(all->impressions, n_imp, sizeof(n_imp));
-   strbuf_appendf(sb,
-                  "thumbnail impressions %s, click-through rate %.1f%%; end-screen elements "
-                  "%.0f shown, %.0f clicks (%.1f%%)\n",
-                  n_imp, 100 * yt_reach_ctr(t, all), es_imp, es_clicks,
-                  es_imp > 0 ? 100 * es_clicks / es_imp : 0.0);
+   strbuf_appendf(sb, "thumbnail impressions %s, click-through rate %.1f%%; ", n_imp,
+                  100 * yt_reach_ctr(t, all));
+   if (ends_read > 0) {
+      strbuf_appendf(sb, "end-screen elements %.0f shown, %.0f clicks (%.1f%%)\n", es_imp,
+                     es_clicks, es_imp > 0 ? 100 * es_clicks / es_imp : 0.0);
+   } else {
+      strbuf_append(sb, "end-screen numbers not available (no end-screen report read)\n");
+   }
 
    qsort(t->rows, (size_t)t->count, sizeof(yt_reach_row_t), by_impressions);
    int shown = t->count < top ? t->count : top;
@@ -301,16 +316,23 @@ char *youtube_reach(int user_id, const char *ref, int days) {
       return NULL;
    }
    char first[YT_DATE_LEN] = "", last[YT_DATE_LEN] = "";
-   int read = read_reports(&a, reach_id, since, vid, t, first, last, &rc, err, sizeof(err));
+   int failed = 0;
+   int read = read_reports(&a, reach_id, since, vid, t, first, last, &failed, &rc, err,
+                           sizeof(err));
+   if (rc == YT_OK && read == 0 && failed > 0) {
+      snprintf(err, sizeof(err), "%d posted report(s) couldn't be downloaded or read", failed);
+      rc = YT_ERR;
+   }
    if (rc != YT_OK) {
       free(t);
       yt_auth_clear(&a);
       return yt_error_result(rc, user_id, "impressions report", err);
    }
+   int ends_read = 0, ends_failed = 0;
    if (ends_id[0]) {
       char f2[YT_DATE_LEN] = "", l2[YT_DATE_LEN] = "";
       yt_rc_t ends_rc = YT_OK;
-      read_reports(&a, ends_id, since, vid, t, f2, l2, &ends_rc, NULL, 0);
+      ends_read = read_reports(&a, ends_id, since, vid, t, f2, l2, &ends_failed, &ends_rc, NULL, 0);
    }
 
    strbuf_t sb;
@@ -321,7 +343,16 @@ char *youtube_reach(int user_id, const char *ref, int days) {
    } else {
       strbuf_appendf(&sb, "Reach %s%s, %d daily reports from %s to %s (Pacific days):\n",
                      vid[0] ? "of video " : "of the channel", vid, read, first, last);
-      append_table(&sb, &a, t, vid[0] ? 1 : 10);
+      if (failed > 0) {
+         strbuf_appendf(&sb,
+                        "(incomplete: %d more posted report(s) couldn't be read, so these "
+                        "totals leave those days out)\n",
+                        failed);
+      }
+      append_table(&sb, &a, t, vid[0] ? 1 : 10, ends_read);
+      if (ends_read > 0 && ends_failed > 0) {
+         strbuf_appendf(&sb, "(end screens: %d report(s) couldn't be read)\n", ends_failed);
+      }
    }
    if (new_ends) {
       strbuf_append(&sb, "\nEnd-screen reports were just scheduled; they appear in about 2 days.");

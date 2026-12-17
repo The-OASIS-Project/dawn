@@ -471,27 +471,39 @@ void yt_append_revenue(strbuf_t *sb,
    json_object_put(rev);
 }
 
+/* @p prev NULL: the previous period's request failed, so it is said to be
+ * unavailable rather than shown as zeros */
 static void append_period(strbuf_t *sb, json_object *cur, json_object *prev) {
    char v[16], pv[16];
-   double views = yt_col(cur, "views"), pviews = yt_col(prev, "views");
+   double views = yt_col(cur, "views");
    yt_fmt_count(views, v, sizeof(v));
-   yt_fmt_count(pviews, pv, sizeof(pv));
    char avd[16];
    yt_fmt_duration((int)yt_col(cur, "averageViewDuration"), avd, sizeof(avd));
-   strbuf_appendf(sb, "views %s (previous period %s", v, pv);
-   if (pviews > 0) {
-      strbuf_appendf(sb, ", %+.0f%%", 100.0 * (views - pviews) / pviews);
-   }
    double gained = yt_col(cur, "subscribersGained"), lost = yt_col(cur, "subscribersLost");
-   strbuf_appendf(sb,
-                  "); watch time %.1f h (previous %.1f h); avg view %s (%.0f%% of the video)\n"
-                  "subscribers +%.0f -%.0f = %+.0f (previous period %+.0f); likes %.0f, "
-                  "comments %.0f, shares %.0f\n",
-                  yt_col(cur, "estimatedMinutesWatched") / 60.0,
-                  yt_col(prev, "estimatedMinutesWatched") / 60.0, avd,
-                  yt_col(cur, "averageViewPercentage"), gained, lost, gained - lost,
-                  yt_col(prev, "subscribersGained") - yt_col(prev, "subscribersLost"),
-                  yt_col(cur, "likes"), yt_col(cur, "comments"), yt_col(cur, "shares"));
+   if (prev) {
+      double pviews = yt_col(prev, "views");
+      yt_fmt_count(pviews, pv, sizeof(pv));
+      strbuf_appendf(sb, "views %s (previous period %s", v, pv);
+      if (pviews > 0) {
+         strbuf_appendf(sb, ", %+.0f%%", 100.0 * (views - pviews) / pviews);
+      }
+      strbuf_appendf(sb,
+                     "); watch time %.1f h (previous %.1f h); avg view %s (%.0f%% of the "
+                     "video)\nsubscribers +%.0f -%.0f = %+.0f (previous period %+.0f); ",
+                     yt_col(cur, "estimatedMinutesWatched") / 60.0,
+                     yt_col(prev, "estimatedMinutesWatched") / 60.0, avd,
+                     yt_col(cur, "averageViewPercentage"), gained, lost, gained - lost,
+                     yt_col(prev, "subscribersGained") - yt_col(prev, "subscribersLost"));
+   } else {
+      strbuf_appendf(sb,
+                     "views %s; watch time %.1f h; avg view %s (%.0f%% of the video)\n"
+                     "subscribers +%.0f -%.0f = %+.0f (the previous period couldn't be read, "
+                     "so there's no comparison); ",
+                     v, yt_col(cur, "estimatedMinutesWatched") / 60.0, avd,
+                     yt_col(cur, "averageViewPercentage"), gained, lost, gained - lost);
+   }
+   strbuf_appendf(sb, "likes %.0f, comments %.0f, shares %.0f\n", yt_col(cur, "likes"),
+                  yt_col(cur, "comments"), yt_col(cur, "shares"));
 }
 
 char *youtube_overview(int user_id, int days) {
@@ -525,7 +537,12 @@ char *youtube_overview(int user_id, int days) {
       yt_auth_clear(&a);
       return yt_error_result(rc, user_id, "analytics", err);
    }
-   yt_analytics(&a, pstart, pend, TOTAL_METRICS, NULL, NULL, NULL, 0, YT_TTL_SHORT, &prev, NULL, 0);
+   if (yt_analytics(&a, pstart, pend, TOTAL_METRICS, NULL, NULL, NULL, 0, YT_TTL_SHORT, &prev, NULL,
+                    0) != YT_OK &&
+       prev) {
+      json_object_put(prev);
+      prev = NULL; /* told as unavailable, not as zeros */
+   }
    yt_analytics(&a, start, end, "views,estimatedMinutesWatched", "creatorContentType", NULL, NULL,
                 0, YT_TTL_SHORT, &types, NULL, 0);
 
@@ -624,11 +641,12 @@ static const char *country_label(const char *c) {
    return c;
 }
 
-double yt_us_share(json_object *res) {
+bool yt_us_share(json_object *res, double *pct) {
    int c_dim, c_met;
+   *pct = 0.0;
    json_object *rows = yt_report_rows(res);
    if (!rows || !yt_report_col(res, "country", &c_dim) || !yt_report_col(res, "views", &c_met)) {
-      return 0.0;
+      return false;
    }
    double total = 0, us = 0;
    for (size_t i = 0; i < json_object_array_length(rows); i++) {
@@ -638,7 +656,11 @@ double yt_us_share(json_object *res) {
          us += yt_row_num(row, c_met);
       }
    }
-   return total > 0 ? 100.0 * us / total : 0.0;
+   if (total <= 0) {
+      return false;
+   }
+   *pct = 100.0 * us / total;
+   return true;
 }
 
 /* Top age/gender combinations: "male 25-34 31.0%, ...". */
@@ -707,8 +729,16 @@ char *youtube_audience(int user_id, int days) {
 
    strbuf_t sb;
    strbuf_init(&sb, 1024);
-   strbuf_appendf(&sb, "Audience, last %d days (%s to %s):\nUS share of views: %.1f%%\n", days,
-                  start, today, yt_us_share(geo));
+   double us = 0;
+   if (yt_us_share(geo, &us)) {
+      strbuf_appendf(&sb, "Audience, last %d days (%s to %s):\nUS share of views: %.1f%%\n", days,
+                     start, today, us);
+   } else {
+      strbuf_appendf(&sb,
+                     "Audience, last %d days (%s to %s):\nUS share of views: not available "
+                     "(no country data)\n",
+                     days, start, today);
+   }
    strbuf_append(&sb, "countries by views: ");
    yt_append_shares(&sb, geo, "country", "views", 10, country_label);
    strbuf_append(&sb, "\nage/gender (share of signed-in viewers): ");

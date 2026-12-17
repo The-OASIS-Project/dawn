@@ -129,8 +129,9 @@ void yt_append_revenue(strbuf_t *sb,
                        const char *end,
                        const char *filters);
 
-/** US share (percent) of views in a country/views result. */
-double yt_us_share(json_object *res);
+/** US share (percent) of views in a country/views result.
+ *  @return false when there is no such result or no views to divide by */
+bool yt_us_share(json_object *res, double *pct);
 
 /** Human label for an insightTrafficSourceType value (identity if unknown). */
 const char *yt_traffic_label(const char *t);

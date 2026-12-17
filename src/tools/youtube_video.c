@@ -476,19 +476,25 @@ char *youtube_compare(int user_id, int count, int days, const char *start_in, co
  * media_kit
  * ============================================================================= */
 
-static double net_subs(const yt_auth_t *a, const char *today, int days, double *views) {
+/* Views and net subscribers over the @p days ending @p today.
+ * @return false when the request failed (the numbers are then unknown, not 0) */
+static bool net_subs(const yt_auth_t *a, const char *today, int days, double *net, double *views) {
    char start[YT_DATE_LEN];
    yt_date_add(today, -(days - 1), start);
    json_object *res = NULL;
    *views = 0;
+   *net = 0;
    if (yt_analytics(a, start, today, "views,subscribersGained,subscribersLost", NULL, NULL, NULL, 0,
                     YT_TTL_SHORT, &res, NULL, 0) != YT_OK) {
-      return 0;
+      if (res) {
+         json_object_put(res);
+      }
+      return false;
    }
    *views = yt_col(res, "views");
-   double net = yt_col(res, "subscribersGained") - yt_col(res, "subscribersLost");
+   *net = yt_col(res, "subscribersGained") - yt_col(res, "subscribersLost");
    json_object_put(res);
-   return net;
+   return true;
 }
 
 static void append_audience_kit(strbuf_t *sb, const yt_auth_t *a, const char *today) {
@@ -503,8 +509,13 @@ static void append_audience_kit(strbuf_t *sb, const yt_auth_t *a, const char *to
                 NULL, 0);
    yt_analytics(a, start, today, "averageViewDuration,averageViewPercentage", NULL, NULL, NULL, 0,
                 YT_TTL_SHORT, &avg, NULL, 0);
-   strbuf_appendf(sb, "Audience, last 90 days. US share of views: %.1f%%. Top countries: ",
-                  yt_us_share(geo));
+   double us = 0;
+   if (yt_us_share(geo, &us)) {
+      strbuf_appendf(sb, "Audience, last 90 days. US share of views: %.1f%%. Top countries: ", us);
+   } else {
+      strbuf_append(sb, "Audience, last 90 days. US share of views: not available (no country "
+                        "data). Top countries: ");
+   }
    yt_append_shares(sb, geo, "country", "views", 5, NULL);
    strbuf_append(sb, "\nage: ");
    yt_append_shares(sb, demo, "ageGroup", "viewerPercentage", 4, NULL);
@@ -568,19 +579,30 @@ char *youtube_media_kit(int user_id, int count) {
    char today[YT_DATE_LEN], subs[16], avg[16], med[16];
    yt_today(today);
    yt_date_add(today, -YT_ANALYTICS_LAG_DAYS, today);
-   double views28 = 0, views90 = 0;
-   double net28 = net_subs(&a, today, 28, &views28);
-   double net90 = net_subs(&a, today, 90, &views90);
+   double views28 = 0, views90 = 0, net28 = 0, net90 = 0;
+   bool have28 = net_subs(&a, today, 28, &net28, &views28);
+   bool have90 = net_subs(&a, today, 90, &net90, &views90);
    yt_fmt_count(ch.subscribers, subs, sizeof(subs));
    yt_fmt_count(k ? sum / k : 0, avg, sizeof(avg));
    yt_fmt_count(yt_median(vals, k), med, sizeof(med));
 
    strbuf_t sb;
    strbuf_init(&sb, 2048);
+   /* A failed period is said to be unavailable: these are sponsor numbers */
+   char d28[24] = "not available", d90[24] = "not available";
+   char v28[24] = "not available", v90[24] = "not available";
+   if (have28) {
+      snprintf(d28, sizeof(d28), "%+.0f", net28);
+      snprintf(v28, sizeof(v28), "%.0f", views28);
+   }
+   if (have90) {
+      snprintf(d90, sizeof(d90), "%+.0f", net90);
+      snprintf(v90, sizeof(v90), "%.0f", views90);
+   }
    strbuf_appendf(&sb,
-                  "Media kit for %s (%s), complete through %s:\nsubscribers: %s (%+.0f in 28 "
-                  "days, %+.0f in 90 days)\nchannel views: %.0f in 28 days, %.0f in 90 days\n",
-                  ch.title, ch.handle, today, subs, net28, net90, views28, views90);
+                  "Media kit for %s (%s), complete through %s:\nsubscribers: %s (%s in 28 "
+                  "days, %s in 90 days)\nchannel views: %s in 28 days, %s in 90 days\n",
+                  ch.title, ch.handle, today, subs, d28, d90, v28, v90);
    if (k > 0) {
       strbuf_appendf(&sb,
                      "long-form views at 30 days, last %d videos with a full 30 days: average %s, "

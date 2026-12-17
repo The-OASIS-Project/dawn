@@ -66,6 +66,21 @@ static void cache_drop(yt_cache_entry_t *e) {
    memset(e, 0, sizeof(*e));
 }
 
+void yt_cache_forget_user(int user_id) {
+   char prefix[24];
+   int n = snprintf(prefix, sizeof(prefix), "%d|", user_id);
+   if (user_id <= 0 || n <= 0 || (size_t)n >= sizeof(prefix)) {
+      return;
+   }
+   pthread_mutex_lock(&s_cache_mutex);
+   for (int i = 0; i < YT_CACHE_SLOTS; i++) {
+      if (s_cache[i].key && strncmp(s_cache[i].key, prefix, (size_t)n) == 0) {
+         cache_drop(&s_cache[i]);
+      }
+   }
+   pthread_mutex_unlock(&s_cache_mutex);
+}
+
 static char *cache_key(const yt_auth_t *a, const char *url) {
    size_t n = strlen(url) + 32;
    char *k = malloc(n);

@@ -75,10 +75,11 @@ same Google account, and refreshes automatically. To switch channels, run
 ## 4. API key (public lookups)
 
 In **APIs & Services > Credentials > Create credentials > API key**. Restrict it:
-**API restrictions > YouTube Data API v3** only. Then in `secrets.toml` (top level,
-not under a section), or the WebUI's Settings > API Keys:
+**API restrictions > YouTube Data API v3** only. Then in `secrets.toml`, under
+`[secrets]`, or the WebUI's Settings > API Keys:
 
 ```toml
+[secrets]
 youtube_api_key = "AIza..."
 ```
 

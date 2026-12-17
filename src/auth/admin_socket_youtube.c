@@ -39,7 +39,7 @@
 #include "auth/auth_db.h"
 #include "logging.h"
 #include "tools/oauth_client.h"
-#include "tools/youtube_client.h" /* YOUTUBE_ACCOUNT_KEY */
+#include "tools/youtube_client.h" /* YOUTUBE_ACCOUNT_KEY, yt_cache_forget_user */
 
 #define SCOPE_DATA "https://www.googleapis.com/auth/youtube.readonly"
 #define SCOPE_ANALYTICS "https://www.googleapis.com/auth/yt-analytics.readonly"
@@ -149,6 +149,7 @@ int handle_youtube_auth_complete_cmd(int client_fd, const char *payload, uint16_
       describe_grant(&tokens, grant, sizeof(grant));
       sodium_memzero(&tokens, sizeof(tokens));
    }
+   yt_cache_forget_user(user_id); /* a relink may be another channel */
    OLOG_INFO("youtube: linked a channel for user %d", user_id);
    char msg[512];
    snprintf(msg, sizeof(msg), "YouTube channel linked for user %d. %s", user_id, grant);
