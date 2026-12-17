@@ -38,7 +38,7 @@
 #include "tools/coding_agent_report.h"
 #include "unity.h"
 
-#define ASK_MAX 4096
+#define ASK_MAX (24 * 1024) /* above the take's cut, so a test sees what it kept */
 #define POST_MAX 1024
 
 /* Read by the report threads, which the tests never join. */
@@ -322,6 +322,25 @@ static void test_only_facts_that_came(void) {
    TEST_ASSERT_NULL(strstr(g_ask, "build or test"));
 }
 
+/* A report longer than the take is shown is cut, never the commits and the
+ * commands the gateway saw it run: without them the take couldn't say what was
+ * tested. */
+static void test_long_report_keeps_commits_and_checks(void) {
+   const size_t n = 20000;
+   char *data = malloc(n + 512);
+   TEST_ASSERT_NOT_NULL(data);
+   int at = snprintf(data, n + 512, "{\"summary\":\"");
+   memset(data + at, 'r', n);
+   snprintf(data + at + n, 512, "%s",
+            "\",\"commits\":[\"ab12 fix x\"],"
+            "\"checks\":[{\"command\":\"ctest -L ci\",\"ok\":false}]}");
+   report("completed", data, 1);
+   free(data);
+   TEST_ASSERT_NOT_NULL(strstr(g_ask, "Commits:\nab12 fix x"));
+   TEST_ASSERT_NOT_NULL(strstr(g_ask, "- failed: ctest -L ci"));
+   TEST_ASSERT_NOT_NULL(strstr(g_ask, "Report:\nrrr"));
+}
+
 /* No take (failed, empty, cut off): DAWN's fixed line. */
 static void test_no_take_posts_the_fixed_line(void) {
    g_take = NULL;
@@ -364,6 +383,7 @@ int main(void) {
    RUN_TEST(test_completed_posts_the_take);
    RUN_TEST(test_check_paths_named);
    RUN_TEST(test_only_facts_that_came);
+   RUN_TEST(test_long_report_keeps_commits_and_checks);
    RUN_TEST(test_no_take_posts_the_fixed_line);
    RUN_TEST(test_flagged_report_gets_the_fixed_line);
    RUN_TEST(test_other_ends);

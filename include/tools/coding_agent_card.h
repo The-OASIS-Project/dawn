@@ -35,11 +35,16 @@ extern "C" {
 #define CODING_HEAD_LEN 40
 #define CODING_SHA256_LEN 64
 
-/** The user's own pull request title and description at publish, in bytes, so
- *  never more than the gateway's character limits: its PR_TITLE_CAP, and its
- *  PR_BODY_CAP less room for its footer (it checks the exact sum itself). */
+/** The user's own pull request title and description at publish, in UTF-8
+ *  bytes.  The title: never more than the gateway's PR_TITLE_CAP, which counts
+ *  characters.  The description's limit is the gateway's: the pr_description_max
+ *  its task_changes sends (GitHub's 65,536-character body limit, counted in
+ *  bytes, less its footer), never above CODING_PR_DESC_MAX, the most DAWN will
+ *  hold.  A gateway that sends none predates longer descriptions and refuses
+ *  more than CODING_PR_DESC_OLD_MAX (its 6,000-character body less its footer). */
 #define CODING_PR_TITLE_MAX 120
-#define CODING_PR_DESC_MAX 5900
+#define CODING_PR_DESC_MAX 65502
+#define CODING_PR_DESC_OLD_MAX 5900
 
 /** What the user chose on the WebUI card (coding_requests_card_reply). */
 typedef enum {

@@ -38,7 +38,7 @@ from starlette.responses import JSONResponse
 
 from . import github, review
 from .github import GitError
-from .runner import PR_FOOTER, body_sha256, pr_body
+from .runner import PR_DESCRIPTION_MAX, PR_FOOTER, body_sha256, pr_body
 
 MAX_WAIT_S = 25
 UPDATE_STATUS = "update-status.json"
@@ -257,7 +257,8 @@ def build(runner, cfg) -> MCPServer:
       """The task's work so far: changed files with +/- counts, its commits, paths only
       its commits changed (history_only), whether any path is a CI workflow, and the
       pull request publish would open: the title the agent wrote (pr_title; null when
-      none, then DAWN's) and the description (pr_body, with its pr_body_sha256).  With
+      none, then DAWN's) and the description (pr_body, with its pr_body_sha256; the
+      user's own may be pr_description_max UTF-8 bytes before pr_footer).  With
       `open_pr`, also the task's open pull request's title and description as GitHub
       has them (open_pr: {url, title, body, body_sha256}; GitHub's text, written by
       anyone who can edit it; null when none is open), or open_pr_error when it can't
@@ -282,7 +283,8 @@ def build(runner, cfg) -> MCPServer:
          res = {**res, **await runner.open_pr(t)}
       # task_id names refs/agent/<id> for looking locally
       return {**res, "task_id": t["id"], "pr_title": t["pr_title"], "pr_body": body,
-              "pr_body_sha256": body_sha256(body), "pr_footer": PR_FOOTER}
+              "pr_body_sha256": body_sha256(body), "pr_footer": PR_FOOTER,
+              "pr_description_max": PR_DESCRIPTION_MAX}
 
    @tool
    async def task_file(dawn_user_id: int, path: str, view: str = "diff",

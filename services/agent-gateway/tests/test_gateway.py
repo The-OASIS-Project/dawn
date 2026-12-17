@@ -878,8 +878,44 @@ def test_publish_refuses_a_moved_branch(store):
 
 def test_long_agent_body_keeps_its_footer():
    from agent_gateway import runner as rmod
-   body = rmod.pr_body({"pr_description": "x" * 9000, "summary": None})
-   assert body.endswith(rmod.PR_FOOTER) and len(body) <= rmod.PR_BODY_CAP
+   body = rmod.pr_body({"pr_description": "x" * 90000, "summary": None})
+   assert body.endswith(" [...]" + rmod.PR_FOOTER)
+   assert len(body.encode()) <= rmod.PR_BODY_CAP
+
+
+def test_pr_body_limit_is_githubs_counted_in_utf8_bytes():
+   """A description goes whole up to GitHub's body limit (in UTF-8 bytes, footer
+   included); the agent's is cut past it, the user's own refused."""
+   from agent_gateway import runner as rmod
+   room = rmod.PR_BODY_CAP - len(rmod.PR_FOOTER.encode())
+   assert rmod.PR_BODY_CAP == 65536 and rmod.PR_DESCRIPTION_MAX == room
+   for n in (6001, 60000, room):
+      text = "x" * n
+      assert rmod.pr_body({"pr_description": text, "summary": None}) == text + rmod.PR_FOOTER
+      assert rmod.edited_pr(None, text) == (None, text + rmod.PR_FOOTER)
+   with pytest.raises(ValueError, match=f"over {room} bytes"):
+      rmod.edited_pr(None, "x" * (room + 1))
+   # Non-ASCII counts its bytes, as DAWN counts it: 30,000 two-byte characters
+   # pass both; one past the room in bytes is refused, though fewer characters.
+   assert rmod.edited_pr(None, "é" * 30000)[1] == "é" * 30000 + rmod.PR_FOOTER
+   with pytest.raises(ValueError, match="over"):
+      rmod.edited_pr(None, "é" * (room // 2 + 1))
+   # Cut on a whole character, within the limit with its mark and footer.
+   for ch in ("é", "€", "\U0001F600"):
+      body = rmod.pr_body({"pr_description": ch * 40000, "summary": None})
+      assert body.endswith(" [...]" + rmod.PR_FOOTER)
+      assert len(body.encode()) <= rmod.PR_BODY_CAP
+      assert body[:-len(" [...]" + rmod.PR_FOOTER)] == ch * len(body[:-len(" [...]" +
+                                                                           rmod.PR_FOOTER)])
+
+
+def test_report_as_description_is_not_cut_short():
+   """The report is the description when the agent wrote none: kept as long as one."""
+   from agent_gateway import runner as rmod
+   assert rmod.SUMMARY_CAP >= rmod.PR_DESCRIPTION_MAX
+   report = "Did it; tests pass.  " + "r" * 59000
+   stored = rmod.clip(report, rmod.SUMMARY_CAP)  # as finish() stores it
+   assert rmod.pr_body({"pr_description": None, "summary": stored}) == report + rmod.PR_FOOTER
 
 
 def test_publish_sends_the_users_own_title_and_description(store, monkeypatch):
@@ -2316,11 +2352,12 @@ def test_shown_description_is_the_one_published():
    r = runner(s, github_token="tok")
    r.repos = Publishing()
    add_task(s)
-   s.update_task("t1", status=st.COMPLETED, summary="Fixed it.  " + "é" * 7000)
+   s.update_task("t1", status=st.COMPLETED, summary="Fixed it.  " + "é" * 40000)
    with TestClient(server.app(r, Config(token="s" * 32)), base_url="http://127.0.0.1:9760") as c:
       _, ch = call_tool(c, "task_changes", {"dawn_user_id": 1, "task_id": "t1"})
       assert ch["pr_body_sha256"] == body_sha256(ch["pr_body"])
       assert ch["pr_body"].endswith(" [...]" + PR_FOOTER)  # clipped as publish clips it
+      assert ch["pr_description_max"] == 65536 - len(PR_FOOTER.encode())
       shown = ch["pr_body_sha256"]
       s.update_task("t1", summary="Something else.")  # a revise's new report, say
       res, _ = call_tool(c, "task_publish", {"dawn_user_id": 1, "task_id": "t1",
