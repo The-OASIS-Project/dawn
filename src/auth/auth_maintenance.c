@@ -41,6 +41,9 @@
 #ifdef DAWN_ENABLE_STAT_TOOL
 #include "core/stat_service.h"
 #endif
+#ifdef DAWN_ENABLE_SCHWAB_TOOL
+#include "tools/schwab_snapshot_job.h"
+#endif
 
 /* Thread state */
 static pthread_t s_maintenance_thread;
@@ -160,6 +163,11 @@ static void *maintenance_thread_func(void *arg) {
 
       /* Nightly memory decay and pruning (no-ops if not time yet) */
       memory_run_nightly_decay();
+
+      /* Daily portfolio snapshot after the US market close (no-op until then) */
+#ifdef DAWN_ENABLE_SCHWAB_TOOL
+      schwab_snapshot_run_daily(time(NULL));
+#endif
    }
 
    OLOG_INFO("auth_maintenance: thread stopped");

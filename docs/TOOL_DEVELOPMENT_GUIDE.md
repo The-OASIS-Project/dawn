@@ -878,6 +878,34 @@ timeout_seconds = 60
 verbose_logging = false
 ```
 
+### Background Work a Tool Owns
+
+Some tools need data written on a clock, not on request: the `stocks` tool's
+`portfolio_history` action reads a portfolio value DAWN records after each trading
+day's close, because Schwab serves no past account values. Don't drive such a write
+through the LLM scheduler: a scheduled task's tool output is discarded, and the
+write would depend on a model calling the tool correctly. Write it natively:
+
+- **A `*_run_daily(time_t now)` function**, called every tick from the auth
+  maintenance thread (`src/auth/auth_maintenance.c`, every 15 minutes, nice 10),
+  like `memory_run_nightly_decay()`. It returns at once until its time; gate it with
+  the tool's compile flag at the call site.
+- **A double-run guard** in the function (the maintenance thread is its only
+  caller), and **idempotent storage** keyed by the date, so a restart or a second
+  tick never doubles a day. The stored rows are the guard across restarts.
+- **Failures are recorded, not papered over.** The stocks snapshot logs an error,
+  stores the date as skipped with the reason (the read side lists it), tells the
+  user the first time (`webui_broadcast_attention_alert`, level `"ambient"`; when
+  it reaches no open tab, `missed_notif_insert` queues it for the next connect, as
+  `job_notify_user()` does), and retries hourly until the day ends. It never fills
+  a day in from other data.
+- **Its settings are the tool's own config section** (`config_parser` +
+  `config_writer`), so they round-trip through a WebUI save.
+
+`src/tools/schwab_snapshot_job.c` (the job and the `[stocks]` settings) and
+`src/tools/schwab_snapshot.c` (storage and the read side) are the worked example;
+`tests/test_schwab_snapshot.c` tests the job against a stubbed service.
+
 ---
 
 ## Security Considerations

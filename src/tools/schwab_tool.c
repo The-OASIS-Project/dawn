@@ -25,10 +25,14 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
+#include "core/market_hours.h"
 #include "dawn_error.h"
 #include "logging.h"
 #include "tools/schwab_service.h"
+#include "tools/schwab_snapshot.h"
+#include "tools/schwab_snapshot_job.h"
 #include "tools/schwab_watchlist.h"
 #include "tools/tool_registry.h"
 
@@ -42,6 +46,8 @@ static const treg_param_t schwab_params[] = {
        .description =
            "'quote' (live prices — needs symbols), 'portfolio' (holdings + balances + "
            "unrealized P/L across all the user's Schwab accounts), 'accounts' (balances only), "
+           "'portfolio_history' (the portfolio's total value per trading day as DAWN recorded "
+           "it after each close, for charting it over time; lists skipped/missing days), "
            "'history' (price history + analytics for ONE symbol over a range), 'fundamentals' "
            "(valuation: P/E, EPS, market cap, dividend yield, 52-week range, beta — one or more "
            "symbols), 'transactions' (recent account activity: trades, dividends, deposits/"
@@ -50,9 +56,9 @@ static const treg_param_t schwab_params[] = {
        .type = TOOL_PARAM_TYPE_ENUM,
        .required = true,
        .maps_to = TOOL_MAPS_TO_ACTION,
-       .enum_values = { "quote", "portfolio", "accounts", "history", "fundamentals", "transactions",
-                        "watch_add", "watch_remove", "watch_list" },
-       .enum_count = 9,
+       .enum_values = { "quote", "portfolio", "accounts", "portfolio_history", "history",
+                        "fundamentals", "transactions", "watch_add", "watch_remove", "watch_list" },
+       .enum_count = 10,
    },
    {
        .name = "symbols",
@@ -60,15 +66,16 @@ static const treg_param_t schwab_params[] = {
                       "comma-separated (e.g. 'NVDA' or 'NVDA, AMD, AAPL'). For 'history': a "
                       "single symbol. For 'transactions': an optional single-symbol filter "
                       "(note: won't reliably match dividend rows). Ignored for "
-                      "portfolio/accounts.",
+                      "portfolio/accounts/portfolio_history.",
        .type = TOOL_PARAM_TYPE_STRING,
        .required = false,
        .maps_to = TOOL_MAPS_TO_VALUE,
    },
    {
        .name = "range",
-       .description = "history only: how far back — '1mo','3mo','6mo','1y','5y','ytd' "
-                      "(default '1y'). Ignored when 'start' is given.",
+       .description = "history/portfolio_history: how far back — '1mo','3mo','6mo','1y','5y',"
+                      "'ytd' (default '1y' for history, everything recorded for "
+                      "portfolio_history). Ignored when 'start' is given.",
        .type = TOOL_PARAM_TYPE_ENUM,
        .required = false,
        .maps_to = TOOL_MAPS_TO_CUSTOM,
@@ -102,8 +109,9 @@ static const treg_param_t schwab_params[] = {
    },
    {
        .name = "start",
-       .description = "history/transactions: custom start date YYYY-MM-DD (e.g. '2025-03-01'). "
-                      "For history, overrides 'range' with an explicit window. For "
+       .description = "history/portfolio_history/transactions: custom start date YYYY-MM-DD "
+                      "(e.g. '2025-03-01'). For history and portfolio_history, overrides 'range' "
+                      "with an explicit window. For "
                       "transactions, defaults to the last ~60 days if omitted (Schwab serves "
                       "at most ~1 year back).",
        .type = TOOL_PARAM_TYPE_STRING,
@@ -113,8 +121,8 @@ static const treg_param_t schwab_params[] = {
    },
    {
        .name = "end",
-       .description = "history/transactions: custom end date YYYY-MM-DD (default: today). Only "
-                      "used together with 'start'.",
+       .description = "history/portfolio_history/transactions: custom end date YYYY-MM-DD "
+                      "(default: today). Only used together with 'start'.",
        .type = TOOL_PARAM_TYPE_STRING,
        .required = false,
        .maps_to = TOOL_MAPS_TO_CUSTOM,
@@ -139,6 +147,7 @@ static const tool_action_kind_entry_t s_schwab_action_kinds[] = {
    { "quote", TOOL_KIND_READ, NULL },
    { "portfolio", TOOL_KIND_READ, NULL },
    { "accounts", TOOL_KIND_READ, NULL },
+   { "portfolio_history", TOOL_KIND_READ, NULL },
    { "history", TOOL_KIND_READ, NULL },
    { "fundamentals", TOOL_KIND_READ, NULL },
    /* A transaction's memo is written by whoever originated it. */
@@ -156,10 +165,13 @@ static const tool_metadata_t schwab_metadata = {
    .aliases = { "stock" },
    .alias_count = 1,
 
-   .description = "Live stock quotes, the user's Charles Schwab portfolio, price history with "
-                  "analytics, company fundamentals, and recent account transactions. Actions: "
-                  "'quote' (prices), 'portfolio' / 'accounts' (holdings + balances + unrealized "
-                  "P/L), 'history' (price trend + return/volatility/drawdown/moving-averages for "
+   .description = "Live stock quotes, the user's Charles Schwab portfolio and its value over "
+                  "time, price history with analytics, company fundamentals, and recent account "
+                  "transactions. Actions: 'quote' (prices), 'portfolio' / 'accounts' (holdings + "
+                  "balances + unrealized P/L, now), 'portfolio_history' (total portfolio value "
+                  "per trading day as DAWN recorded it after each close; a chartable series plus "
+                  "any skipped or unrecorded days), 'history' (price trend + "
+                  "return/volatility/drawdown/moving-averages for "
                   "one symbol; use data='series' then render_visual to chart it), 'fundamentals' "
                   "(P/E, market cap, dividend yield, 52-week range, beta), 'transactions' "
                   "(recent trades/dividends/deposits/withdrawals/fees over a date window). "
@@ -173,10 +185,12 @@ static const tool_metadata_t schwab_metadata = {
    .default_local = true,
    .default_remote = true,
 
-   .config = NULL,
-   .config_size = 0,
-   .config_parser = NULL,
-   .config_section = NULL,
+   /* [stocks]: the daily portfolio snapshot portfolio_history reads. */
+   .config = &g_schwab_snapshot_config,
+   .config_size = sizeof(g_schwab_snapshot_config),
+   .config_parser = schwab_snapshot_config_parse,
+   .config_writer = schwab_snapshot_config_write,
+   .config_section = "stocks",
    .secret_requirements = NULL,
 
    .init = NULL,
@@ -219,6 +233,20 @@ static char *schwab_tool_callback(const char *action, char *value, int *should_r
    }
    if (strcmp(action, "accounts") == 0) {
       char *r = schwab_service_portfolio(user_id, true /* balances only */);
+      return r ? r : oom();
+   }
+   if (strcmp(action, "portfolio_history") == 0) {
+      char range[16] = "", start[16] = "", end[16] = "";
+      if (value) {
+         tool_param_extract_custom(value, "range", range, sizeof(range));
+         tool_param_extract_custom(value, "start", start, sizeof(start));
+         tool_param_extract_custom(value, "end", end, sizeof(end));
+      }
+      struct tm et;
+      char today[SCHWAB_SNAP_DATE_LEN];
+      market_hours_us_eastern(time(NULL), &et);
+      strftime(today, sizeof(today), "%Y-%m-%d", &et);
+      char *r = schwab_snapshot_history(user_id, range, start, end, today);
       return r ? r : oom();
    }
    if (strcmp(action, "history") == 0) {
@@ -350,8 +378,9 @@ static char *schwab_tool_callback(const char *action, char *value, int *should_r
       return strdup(buf);
    }
 
-   return strdup("Unknown stocks action. Use 'quote', 'portfolio', 'accounts', 'history', "
-                 "'fundamentals', 'transactions', 'watch_add', 'watch_remove', or 'watch_list'.");
+   return strdup("Unknown stocks action. Use 'quote', 'portfolio', 'accounts', "
+                 "'portfolio_history', 'history', 'fundamentals', 'transactions', 'watch_add', "
+                 "'watch_remove', or 'watch_list'.");
 }
 
 /* ========== Public API ========== */

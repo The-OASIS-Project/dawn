@@ -25,7 +25,7 @@
 #include <stdbool.h>
 
 #include "tools/schwab_client.h"    /* schwab_rc_t */
-#include "tools/schwab_portfolio.h" /* schwab_portfolio_t */
+#include "tools/schwab_portfolio.h" /* schwab_portfolio_t, schwab_flow_t */
 #include "tools/schwab_quotes.h"    /* schwab_quote_t */
 #include "tools/schwab_stats.h"     /* schwab_history_stats + types */
 
@@ -130,5 +130,19 @@ char *schwab_service_transactions(int user_id,
                                   const char *start,
                                   const char *end,
                                   const char *type);
+
+/**
+ * The external cash flows (deposits, withdrawals) of each of @p user_id's
+ * accounts between @p from_utc and @p to_utc (epoch seconds, inclusive), into
+ * @p out (up to @p max; @p n_out set), classified as the 'transactions' action
+ * classifies them.  An account whose transactions couldn't be read is left out.
+ * Returns SCHWAB_RC_OK, or why the link or account list couldn't be read.
+ */
+schwab_rc_t schwab_service_external_flows(int user_id,
+                                          int64_t from_utc,
+                                          int64_t to_utc,
+                                          schwab_flow_t *out,
+                                          int max,
+                                          int *n_out);
 
 #endif /* SCHWAB_SERVICE_H */

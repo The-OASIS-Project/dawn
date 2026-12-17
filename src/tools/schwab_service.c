@@ -61,6 +61,9 @@ _Static_assert(SCHWAB_WATCHLIST_MAX <= SCHWAB_MAX_SYMBOLS,
 #define SCHWAB_TXN_DEFAULT_DAYS 60
 #define SCHWAB_TXN_MAX_LOOKBACK_DAYS 365
 #define SCHWAB_TXN_MAX_ACCOUNTS 16
+/* An account hash (validated to <= 128 chars) and a masked number ("…1234"), with NUL. */
+#define SCHWAB_ACCT_HASH_MAX 129
+#define SCHWAB_ACCT_MASK_MAX 24
 /* Aggregate over every returned row, but bound the parse allocation and the
  * per-account listing (a voice user wants recent activity, not a wall of rows). */
 #define SCHWAB_TXN_MAX_ROWS 4000
@@ -126,16 +129,6 @@ static void fmt_volume(double v, char *b, size_t n) {
       snprintf(b, n, "%.0fK", v / 1e3);
    } else {
       snprintf(b, n, "%.0f", v);
-   }
-}
-
-/* Mask an account number to its last 4 digits. */
-static void mask_account(const char *acct, char *out, size_t out_len) {
-   size_t len = acct ? strlen(acct) : 0;
-   if (len >= 4) {
-      snprintf(out, out_len, "\xe2\x80\xa6%s", acct + (len - 4)); /* …1234 */
-   } else {
-      snprintf(out, out_len, "\xe2\x80\xa6");
    }
 }
 
@@ -448,8 +441,8 @@ char *schwab_service_portfolio(int user_id, bool accounts_only) {
          continue;
       }
       const char *type = jget_s(sa, "type");
-      char masked[24];
-      mask_account(jget_s(sa, "accountNumber"), masked, sizeof(masked));
+      char masked[SCHWAB_ACCT_MASK_MAX];
+      schwab_mask_account(jget_s(sa, "accountNumber"), masked, sizeof(masked));
 
       struct json_object *bal = NULL;
       json_object_object_get_ex(sa, "currentBalances", &bal);
@@ -1443,6 +1436,45 @@ static bool schwab_valid_hash(const char *h) {
    return true;
 }
 
+/* Resolve the user's account hashes (the /transactions path segment) and masked
+ * numbers, up to SCHWAB_TXN_MAX_ACCOUNTS.  The response carries plaintext account
+ * numbers: only the masked number and the validated hash are copied out.
+ * SCHWAB_RC_ERROR when the response isn't the expected array. */
+static schwab_rc_t schwab_account_hashes(oauth_provider_config_t *prov,
+                                         int user_id,
+                                         char *bearer,
+                                         size_t blen,
+                                         char (*hashes)[SCHWAB_ACCT_HASH_MAX],
+                                         char (*masked)[SCHWAB_ACCT_MASK_MAX],
+                                         int *n_out,
+                                         long *http_out) {
+   *n_out = 0;
+   char acct_url[128];
+   snprintf(acct_url, sizeof(acct_url), "%s/accounts/accountNumbers", SCHWAB_TRADER_BASE);
+   struct json_object *aroot = NULL;
+   schwab_rc_t rc = schwab_get_with_retry(prov, user_id, acct_url, bearer, blen, &aroot, http_out);
+   if (rc != SCHWAB_RC_OK) {
+      return rc;
+   }
+   if (!json_object_is_type(aroot, json_type_array)) {
+      json_object_put(aroot);
+      return SCHWAB_RC_ERROR;
+   }
+   size_t na = json_object_array_length(aroot);
+   for (size_t i = 0; i < na && *n_out < SCHWAB_TXN_MAX_ACCOUNTS; i++) {
+      struct json_object *el = json_object_array_get_idx(aroot, i);
+      const char *hv = jget_s(el, "hashValue");
+      if (!schwab_valid_hash(hv)) {
+         continue;
+      }
+      snprintf(hashes[*n_out], SCHWAB_ACCT_HASH_MAX, "%s", hv);
+      schwab_mask_account(jget_s(el, "accountNumber"), masked[*n_out], SCHWAB_ACCT_MASK_MAX);
+      (*n_out)++;
+   }
+   json_object_put(aroot);
+   return SCHWAB_RC_OK;
+}
+
 /* Map a user-language category to the Schwab `types=` query value. Fees are legs
  * inside TRADE rows (not a transaction type), so `fees` requests all types and
  * the fee legs are summed client-side (post-spike, in schwab_txn.c). Returns NULL
@@ -1665,41 +1697,18 @@ char *schwab_service_transactions(int user_id,
       return err;
    }
 
-   /* Call 1: resolve account hashes. The response carries plaintext account
-    * numbers — copy out the masked number + validated hash, then drop it. */
-   char acct_url[128];
-   snprintf(acct_url, sizeof(acct_url), "%s/accounts/accountNumbers", SCHWAB_TRADER_BASE);
-   struct json_object *aroot = NULL;
+   /* Call 1: resolve account hashes. */
+   char hashes[SCHWAB_TXN_MAX_ACCOUNTS][SCHWAB_ACCT_HASH_MAX];
+   char masked[SCHWAB_TXN_MAX_ACCOUNTS][SCHWAB_ACCT_MASK_MAX];
+   int naccts = 0;
    long http = 0;
-   schwab_rc_t rc = schwab_get_with_retry(&prov, user_id, acct_url, bearer, sizeof(bearer), &aroot,
-                                          &http);
+   schwab_rc_t rc = schwab_account_hashes(&prov, user_id, bearer, sizeof(bearer), hashes, masked,
+                                          &naccts, &http);
    if (rc != SCHWAB_RC_OK) {
       sodium_memzero(bearer, sizeof(bearer));
       sodium_memzero(&prov, sizeof(prov));
       return schwab_req_err(rc, http);
    }
-   if (!json_object_is_type(aroot, json_type_array)) {
-      json_object_put(aroot);
-      sodium_memzero(bearer, sizeof(bearer));
-      sodium_memzero(&prov, sizeof(prov));
-      return result_err("Unexpected account response from Schwab.");
-   }
-
-   char hashes[SCHWAB_TXN_MAX_ACCOUNTS][129];
-   char masked[SCHWAB_TXN_MAX_ACCOUNTS][24];
-   int naccts = 0;
-   size_t na = json_object_array_length(aroot);
-   for (size_t i = 0; i < na && naccts < SCHWAB_TXN_MAX_ACCOUNTS; i++) {
-      struct json_object *el = json_object_array_get_idx(aroot, i);
-      const char *hv = jget_s(el, "hashValue");
-      if (!schwab_valid_hash(hv)) {
-         continue;
-      }
-      snprintf(hashes[naccts], sizeof(hashes[naccts]), "%s", hv);
-      mask_account(jget_s(el, "accountNumber"), masked[naccts], sizeof(masked[naccts]));
-      naccts++;
-   }
-   json_object_put(aroot);
 
    if (naccts == 0) {
       sodium_memzero(bearer, sizeof(bearer));
@@ -1756,4 +1765,68 @@ char *schwab_service_transactions(int user_id,
    char *outstr = (!strbuf_oom(&sb) && sb.buf) ? strdup(sb.buf) : NULL;
    strbuf_free(&sb);
    return outstr ? outstr : result_err("Schwab transactions formatting failed.");
+}
+
+/* ===== external cash flows (portfolio history) ===== */
+
+schwab_rc_t schwab_service_external_flows(int user_id,
+                                          int64_t from_utc,
+                                          int64_t to_utc,
+                                          schwab_flow_t *out,
+                                          int max,
+                                          int *n_out) {
+   *n_out = 0;
+   char from_iso[32], to_iso[32];
+   time_t f = (time_t)from_utc, t = (time_t)to_utc;
+   struct tm fg, tg;
+   if (!gmtime_r(&f, &fg) || !gmtime_r(&t, &tg) ||
+       strftime(from_iso, sizeof(from_iso), "%Y-%m-%dT%H:%M:%S.000Z", &fg) == 0 ||
+       strftime(to_iso, sizeof(to_iso), "%Y-%m-%dT%H:%M:%S.000Z", &tg) == 0) {
+      return SCHWAB_RC_ERROR;
+   }
+
+   oauth_provider_config_t prov;
+   char bearer[OAUTH_TOKEN_BUF_SIZE];
+   char *err = NULL;
+   schwab_rc_t rc = schwab_bearer(user_id, &prov, bearer, sizeof(bearer), &err);
+   free(err);
+   char hashes[SCHWAB_TXN_MAX_ACCOUNTS][SCHWAB_ACCT_HASH_MAX];
+   char masked[SCHWAB_TXN_MAX_ACCOUNTS][SCHWAB_ACCT_MASK_MAX];
+   int naccts = 0;
+   if (rc == SCHWAB_RC_OK) {
+      rc = schwab_account_hashes(&prov, user_id, bearer, sizeof(bearer), hashes, masked, &naccts,
+                                 NULL);
+   }
+   /* An account whose transactions can't be read is left out, so its flows are
+    * stored as unknown rather than as zero. */
+   for (int a = 0; rc == SCHWAB_RC_OK && a < naccts && *n_out < max; a++) {
+      char url[1024];
+      int un = snprintf(url, sizeof(url),
+                        "%s/accounts/%s/transactions?startDate=%s&endDate=%s&types=%s",
+                        SCHWAB_TRADER_BASE, hashes[a], from_iso, to_iso, SCHWAB_TXN_ALL_TYPES);
+      struct json_object *troot = NULL;
+      if (un <= 0 || (size_t)un >= sizeof(url) ||
+          schwab_get_with_retry(&prov, user_id, url, bearer, sizeof(bearer), &troot, NULL) !=
+              SCHWAB_RC_OK) {
+         continue;
+      }
+      if (json_object_is_type(troot, json_type_array)) {
+         schwab_txn_agg_t agg;
+         schwab_txn_agg_init(&agg);
+         size_t n = json_object_array_length(troot);
+         for (size_t i = 0; i < n; i++) {
+            schwab_txn_t tx;
+            schwab_txn_classify(json_object_array_get_idx(troot, i), &tx);
+            schwab_txn_agg_add(&agg, &tx);
+         }
+         schwab_flow_t *fl = &out[(*n_out)++];
+         snprintf(fl->label, sizeof(fl->label), "%.*s", (int)sizeof(fl->label) - 1, masked[a]);
+         fl->deposits = agg.deposits;
+         fl->withdrawals = agg.withdrawals;
+      }
+      json_object_put(troot);
+   }
+   sodium_memzero(bearer, sizeof(bearer));
+   sodium_memzero(&prov, sizeof(prov));
+   return rc;
 }

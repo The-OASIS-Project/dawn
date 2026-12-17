@@ -900,6 +900,18 @@ citation_reinforcement_boost = 0.05
 # sound_path = "sound_assets/"    # Directory containing sound effect files
 
 # =============================================================================
+# Stocks (Charles Schwab) — portfolio value history
+# =============================================================================
+# Schwab keeps no past account values, so DAWN records every linked user's
+# portfolio once each US trading day after the close; the stocks tool's
+# portfolio_history action charts it. See docs/SCHWAB_SETUP.md.
+
+[stocks]
+# snapshot_enabled = true          # Record the daily portfolio snapshot
+# snapshot_time = "16:30"          # US/Eastern, any time from the 16:00 close on
+                                    # (an earlier time is raised to 16:00)
+
+# =============================================================================
 # Home Assistant (smart home control)
 # =============================================================================
 # REST + WebSocket client for Home Assistant Core/OS. See docs/HOMEASSISTANT_SETUP.md

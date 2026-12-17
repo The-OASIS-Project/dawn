@@ -165,6 +165,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v117.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v118.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v119.c
+    ${SRC_ROOT}/src/auth/auth_db_migrations_v120.c
     ${SRC_ROOT}/src/core/tz.c
     ${SRC_ROOT}/src/core/user_tz.c
     ${SRC_ROOT}/src/core/iso8601.c
@@ -242,6 +243,21 @@ dawn_add_unit_test(test_schwab_portfolio
            ${SRC_ROOT}/src/tools/schwab_portfolio.c
            ${SRC_ROOT}/src/tools/schwab_quotes.c
    LIBS    unity ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# Portfolio value history: the snapshot store, the portfolio_history answer,
+# the daily job (stubbed Schwab service) and the [stocks] settings.
+dawn_add_unit_test(test_schwab_snapshot
+   SOURCES test_schwab_snapshot.c
+           ${SRC_ROOT}/src/tools/schwab_snapshot.c
+           ${SRC_ROOT}/src/tools/schwab_snapshot_job.c
+           ${SRC_ROOT}/src/tools/schwab_portfolio.c
+           ${SRC_ROOT}/src/tools/schwab_quotes.c
+           ${SRC_ROOT}/src/core/market_hours.c
+           ${SRC_ROOT}/src/core/strbuf.c
+           ${SRC_ROOT}/third_party/tomlc99/toml.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
 
 # Schwab /quotes reference-name parser — synthetic /quotes fixture (reference

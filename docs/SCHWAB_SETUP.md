@@ -89,6 +89,7 @@ Ask the assistant naturally, for example:
 - "What's AAPL's P/E and dividend yield?" (fundamentals)
 - "Show my recent transactions." / "What dividends did I get this month?" (transactions)
 - "List my deposits and withdrawals since July." (transactions over a date range)
+- "Chart my portfolio's value this year." (portfolio_history → an inline chart)
 
 Notes:
 
@@ -99,6 +100,48 @@ Notes:
   activity, so this is recent trades/dividends/transfers, not lifetime history.
 - The tool is read-only. Trading is a separate, future capability.
 
+## 6. Portfolio value history
+
+Schwab's API returns only current account values, never past ones, so DAWN records
+them itself: once each US trading day after the close it stores every linked
+user's account values, cash, holdings, and the deposits and withdrawals made since
+the previous snapshot. The
+`portfolio_history` action reads them back (the `history` action stays the price
+history of one symbol).
+
+- **When:** from `snapshot_time` (default 16:30 US/Eastern) on NYSE trading days,
+  checked every 15 minutes by the daemon's maintenance thread, so the recording
+  lands between 16:30 and 16:45. Weekends and NYSE holidays are skipped. DAWN must
+  be running then: there is no backfill, because Schwab has no past values to
+  backfill from.
+- **What the assistant gets:** the total value per recorded day as a chartable
+  series (up to 60 points), the change over the window (with the deposits and
+  withdrawals made in it named, since a change that includes them is not a
+  return), and the days that are missing (up to 20 of each kind named, the rest
+  counted), in two kinds:
+  - **Skipped**: the recording ran but failed, with why (most often the weekly
+    re-link lapsed). Nothing is recorded for that day; DAWN tries again hourly
+    until midnight US/Eastern, and a success replaces the skip. The first failure
+    of a day also shows a banner in the WebUI, or, when no WebUI tab is open, a
+    notification shown the next time you connect.
+  - **Not recorded**: a trading day with no record at all (DAWN wasn't running
+    after the close, or recording was off).
+- **Where:** `auth.db`, in `stocks_snapshots` (one row per account per date:
+  `total_value`, `cash`, and `deposits`/`withdrawals` since the account's previous
+  snapshot, so each flow sits between the two values it moved; NULL when Schwab's
+  transactions couldn't be read), `stocks_snapshot_holdings`
+  (`symbol`, `quantity`, `price`, `market_value`, `cost_basis` per holding) and
+  `stocks_snapshot_skips` (`snap_date`, `reason`). Dates are the US/Eastern trading
+  date; accounts are the masked `…1234` label. A user's rows are deleted with the
+  user.
+- **Settings** (`dawn.toml`):
+
+  ```toml
+  [stocks]
+  snapshot_enabled = true     # record the daily snapshot
+  snapshot_time = "16:30"     # US/Eastern; times before the 16:00 close are raised to 16:00
+  ```
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |
@@ -106,5 +149,7 @@ Notes:
 | Tool never appears to the assistant | `client_id`/`client_secret` not set in `[secrets.schwab]`, or daemon not restarted. |
 | "Your Schwab account isn't linked yet" | Run `dawn-admin schwab auth`. |
 | "Your Schwab link expired" | The 7-day refresh token lapsed — re-run `dawn-admin schwab auth`. |
+| Portfolio history lists a day as skipped | That day's recording failed for the reason shown, most often a lapsed link. Re-link before midnight US/Eastern and the hourly retry records the day; after that the day stays a gap. |
+| Portfolio history lists days as not recorded | DAWN wasn't running between the close and midnight US/Eastern those days, or `[stocks] snapshot_enabled` was off. |
 | Enrollment fails after pasting the URL | The paste may have taken >5 min, or the app key/secret/redirect don't match. Re-run and paste promptly; verify the callback URL matches the app registration exactly. |
 | "URL origin/path does not match the configured redirect" | The pasted URL's scheme/host/port/path must equal `redirect_url`. |

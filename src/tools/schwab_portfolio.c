@@ -43,8 +43,7 @@ static const char *jget_s(struct json_object *o, const char *k) {
    return (o && json_object_object_get_ex(o, k, &v)) ? json_object_get_string(v) : "";
 }
 
-/* Mask an account number to "…1234"; never stores more than the last 4 digits. */
-static void mask_account(const char *acct, char *out, size_t out_len) {
+void schwab_mask_account(const char *acct, char *out, size_t out_len) {
    size_t len = acct ? strlen(acct) : 0;
    if (len >= 4) {
       snprintf(out, out_len, "\xe2\x80\xa6%s", acct + (len - 4));
@@ -118,6 +117,10 @@ static void parse_position(struct json_object *pos, schwab_position_t *out) {
    out->market_value = jget_d(pos, "marketValue");
    out->unrealized_pl = jget_d(pos, "longOpenProfitLoss");
    out->day_change = jget_d(pos, "currentDayProfitLoss");
+   /* What the open position cost: its value less its open gain.  Taken from
+    * the P/L fields, not averagePrice × qty, which is per share where an option's
+    * value carries its contract multiplier. */
+   out->cost_basis = out->market_value - out->unrealized_pl - jget_d(pos, "shortOpenProfitLoss");
    out->price = (out->qty > 1e-9 || out->qty < -1e-9) ? out->market_value / out->qty : 0.0;
    out->unrealized_pl_pct = pct_of_basis(out->unrealized_pl, out->market_value);
    out->day_change_pct = pct_of_basis(out->day_change, out->market_value);
@@ -152,7 +155,7 @@ int schwab_portfolio_parse(struct json_object *root, schwab_portfolio_t *out) {
       schwab_account_t *acct = &out->accounts[out->account_count];
 
       char masked[SCHWAB_ACCT_LABEL_MAX];
-      mask_account(jget_s(sa, "accountNumber"), masked, sizeof(masked));
+      schwab_mask_account(jget_s(sa, "accountNumber"), masked, sizeof(masked));
       snprintf(acct->label, sizeof(acct->label), "%s", masked);
       snprintf(acct->acct_type, sizeof(acct->acct_type), "%s", jget_s(sa, "type"));
 

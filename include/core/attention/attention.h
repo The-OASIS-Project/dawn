@@ -202,8 +202,9 @@ void attention_tick(time_t now);
  * an "ATTENTION" badge and never inherit the scheduler's chime.  @level is
  * "alert" (accompanied by voice) or "ambient" (silent banner).  Weak default
  * stub when built without the WebUI; strong override in webui_broadcasts.c.
+ * @return the number of the user's clients it was sent to (0 when none is open).
  */
-void webui_broadcast_attention_alert(int user_id, const char *summary, const char *level);
+int webui_broadcast_attention_alert(int user_id, const char *summary, const char *level);
 
 /** Reload the in-memory watch cache from the DB (after any mutation). */
 int attention_reload(void);

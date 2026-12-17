@@ -28,6 +28,7 @@
 #ifndef MARKET_HOURS_H
 #define MARKET_HOURS_H
 
+#include <stdbool.h>
 #include <time.h>
 
 typedef enum {
@@ -42,6 +43,13 @@ typedef enum {
  * weekends, NYSE full-close holidays, and early-close (13:00 ET) half-days.
  */
 market_session_t market_hours_us_equity(time_t utc);
+
+/**
+ * The US/Eastern wall-clock time of @p utc in @p et_out (tm_wday, tm_hour etc.
+ * as gmtime_r fills them), and whether that Eastern calendar date is an NYSE
+ * trading day (a weekday that is not a full-close holiday; half-days count).
+ */
+bool market_hours_us_eastern(time_t utc, struct tm *et_out);
 
 /** Lower-case wire token: "closed" | "pre" | "regular" | "post". Never NULL. */
 const char *market_session_str(market_session_t s);

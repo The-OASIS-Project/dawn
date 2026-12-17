@@ -67,7 +67,7 @@ A tool in `src/tools/` declares `config_section` + `config_parser` + `config_wri
 refuses a tool with a config section and parser but no writer, so the section can't be dropped by a
 save; the writer must still write every key the parser reads.
 
-Examples: `[home_assistant]`, `[phone]`. See [TOOL_DEVELOPMENT_GUIDE.md](TOOL_DEVELOPMENT_GUIDE.md).
+Examples: `[home_assistant]`, `[phone]`, `[stocks]`. See [TOOL_DEVELOPMENT_GUIDE.md](TOOL_DEVELOPMENT_GUIDE.md).
 
 **Prefer this** when the setting belongs to one tool. It is less work and structurally safer.
 

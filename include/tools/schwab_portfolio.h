@@ -26,6 +26,7 @@
 #define SCHWAB_PORTFOLIO_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct json_object;
@@ -53,6 +54,7 @@ typedef struct {
    double price; /* last: marketValue / qty (0 when qty == 0) */
    double market_value;
    double unrealized_pl;     /* longOpenProfitLoss */
+   double cost_basis;        /* market_value − open P/L (long + short); signed like qty */
    double unrealized_pl_pct; /* vs cost basis (value − unrealized_pl); 0 if undefined */
    double day_change;        /* currentDayProfitLoss */
    double day_change_pct;    /* vs prior close (value − day_change); 0 if undefined */
@@ -88,6 +90,19 @@ typedef struct {
    int64_t as_of;  /* unix seconds when this snapshot was fetched */
    bool ext_hours; /* whether extended-hours pricing was requested */
 } schwab_portfolio_t;
+
+/** One account's external cash flows (deposits/withdrawals) over a window. */
+typedef struct {
+   char label[SCHWAB_ACCT_LABEL_MAX]; /* masked account, as in schwab_account_t */
+   double deposits;                   /* external cash in, >= 0 */
+   double withdrawals;                /* external cash out, <= 0 */
+} schwab_flow_t;
+
+/**
+ * Mask an account number to "…1234" (never more than the last 4 digits) into
+ * @p out.  The one masking rule: stored history joins accounts by this label.
+ */
+void schwab_mask_account(const char *acct, char *out, size_t out_len);
 
 /** Map a Schwab assetType string (e.g. "EQUITY", "OPTION") to the badge enum. */
 schwab_asset_type_t schwab_asset_type_from_str(const char *schwab_asset_type);

@@ -83,10 +83,11 @@ static const attention_catalog_entry_t *resolve_and_read(const attention_sample_
 /* Weak default: SAGE's WebUI banner is a no-op when built without the WebUI.
  * The strong override lives in src/webui/webui_broadcasts.c. */
 #ifndef ENABLE_WEBUI
-void webui_broadcast_attention_alert(int user_id, const char *summary, const char *level) {
+int webui_broadcast_attention_alert(int user_id, const char *summary, const char *level) {
    (void)user_id;
    (void)summary;
    (void)level;
+   return 0;
 }
 #endif
 

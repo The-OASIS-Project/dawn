@@ -1592,9 +1592,9 @@ void webui_broadcast_memory_notice(int user_id, const char *level, const char *m
 /* SAGE proactive-attention banner — strong override of the weak stub in
  * attention_core.c.  Its own channel (not scheduler_notification) so it shows an
  * ATTENTION badge and never triggers the scheduler client chime. */
-void webui_broadcast_attention_alert(int user_id, const char *summary, const char *level) {
+int webui_broadcast_attention_alert(int user_id, const char *summary, const char *level) {
    if (user_id <= 0 || !summary || !level)
-      return;
+      return 0;
 
    /* Scrub free-text before it enters a WS text frame (RFC 6455 §5.6): a stray
     * invalid byte would fail the frame and wedge the client.  Stack buffer (no
@@ -1614,6 +1614,7 @@ void webui_broadcast_attention_alert(int user_id, const char *summary, const cha
    if (sent > 0) {
       OLOG_INFO("WebUI: attention alert (%s) to %d client(s)", level, sent);
    }
+   return sent;
 }
 
 /* Strong override of the weak job-notification symbol in job_manager.c: a

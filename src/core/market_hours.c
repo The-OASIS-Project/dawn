@@ -190,18 +190,21 @@ static bool us_eastern_is_dst(time_t utc) {
    return utc >= timegm(&st) && utc < timegm(&en);
 }
 
-market_session_t market_hours_us_equity(time_t utc) {
+bool market_hours_us_eastern(time_t utc, struct tm *et_out) {
    time_t et = utc - (us_eastern_is_dst(utc) ? 4 * 3600 : 5 * 3600);
-   struct tm e;
-   gmtime_r(&et, &e);
-   int year = e.tm_year + 1900;
+   gmtime_r(&et, et_out);
+   if (et_out->tm_wday == 0 || et_out->tm_wday == 6) {
+      return false;
+   }
+   return !is_holiday(et_out->tm_year + 1900, et_out->tm_mon, et_out->tm_mday);
+}
 
-   if (e.tm_wday == 0 || e.tm_wday == 6) {
+market_session_t market_hours_us_equity(time_t utc) {
+   struct tm e;
+   if (!market_hours_us_eastern(utc, &e)) {
       return MARKET_CLOSED;
    }
-   if (is_holiday(year, e.tm_mon, e.tm_mday)) {
-      return MARKET_CLOSED;
-   }
+   int year = e.tm_year + 1900;
 
    int mins = e.tm_hour * 60 + e.tm_min;
    int reg_close = is_half_day(year, e.tm_mon, e.tm_mday, e.tm_wday) ? 13 * 60 : 16 * 60;
