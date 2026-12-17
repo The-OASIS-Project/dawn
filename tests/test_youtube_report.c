@@ -67,6 +67,11 @@ static void test_date_math(void) {
    TEST_ASSERT_EQUAL_INT(0, yt_date_add("2028-03-01", -1, d));
    TEST_ASSERT_EQUAL_STRING("2028-02-29", d);
    TEST_ASSERT_NOT_EQUAL(0, yt_date_add("2026-13-01", 1, d));
+   /* Days a month doesn't have are refused, not rolled over */
+   TEST_ASSERT_NOT_EQUAL(0, yt_date_add("2026-11-31", 0, d));
+   TEST_ASSERT_NOT_EQUAL(0, yt_date_add("2026-02-29", 0, d));
+   TEST_ASSERT_EQUAL_INT(0, yt_date_add("2028-02-29", 0, d));
+   TEST_ASSERT_EQUAL_STRING("2028-02-29", d);
    TEST_ASSERT_NOT_EQUAL(0, yt_date_add("yesterday", 1, d));
    int days = 0;
    TEST_ASSERT_EQUAL_INT(0, yt_date_diff("2026-12-20", "2027-01-19", &days));

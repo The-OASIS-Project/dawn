@@ -76,6 +76,13 @@ static int parse_ymd(const char *s, long *days) {
       return FAILURE;
    }
    *days = days_from_civil(y, m, d);
+   /* A day the month doesn't have (2026-11-31, 2026-02-29) is refused, not
+    * rolled into the next month */
+   int ry, rm, rd;
+   civil_from_days(*days, &ry, &rm, &rd);
+   if (ry != y || rm != m || rd != d) {
+      return FAILURE;
+   }
    return SUCCESS;
 }
 

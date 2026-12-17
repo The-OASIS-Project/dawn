@@ -396,7 +396,10 @@ char *youtube_compare(int user_id, int count, int days, const char *start_in, co
    char start[YT_DATE_LEN] = "", end[YT_DATE_LEN] = "";
    if ((start_in && start_in[0] && yt_date_add(start_in, 0, start) != 0) ||
        (end_in && end_in[0] && yt_date_add(end_in, 0, end) != 0)) {
-      return strdup(TOOL_RESULT_ERROR_MARK "Give start and end as YYYY-MM-DD.");
+      return strdup(TOOL_RESULT_ERROR_MARK "Give start and end as real dates, YYYY-MM-DD.");
+   }
+   if (start[0] && end[0] && strcmp(start, end) > 0) {
+      return strdup(TOOL_RESULT_ERROR_MARK "The start date is after the end date.");
    }
    days = days == 30 ? 30 : 7;
    count = count <= 0 ? 15 : (count > YT_COMPARE_MAX ? YT_COMPARE_MAX : count);
