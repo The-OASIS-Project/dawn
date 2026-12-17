@@ -226,8 +226,11 @@ static void append_table(strbuf_t *sb, const yt_auth_t *a, yt_reach_table_t *t, 
    char ids[YT_MAX_VIDEOS * (YT_VIDEO_ID_LEN + 1) + 1] = "";
    size_t off = 0;
    for (int i = 0; i < shown && i < YT_MAX_VIDEOS; i++) {
-      off += (size_t)snprintf(ids + off, sizeof(ids) - off, "%s%s", i ? "," : "",
-                              t->rows[i].video_id);
+      int w = snprintf(ids + off, sizeof(ids) - off, "%s%s", i ? "," : "", t->rows[i].video_id);
+      if (w < 0 || (size_t)w >= sizeof(ids) - off) {
+         break; /* full: the list is sized for YT_MAX_VIDEOS ids */
+      }
+      off += (size_t)w;
    }
    yt_video_t *v = calloc(YT_MAX_VIDEOS, sizeof(yt_video_t));
    int nv = 0;

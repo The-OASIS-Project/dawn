@@ -240,7 +240,11 @@ yt_rc_t yt_list_uploads(const yt_auth_t *a,
           obj_field(json_object_array_get_idx(items, (size_t)i), "contentDetails"), "videoId");
       char clean[YT_VIDEO_ID_LEN + 1];
       if (yt_extract_video_id(id, clean)) {
-         off += (size_t)snprintf(ids + off, sizeof(ids) - off, "%s%s", off ? "," : "", clean);
+         int w = snprintf(ids + off, sizeof(ids) - off, "%s%s", off ? "," : "", clean);
+         if (w < 0 || (size_t)w >= sizeof(ids) - off) {
+            break; /* full: the list is sized for YT_MAX_VIDEOS ids */
+         }
+         off += (size_t)w;
       }
    }
    json_object_put(root);
