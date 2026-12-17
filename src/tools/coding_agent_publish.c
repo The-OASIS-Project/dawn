@@ -367,7 +367,7 @@ static char *github_description(const char *body, const char *footer) {
                   "The pull request's current description on GitHub, without the gateway's "
                   "closing line%s:\n%s%s\n",
                   cut ? " (cut: too long to show whole, so a description rebuilt from it loses "
-                        "the rest; the publish panel edits it whole)"
+                        "the rest; one this long is edited on GitHub)"
                       : "",
                   shown[0] ? shown : "(empty)", cut ? " [...]" : "");
    free(shown);
@@ -692,7 +692,7 @@ char *coding_publish_propose(struct json_object *details,
    /* The user's own text, as the gateway will send it: the description with its
     * footer, whole (they confirm all of it). */
    char *own_body = NULL;
-   if (own_desc) {
+   if (own_desc && want.pr_desc != NULL) {
       strbuf_t ob;
       strbuf_init(&ob, strlen(want.pr_desc) + 64);
       strbuf_appendf(&ob, "%s%s", want.pr_desc, coding_gateway_jstr(plan.changes, "pr_footer"));

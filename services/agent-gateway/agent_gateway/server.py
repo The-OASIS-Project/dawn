@@ -38,7 +38,7 @@ from starlette.responses import JSONResponse
 
 from . import github, review
 from .github import GitError
-from .runner import PR_DESCRIPTION_MAX, PR_FOOTER, body_sha256, pr_body
+from .runner import PR_DESCRIPTION_MAX, PR_FOOTER, body_sha256, clip, pr_body
 
 MAX_WAIT_S = 25
 UPDATE_STATUS = "update-status.json"
@@ -50,6 +50,19 @@ def public(t: dict) -> dict:
            "model", "closed", "created", "updated")
    out = {k: t[k] for k in keys}
    out["published"] = json.loads(t["published"]) if t["published"] else None
+   return out
+
+
+# A report in the list of recent tasks: its start.  The list carries every recent
+# task, and DAWN refuses a reply over 1 MiB, so whole reports (each up to the pull
+# request body's size) could make the list unreadable.  One task alone, and a
+# publish, have the report whole.
+LIST_SUMMARY_CAP = 8000
+
+
+def listed(t: dict) -> dict:
+   out = public(t)
+   out["summary"] = clip(out["summary"], LIST_SUMMARY_CAP) if out["summary"] else out["summary"]
    return out
 
 
@@ -161,7 +174,7 @@ def build(runner, cfg) -> MCPServer:
             left = None  # unknown (the mirror can't be read): the task still answers
          return {"task": public(t), "pending": store.pending_requests(t["id"]),
                  "unpublished_commits": left, "run_seq": store.run_seq(t["id"])}
-      return {"tasks": [public(t) for t in store.tasks(dawn_user_id)]}
+      return {"tasks": [listed(t) for t in store.tasks(dawn_user_id)]}
 
    @tool
    async def task_revise(dawn_user_id: int, instructions: str, task_id: str | None = None,

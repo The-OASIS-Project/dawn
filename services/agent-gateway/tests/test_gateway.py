@@ -2818,3 +2818,19 @@ def test_copilot_review_config(tmp_path, monkeypatch):
    p.write_text('[[repos]]\nname = "a"\nurl = "u"\ncopilot_review = "yes"\n')
    with pytest.raises(ValueError):
       config.load(str(p))
+
+
+def test_the_task_list_carries_the_start_of_a_long_report():
+   from agent_gateway import server
+   keys = ("id", "dawn_user_id", "agent", "repo", "base", "branch", "task", "status",
+           "session_id", "budget_usd", "cost_usd", "error", "client_ref", "model", "closed",
+           "created", "updated")
+   long = {**{k: "x" for k in keys}, "summary": "r" * 60000, "published": None}
+   rows = [server.listed(long) for _ in range(50)]
+   assert len(json.dumps({"tasks": rows})) < 1024 * 1024  # DAWN's reply limit
+   assert rows[0]["summary"].startswith("r" * server.LIST_SUMMARY_CAP)
+   assert len(rows[0]["summary"]) < 60000
+   assert server.public(long)["summary"] == "r" * 60000  # one task alone: whole
+   short = {**long, "summary": "done"}
+   assert server.listed(short)["summary"] == "done"
+   assert server.listed({**long, "summary": None})["summary"] is None
