@@ -12,6 +12,18 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-17 — Agent gateway: longer pull request descriptions
+
+**What changed.** A coding job's pull request description can now be up to about 64 KB (it was
+6,000 characters), and the agent's report is no longer cut at 8,000 characters. Both need the
+new agent gateway.
+
+**What you need to do.** Re-run the gateway's installer, which restarts it:
+`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`. Until then the old limit
+stays: the publish panel shows it and refuses a longer description, and reports are still cut.
+
+---
+
 ## 2026-12-15 — MCP servers: `capabilities = "read_only"` now takes effect
 
 **What changed.** A `[[mcp.server]]` entry's `capabilities` setting was read but did nothing:

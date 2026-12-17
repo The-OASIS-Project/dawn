@@ -34,6 +34,7 @@
 #include "core/conv_event.h"
 #include "core/job_manager.h"
 #include "core/session_manager.h"
+#include "core/strbuf.h"
 #include "core/turn_origin.h"
 #include "dawn_error.h"
 #include "test_facts.h"
@@ -83,7 +84,12 @@ static const char *g_task_ref = "null"; /* a task named by id: its client_ref (J
 /* task_changes asked for the open pull request's text: its answer (after a comma, or ""). */
 static const char *g_open_pr = "";
 static const char *g_publish_answer; /* task_publish's answer (NULL: pushed, with its PR) */
-static const char *g_silent;         /* this tool gets no answer at all */
+static const char *g_body = BODY;    /* task_changes: the description (JSON-escaped) */
+/* task_changes: more fields, after a comma; by default the gateway's description limit. */
+#define GW_DESC_MAX ",\"pr_description_max\":65502"
+static const char *g_changes_extra = GW_DESC_MAX;
+static size_t g_sent_desc_len; /* the last task_publish's pr_description, in bytes */
+static const char *g_silent;   /* this tool gets no answer at all */
 #define OPEN_SHA "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 #define OPEN_PR                                                                          \
    ",\"open_pr\":{\"url\":\"https://github.com/o/dawn/pull/7\",\"title\":\"Old title\"," \
@@ -116,6 +122,14 @@ int mcp_bridge_call_tool(const char *alias,
    }
    if (g_silent != NULL && strcmp(tool, g_silent) == 0) {
       return FAILURE; /* no text: no answer */
+   }
+   if (strcmp(tool, "task_publish") == 0) { /* longer than g_args keeps */
+      struct json_object *a = json_tokener_parse(args_json ? args_json : "");
+      struct json_object *d = NULL;
+      g_sent_desc_len = json_object_object_get_ex(a, "pr_description", &d)
+                            ? (size_t)json_object_get_string_len(d)
+                            : 0;
+      json_object_put(a);
    }
    if (strcmp(tool, "agents_list") == 0) {
       *result_out = strdup("{\"repos\":[{\"name\":\"dawn\",\"base\":\"main\"}]}");
@@ -225,17 +239,21 @@ int mcp_bridge_call_tool(const char *alias,
       *result_out = strdup(buf);
    } else if (strcmp(tool, "task_changes") == 0 && g_status[0] == 'd') {
       /* A finished job's work: a full head, as publishing needs. */
-      char buf[2048];
-      snprintf(buf, sizeof(buf),
-               "{\"head\":\"" FULL_HEAD "\",\"base\":\"fedcba9876543210\",\"files\":["
-               "{\"path\":\"src/a.c\",\"added\":12,\"removed\":3,\"to_check\":true,"
-               "\"why\":\"how DAWN drives the coding agent\"}],"
-               "\"commits\":[{\"hash\":\"" FULL_HEAD "\",\"subject\":\"fix the oracle\"}],"
-               "\"history_only\":[{\"path\":\"keys/k\",\"to_check\":true}],"
-               "\"workflows\":false,\"pr_title\":%s,\"pr_body\":\"" BODY
-               "\",\"pr_body_sha256\":\"" BODY_SHA "\",\"pr_footer\":\"\\n\\nMade here.\"%s}",
-               g_pr_title, args_json && strstr(args_json, "\"open_pr\"") ? g_open_pr : "");
-      *result_out = strdup(buf);
+      strbuf_t sb;
+      strbuf_init(&sb, 2048);
+      strbuf_appendf(&sb,
+                     "{\"head\":\"" FULL_HEAD "\",\"base\":\"fedcba9876543210\",\"files\":["
+                     "{\"path\":\"src/a.c\",\"added\":12,\"removed\":3,\"to_check\":true,"
+                     "\"why\":\"how DAWN drives the coding agent\"}],"
+                     "\"commits\":[{\"hash\":\"" FULL_HEAD "\",\"subject\":\"fix the oracle\"}],"
+                     "\"history_only\":[{\"path\":\"keys/k\",\"to_check\":true}],"
+                     "\"workflows\":false,\"pr_title\":%s,\"pr_body\":\"",
+                     g_pr_title);
+      strbuf_append(&sb, g_body);
+      strbuf_appendf(
+          &sb, "\",\"pr_body_sha256\":\"" BODY_SHA "\",\"pr_footer\":\"\\n\\nMade here.\"%s%s}",
+          g_changes_extra, args_json && strstr(args_json, "\"open_pr\"") ? g_open_pr : "");
+      *result_out = strbuf_steal(&sb);
    } else if (strcmp(tool, "task_changes") == 0) {
       *result_out = strdup(
           "{\"head\":\"0123456789abcdef\",\"base\":\"fedcba9876543210\",\"files\":["
@@ -665,6 +683,9 @@ void setUp(void) {
    g_open_pr = "";
    g_publish_answer = NULL;
    g_silent = NULL;
+   g_body = BODY;
+   g_changes_extra = GW_DESC_MAX;
+   g_sent_desc_len = 0;
    g_turn++;
 }
 
@@ -2131,6 +2152,25 @@ static void test_publish_buttons(void) {
    TEST_ASSERT_EQUAL_STRING("main", coding_gateway_jstr(pv, "base"));
    TEST_ASSERT_EQUAL_STRING(BODY_SHA, coding_gateway_jstr(pv, "pr_body_sha256"));
    TEST_ASSERT_NOT_NULL(strstr(coding_gateway_jstr(pv, "pr_body"), "Made by a coding agent"));
+   /* The user's own text's limits: the gateway's description limit, never above
+    * DAWN's; the old one from a gateway that sends none. */
+   TEST_ASSERT_EQUAL_INT(CODING_PR_TITLE_MAX,
+                         json_object_get_int(json_object_object_get(pv, "pr_title_max")));
+   TEST_ASSERT_EQUAL_INT(CODING_PR_DESC_MAX,
+                         json_object_get_int(json_object_object_get(pv, "pr_description_max")));
+   json_object_put(pv);
+   g_changes_extra = ",\"pr_description_max\":5966";
+   pv = coding_publish_preview(5, 42, &err);
+   TEST_ASSERT_NOT_NULL_MESSAGE(pv, err);
+   TEST_ASSERT_EQUAL_INT(5966,
+                         json_object_get_int(json_object_object_get(pv, "pr_description_max")));
+   json_object_put(pv);
+   g_changes_extra = "";
+   pv = coding_publish_preview(5, 42, &err);
+   TEST_ASSERT_NOT_NULL_MESSAGE(pv, err);
+   TEST_ASSERT_EQUAL_INT(CODING_PR_DESC_OLD_MAX,
+                         json_object_get_int(json_object_object_get(pv, "pr_description_max")));
+   g_changes_extra = GW_DESC_MAX;
    struct json_object *check = json_object_object_get(pv, "to_check");
    TEST_ASSERT_EQUAL_INT(1, (int)json_object_array_length(check));
    TEST_ASSERT_EQUAL_STRING("src/a.c",
@@ -2359,6 +2399,201 @@ static void test_publish_with_own_text(void) {
        strstr(g_args[last_call("task_publish")], "\"pr_description\": \"Edited.\""));
 }
 
+/* @p n bytes of 'd' (to free). */
+static char *ds(size_t n) {
+   char *d = malloc(n + 1);
+   memset(d, 'd', n);
+   d[n] = '\0';
+   return d;
+}
+
+/* A chat publish of @p job with a description of @p n bytes; its preview. */
+static char *publish_with_description(size_t n) {
+   char *d = ds(n);
+   strbuf_t sb;
+   strbuf_init(&sb, n + 64);
+   strbuf_appendf(&sb, "{\"job\":42,\"description\":\"%s\"}", d);
+   free(d);
+   char *args = strbuf_steal(&sb);
+   char *preview = call("publish", args);
+   free(args);
+   return preview;
+}
+
+/* A description as long as GitHub takes goes whole, by the click and by the
+ * chat's confirm (held in the staged publish until then); one byte more is
+ * refused, naming the limit. */
+static void test_publish_long_description(void) {
+   coding_job();
+   snprintf(g_status, sizeof(g_status), "done");
+   g_task_status = "completed";
+   g_unpublished = 1;
+   const size_t sizes[] = { 6001, 60000, CODING_PR_DESC_MAX };
+   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+      char *d = ds(sizes[i]);
+      char *url = NULL;
+      char *r = coding_publish_click(5, 42, FULL_HEAD, NULL, NULL, d, &url);
+      TEST_ASSERT_FALSE_MESSAGE(tool_result_is_error(r), r);
+      TEST_ASSERT_EQUAL_size_t(sizes[i], g_sent_desc_len);
+      free(r);
+      free(url);
+      free(d);
+   }
+   char *d = ds(CODING_PR_DESC_MAX + 1);
+   char *url = NULL;
+   g_sent_desc_len = 0;
+   char *r = coding_publish_click(5, 42, FULL_HEAD, NULL, NULL, d, &url);
+   TEST_ASSERT_TRUE_MESSAGE(tool_result_is_error(r), r);
+   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r, "65502 bytes"), r);
+   TEST_ASSERT_EQUAL_size_t(0, g_sent_desc_len); /* nothing sent */
+   free(r);
+   free(url);
+   free(d);
+   r = publish_with_description(CODING_PR_DESC_MAX + 1);
+   TEST_ASSERT_TRUE_MESSAGE(is_error(r), r);
+   free(r);
+
+   /* The gateway's own limit, lower, or the old one from a gateway that sends
+    * none: the chat refuses before it stages.  A click is bounded by what DAWN
+    * holds; its limit was in the preview and the gateway checks it again. */
+   const struct {
+      const char *extra;
+      size_t max;
+      const char *named;
+   } gws[] = { { ",\"pr_description_max\":5966", 5966, "5966 bytes" },
+               { "", CODING_PR_DESC_OLD_MAX, "5900 bytes" } };
+   for (size_t i = 0; i < sizeof(gws) / sizeof(gws[0]); i++) {
+      g_changes_extra = gws[i].extra;
+      d = ds(gws[i].max);
+      r = coding_publish_click(5, 42, FULL_HEAD, NULL, NULL, d, &url);
+      TEST_ASSERT_FALSE_MESSAGE(tool_result_is_error(r), r);
+      TEST_ASSERT_EQUAL_size_t(gws[i].max, g_sent_desc_len);
+      free(r);
+      free(url);
+      url = NULL;
+      free(d);
+      r = publish_with_description(gws[i].max + 1);
+      TEST_ASSERT_TRUE_MESSAGE(is_error(r), r);
+      TEST_ASSERT_NOT_NULL_MESSAGE(strstr(r, gws[i].named), r);
+      free(r);
+      r = publish_with_description(gws[i].max);
+      TEST_ASSERT_FALSE_MESSAGE(is_error(r), r);
+      free(r);
+      g_turn++;
+   }
+   g_changes_extra = GW_DESC_MAX;
+
+   char *preview = publish_with_description(60000);
+   TEST_ASSERT_FALSE_MESSAGE(is_error(preview), preview);
+   char args[48];
+   snprintf(args, sizeof(args), "{\"ids\":[%u]}", preview_id(preview));
+   free(preview);
+   g_turn++;
+   char out[512];
+   int valid = 0;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, g_meta.describe_call("confirm", args, out, sizeof(out), &valid));
+   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out, "60000 bytes"), out);
+   char *done = call("confirm", args);
+   TEST_ASSERT_FALSE_MESSAGE(is_error(done), done);
+   free(done);
+   TEST_ASSERT_EQUAL_size_t(60000, g_sent_desc_len);
+}
+
+/* A staged description is freed on every way its publish goes without being
+ * confirmed: replaced by a newer preview, refused in the turn that staged it and
+ * then replaced, dropped by the viewer's click.  The asserts check only the
+ * outcomes; a leak here shows only under a sanitizer build (the asan preset). */
+static void test_staged_description_released(void) {
+   coding_job();
+   snprintf(g_status, sizeof(g_status), "done");
+   g_task_status = "completed";
+   g_unpublished = 1;
+   char *p = publish_with_description(30000);
+   TEST_ASSERT_FALSE_MESSAGE(is_error(p), p);
+   char args[48];
+   snprintf(args, sizeof(args), "{\"ids\":[%u]}", preview_id(p));
+   free(p);
+   char *r = call("confirm", args); /* the turn that staged it: refused, it stays */
+   TEST_ASSERT_TRUE_MESSAGE(is_error(r), r);
+   free(r);
+   g_turn++;
+   p = publish_with_description(40000); /* replaces it */
+   TEST_ASSERT_FALSE_MESSAGE(is_error(p), p);
+   r = call("confirm", args); /* the replaced one is gone */
+   TEST_ASSERT_TRUE_MESSAGE(is_error(r), r);
+   free(r);
+   snprintf(args, sizeof(args), "{\"ids\":[%u]}", preview_id(p));
+   free(p);
+   char *url = NULL;
+   r = coding_publish_click(5, 42, FULL_HEAD, BODY_SHA, NULL, NULL, &url); /* drops it */
+   TEST_ASSERT_FALSE_MESSAGE(tool_result_is_error(r), r);
+   free(r);
+   free(url);
+   g_turn++;
+   r = call("confirm", args);
+   TEST_ASSERT_TRUE_MESSAGE(is_error(r), r);
+   free(r);
+}
+
+/* What the model is shown of long descriptions stays an excerpt: the agent's,
+ * and an open pull request's on GitHub it rebuilds an edit from. */
+static void test_model_sees_excerpts_of_long_descriptions(void) {
+   coding_job();
+   snprintf(g_status, sizeof(g_status), "done");
+   g_task_status = "completed";
+   g_unpublished = 1;
+   char *long_body = ds(60000);
+   g_body = long_body;
+   char *preview = call("publish", "{\"job\":42}");
+   TEST_ASSERT_FALSE_MESSAGE(is_error(preview), preview);
+   TEST_ASSERT_NOT_NULL(strstr(preview, "ddd [...]"));
+   /* Said when cut: the yes publishes more than was read out. */
+   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(preview, "it is 60000 bytes in all"), preview);
+   TEST_ASSERT_LESS_THAN_size_t(8 * 1024, strlen(preview));
+   free(preview);
+   g_body = BODY;
+   g_turn++;
+   preview = call("publish", "{\"job\":42}");
+   TEST_ASSERT_NULL_MESSAGE(strstr(preview, "bytes in all"), preview); /* not cut: no note */
+   free(preview);
+
+   /* The model's own description is read back whole up to the old limit, an
+    * excerpt with its length past it. */
+   g_turn++;
+   char *own = ds(CODING_PR_DESC_OLD_MAX); /* counted without the line the gateway adds */
+   preview = publish_with_description(strlen(own));
+   TEST_ASSERT_NOT_NULL(strstr(preview, own));
+   TEST_ASSERT_NULL_MESSAGE(strstr(preview, "bytes in all"), preview);
+   free(preview);
+   free(own);
+   g_turn++;
+   preview = publish_with_description(30000);
+   TEST_ASSERT_FALSE_MESSAGE(is_error(preview), preview);
+   TEST_ASSERT_NOT_NULL(strstr(preview, "ddd [...]"));
+   TEST_ASSERT_NOT_NULL_MESSAGE(strstr(preview, "it is 30000 bytes in all"), preview);
+   TEST_ASSERT_LESS_THAN_size_t(16 * 1024, strlen(preview));
+   free(preview);
+
+   g_turn++;
+   g_unpublished = 0;
+   g_task_extra = ",\"published\":{\"pr_url\":\"https://github.com/o/dawn/pull/7\"}";
+   strbuf_t sb;
+   strbuf_init(&sb, 61000);
+   strbuf_appendf(&sb,
+                  ",\"open_pr\":{\"url\":\"https://github.com/o/dawn/pull/7\",\"title\":\"Old\","
+                  "\"body\":\"%s\",\"body_sha256\":\"" OPEN_SHA "\"}",
+                  long_body);
+   char *open_pr = strbuf_steal(&sb);
+   g_open_pr = open_pr;
+   preview = call("publish", "{\"job\":42,\"description\":\"New words.\"}");
+   TEST_ASSERT_FALSE_MESSAGE(is_error(preview), preview);
+   TEST_ASSERT_NOT_NULL(strstr(preview, "(cut: too long to show whole"));
+   TEST_ASSERT_LESS_THAN_size_t(16 * 1024, strlen(preview));
+   free(preview);
+   free(open_pr);
+   free(long_body);
+}
+
 /* A job whose pull request is open, with nothing new to push: a new description
  * alone is staged, shown whole beside GitHub's current one (framed as a page's
  * text), and sent bound to that one; the result says what was updated. */
@@ -2577,6 +2812,9 @@ int main(void) {
    RUN_TEST(test_cancel_hook_ends_the_row_and_asks_the_gateway);
    RUN_TEST(test_publish_then_confirm);
    RUN_TEST(test_publish_with_own_text);
+   RUN_TEST(test_publish_long_description);
+   RUN_TEST(test_staged_description_released);
+   RUN_TEST(test_model_sees_excerpts_of_long_descriptions);
    RUN_TEST(test_publish_edits_an_open_pull_requests_description);
    RUN_TEST(test_publish_description_ending_in_the_footer);
    RUN_TEST(test_publish_pushes_and_retitles_an_open_pull_request);
