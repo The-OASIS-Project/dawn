@@ -58,7 +58,14 @@ static yt_rc_t ensure_job(const yt_auth_t *a,
    json_object *list = NULL;
    if (json_object_object_get_ex(jobs, "jobs", &list)) {
       for (size_t i = 0; i < json_object_array_length(list); i++) {
-         json_object *j = json_object_array_get_idx(list, i), *t = NULL, *jid = NULL;
+         json_object *j = json_object_array_get_idx(list, i), *t = NULL, *jid = NULL, *x = NULL;
+         time_t expires = 0;
+         /* An expired job posts nothing more: skip it, so a new one is made */
+         if (json_object_object_get_ex(j, "expireTime", &x) &&
+             yt_parse_rfc3339(json_object_get_string(x), &expires) == SUCCESS &&
+             expires <= time(NULL)) {
+            continue;
+         }
          if (json_object_object_get_ex(j, "reportTypeId", &t) &&
              strcmp(json_object_get_string(t), type) == 0 &&
              json_object_object_get_ex(j, "id", &jid)) {
@@ -83,12 +90,14 @@ static yt_rc_t ensure_job(const yt_auth_t *a,
 }
 
 /* Reports of a job starting at or after @p since, one per day (the newest
- * version of a day YouTube re-posted). */
+ * version of a day YouTube re-posted).  A later page that fails sets
+ * @p list_short: the reports listed are then only some of the posted ones. */
 static int list_reports(const yt_auth_t *a,
                         const char *job_id,
                         const char *since,
                         report_ref_t *out,
                         int max,
+                        bool *list_short,
                         yt_rc_t *rc,
                         char *err,
                         size_t err_len) {
@@ -104,6 +113,8 @@ static int list_reports(const yt_auth_t *a,
       if (prc != YT_OK) {
          if (page == 0) {
             *rc = prc;
+         } else {
+            *list_short = true;
          }
          break;
       }
@@ -130,6 +141,7 @@ static int list_reports(const yt_auth_t *a,
             }
             if (slot < 0) {
                if (n >= max) {
+                  *list_short = true;
                   continue;
                }
                slot = n++;
@@ -146,6 +158,9 @@ static int list_reports(const yt_auth_t *a,
       json_object_put(root);
       if (!token[0]) {
          break;
+      }
+      if (page == MAX_PAGES - 1) {
+         *list_short = true; /* more pages posted than read */
       }
    }
    return n;
@@ -169,9 +184,10 @@ static int read_reports(const yt_auth_t *a,
    if (!refs) {
       return 0;
    }
-   int n = list_reports(a, job_id, since, refs, MAX_REPORTS, rc, err, err_len);
+   bool list_short = false;
+   int n = list_reports(a, job_id, since, refs, MAX_REPORTS, &list_short, rc, err, err_len);
    int read = 0;
-   *failed = 0;
+   *failed = list_short ? 1 : 0; /* at least one more posted report unread */
    for (int i = 0; i < n; i++) {
       char *csv = NULL;
       /* Not cached: one file per day per report would push every other
@@ -320,7 +336,7 @@ char *youtube_reach(int user_id, const char *ref, int days) {
    int read = read_reports(&a, reach_id, since, vid, t, first, last, &failed, &rc, err,
                            sizeof(err));
    if (rc == YT_OK && read == 0 && failed > 0) {
-      snprintf(err, sizeof(err), "%d posted report(s) couldn't be downloaded or read", failed);
+      snprintf(err, sizeof(err), "posted reports couldn't be downloaded or read");
       rc = YT_ERR;
    }
    if (rc != YT_OK) {
@@ -344,14 +360,12 @@ char *youtube_reach(int user_id, const char *ref, int days) {
       strbuf_appendf(&sb, "Reach %s%s, %d daily reports from %s to %s (Pacific days):\n",
                      vid[0] ? "of video " : "of the channel", vid, read, first, last);
       if (failed > 0) {
-         strbuf_appendf(&sb,
-                        "(incomplete: %d more posted report(s) couldn't be read, so these "
-                        "totals leave those days out)\n",
-                        failed);
+         strbuf_append(&sb, "(incomplete: some posted reports couldn't be read, so these totals "
+                            "leave those days out)\n");
       }
       append_table(&sb, &a, t, vid[0] ? 1 : 10, ends_read);
       if (ends_read > 0 && ends_failed > 0) {
-         strbuf_appendf(&sb, "(end screens: %d report(s) couldn't be read)\n", ends_failed);
+         strbuf_append(&sb, "(end screens: some posted reports couldn't be read)\n");
       }
    }
    if (new_ends) {

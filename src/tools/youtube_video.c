@@ -561,7 +561,7 @@ char *youtube_media_kit(int user_id, int count) {
    }
 
    double vals[YT_COMPARE_MAX];
-   int k = 0;
+   int k = 0, failed = 0;
    double sum = 0;
    for (int i = 0; i < n && k < count; i++) {
       if (strcmp(v[i].type, "long") != 0) {
@@ -572,6 +572,8 @@ char *youtube_media_kit(int user_id, int count) {
       if (w.ok && w.complete) {
          vals[k++] = w.views;
          sum += w.views;
+      } else if (w.complete) {
+         failed++; /* a full window whose request failed: not an immature video */
       }
    }
 
@@ -606,8 +608,18 @@ char *youtube_media_kit(int user_id, int count) {
    if (k > 0) {
       strbuf_appendf(&sb,
                      "long-form views at 30 days, last %d videos with a full 30 days: average %s, "
-                     "median %s\n",
+                     "median %s",
                      k, avg, med);
+      if (failed > 0) {
+         strbuf_appendf(&sb,
+                        " (incomplete: %d video(s) with a full 30 days couldn't be read "
+                        "and are left out)",
+                        failed);
+      }
+      strbuf_append(&sb, "\n");
+   } else if (failed > 0) {
+      strbuf_append(&sb, "long-form views at 30 days: not available (YouTube Analytics couldn't "
+                         "be read for those videos)\n");
    } else {
       strbuf_append(&sb, "long-form views at 30 days: no long-form video among the newest uploads "
                          "has a complete 30-day window yet\n");

@@ -129,6 +129,25 @@ static void test_channel_ref(void) {
                                            out, sizeof(out)));
    TEST_ASSERT_EQUAL_INT(YT_CHANNEL_REF_HANDLE, k);
    TEST_ASSERT_EQUAL_STRING("@examplechannel", out);
+   /* A copied URL's percent-encoding is undone once (the lookup encodes it) */
+   TEST_ASSERT_EQUAL_INT(0, yt_channel_ref("https://www.youtube.com/@caf%C3%A9", &k, out,
+                                           sizeof(out)));
+   TEST_ASSERT_EQUAL_INT(YT_CHANNEL_REF_HANDLE, k);
+   TEST_ASSERT_EQUAL_STRING("@caf\xC3\xA9", out);
+   TEST_ASSERT_EQUAL_INT(0, yt_channel_ref("https://www.youtube.com/@a%zz%", &k, out, sizeof(out)));
+   TEST_ASSERT_EQUAL_STRING("@a%zz%", out);
+   {
+      /* 15 encoded 3-byte characters: decoded whole (46 bytes), never a prefix */
+      char url[256] = "https://www.youtube.com/@";
+      for (int i = 0; i < 15; i++) {
+         strcat(url, "%E0%A4%95");
+      }
+      TEST_ASSERT_EQUAL_INT(0, yt_channel_ref(url, &k, out, sizeof(out)));
+      TEST_ASSERT_EQUAL_INT(46, (int)strlen(out));
+      /* Too long for the buffer once decoded: refused, not cut */
+      char small[20];
+      TEST_ASSERT_NOT_EQUAL(0, yt_channel_ref(url, &k, small, sizeof(small)));
+   }
    TEST_ASSERT_EQUAL_INT(0,
                          yt_channel_ref("https://youtube.com/channel/UCabcdefghijklmnopqrstuv?x=1",
                                         &k, out, sizeof(out)));

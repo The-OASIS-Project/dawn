@@ -250,6 +250,35 @@ static size_t token_len(const char *s) {
    return n;
 }
 
+static int hex_value(char c) {
+   if (c >= '0' && c <= '9') {
+      return c - '0';
+   }
+   if (c >= 'a' && c <= 'f') {
+      return c - 'a' + 10;
+   }
+   if (c >= 'A' && c <= 'F') {
+      return c - 'A' + 10;
+   }
+   return -1;
+}
+
+/* A handle copied from a URL may be percent-encoded (@caf%C3%A9): decoded
+ * once here, since the lookup encodes it again.  A stray % is kept. */
+static void percent_decode(char *s) {
+   char *w = s;
+   for (const char *r = s; *r; r++) {
+      int hi, lo;
+      if (r[0] == '%' && (hi = hex_value(r[1])) >= 0 && (lo = hex_value(r[2])) >= 0 && (hi || lo)) {
+         *w++ = (char)(hi * 16 + lo);
+         r += 2;
+      } else {
+         *w++ = *r;
+      }
+   }
+   *w = '\0';
+}
+
 int yt_channel_ref(const char *in, yt_channel_ref_kind_t *kind, char *out, size_t out_len) {
    if (!in || !kind || !out || out_len == 0) {
       return FAILURE;
@@ -271,8 +300,23 @@ int yt_channel_ref(const char *in, yt_channel_ref_kind_t *kind, char *out, size_
       *kind = YT_CHANNEL_REF_ID;
       snprintf(out, out_len, "%.*s", 24, ch + 9);
    } else if (at) {
+      /* Decoded whole, then refused if it doesn't fit: a cut handle could
+       * name another channel */
+      size_t tlen = token_len(at + 12);
+      char *tmp = malloc(tlen + 1);
+      if (!tmp) {
+         return FAILURE;
+      }
+      memcpy(tmp, at + 12, tlen);
+      tmp[tlen] = '\0';
+      percent_decode(tmp);
+      if (strlen(tmp) >= out_len) {
+         free(tmp);
+         return FAILURE;
+      }
       *kind = YT_CHANNEL_REF_HANDLE;
-      snprintf(out, out_len, "%.*s", (int)token_len(at + 12), at + 12);
+      snprintf(out, out_len, "%s", tmp);
+      free(tmp);
    } else if (is_channel_id(in, len)) {
       *kind = YT_CHANNEL_REF_ID;
       snprintf(out, out_len, "%.*s", (int)len, in);

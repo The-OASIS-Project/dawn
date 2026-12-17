@@ -838,7 +838,9 @@ static yt_rc_t resolve_channel(const yt_auth_t *a,
                                char *err,
                                size_t err_len) {
    yt_channel_ref_kind_t kind;
-   char val[128], enc[256], url[512];
+   /* enc holds val fully percent-encoded (3 bytes per byte), so a long
+    * non-ASCII handle or name is never cut mid-character */
+   char val[128], enc[3 * sizeof(val) + 1], url[640];
    if (yt_channel_ref(ref, &kind, val, sizeof(val)) != 0) {
       return YT_NOT_FOUND;
    }
