@@ -33,6 +33,11 @@
  * First N days after publish
  * ============================================================================= */
 
+/* The daily-views curve's point spacing (days since publish) */
+#define RETENTION_DAILY_UNTIL 21
+#define RETENTION_WEEKLY_UNTIL 140
+#define RETENTION_MAX_POINTS 24
+
 typedef struct {
    double views;
    double minutes;
@@ -53,6 +58,9 @@ static void first_days(const yt_auth_t *a, const yt_video_t *v, int days, yt_win
    int lag = 0, age = 0;
    yt_date_diff(end, today, &lag);
    yt_date_diff(v->published_pt, today, &age);
+   if (age < 0) {
+      return; /* a scheduled premiere: nothing to ask Analytics yet */
+   }
    w->complete = lag >= YT_ANALYTICS_LAG_DAYS;
    w->days_in = age + 1 < days ? age + 1 : days;
    if (lag < 0) {
@@ -119,9 +127,11 @@ static void append_timeline(strbuf_t *sb, json_object *res, const char *publishe
       yt_date_diff(published, yt_row_str(json_object_array_get_idx(rows, (size_t)n - 1), c_day),
                    &last);
    }
-   int bucket = last < 21 ? 1 : (last < 140 ? 7 : 30);
-   if ((last + 1) / bucket > 24) {
-      bucket = (last + 24) / 24;
+   /* Daily for the first three weeks, weekly to 20 weeks, then monthly;
+    * never more than RETENTION_MAX_POINTS points */
+   int bucket = last < RETENTION_DAILY_UNTIL ? 1 : (last < RETENTION_WEEKLY_UNTIL ? 7 : 30);
+   if ((last + 1) / bucket > RETENTION_MAX_POINTS) {
+      bucket = (last + RETENTION_MAX_POINTS) / RETENTION_MAX_POINTS;
    }
    int nb = last / bucket + 1;
    double *sum = calloc((size_t)nb, sizeof(double));
@@ -446,7 +456,9 @@ char *youtube_compare(int user_id, int count, int days, const char *start_in, co
       strbuf_appendf(&sb, "- [%s] \"%s\" (%s, %s, %s): %s views, %.1f h, %.0f%% viewed",
                      c[i].v->type, c[i].v->title, c[i].v->id, when, dur, c[i].w.ok ? views : "?",
                      c[i].w.minutes / 60.0, c[i].w.avg_pct);
-      if (!c[i].w.complete) {
+      if (!c[i].w.complete && c[i].w.days_in >= days) {
+         strbuf_append(&sb, " (window ended; YouTube hasn't reported its last days yet)");
+      } else if (!c[i].w.complete) {
          strbuf_appendf(&sb, " (partial: %d of %d days)", c[i].w.days_in, days);
       }
       strbuf_append(&sb, "\n");
@@ -552,8 +564,10 @@ char *youtube_media_kit(int user_id, int count) {
       }
    }
 
+   /* Counts end where Analytics is complete, or they undercount */
    char today[YT_DATE_LEN], subs[16], avg[16], med[16];
    yt_today(today);
+   yt_date_add(today, -YT_ANALYTICS_LAG_DAYS, today);
    double views28 = 0, views90 = 0;
    double net28 = net_subs(&a, today, 28, &views28);
    double net90 = net_subs(&a, today, 90, &views90);
@@ -564,8 +578,8 @@ char *youtube_media_kit(int user_id, int count) {
    strbuf_t sb;
    strbuf_init(&sb, 2048);
    strbuf_appendf(&sb,
-                  "Media kit for %s (%s), as of %s:\nsubscribers: %s (%+.0f in 28 days, %+.0f in "
-                  "90 days)\nchannel views: %.0f in 28 days, %.0f in 90 days\n",
+                  "Media kit for %s (%s), complete through %s:\nsubscribers: %s (%+.0f in 28 "
+                  "days, %+.0f in 90 days)\nchannel views: %.0f in 28 days, %.0f in 90 days\n",
                   ch.title, ch.handle, today, subs, net28, net90, views28, views90);
    if (k > 0) {
       strbuf_appendf(&sb,

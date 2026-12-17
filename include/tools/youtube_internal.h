@@ -105,7 +105,7 @@ yt_rc_t yt_analytics(const yt_auth_t *a,
  *  views since @p since, else by yt_guess_content_type. */
 void yt_label_types(const yt_auth_t *a, yt_video_t *v, int n, const char *since);
 
-/** "Tue 2026-12-01 09:04 CST" in the user's timezone. */
+/** "Tue 2026-12-01 09:04 America/Chicago": the time in the user's zone, with its name. */
 void yt_fmt_local(int user_id, time_t t, char *out, size_t out_len);
 
 /** Today's date as YouTube Analytics counts it. */

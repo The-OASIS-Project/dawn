@@ -28,8 +28,16 @@
 
 #include "dawn_error.h"
 
+/* Largest number in one ISO 8601 duration field (a sanity bound on input) */
+#define YT_DURATION_FIELD_MAX 100000
+
 /* =============================================================================
  * Civil dates (proleptic Gregorian, days since 1970-01-01)
+ *
+ * days_from_civil / civil_from_days are Howard Hinnant's algorithms ("chrono-
+ * compatible low-level date algorithms"): 400-year eras of 146097 days, March-
+ * based years so the leap day falls last, 719468 = days from 0000-03-01 to
+ * 1970-01-01.
  * ============================================================================= */
 
 static long days_from_civil(int y, int m, int d) {
@@ -74,23 +82,25 @@ static int parse_ymd(const char *s, long *days) {
 static void format_days(long days, char out[YT_DATE_LEN]) {
    int y, m, d;
    civil_from_days(days, &y, &m, &d);
-   snprintf(out, YT_DATE_LEN, "%04d-%02d-%02d", y % 10000, m, d);
+   /* Unsigned and bounded so the compiler can see it fits YT_DATE_LEN */
+   snprintf(out, YT_DATE_LEN, "%04u-%02u-%02u", (unsigned)y % 10000u, (unsigned)m % 100u,
+            (unsigned)d % 100u);
 }
 
 int yt_pacific_hours_behind(time_t utc) {
-   long day = (long)(utc / 86400);
+   long day = (long)(utc / YT_SECONDS_PER_DAY);
    int y, m, d;
    civil_from_days(day, &y, &m, &d);
    /* US daylight time: 2:00 local on the second Sunday of March (10:00 UTC)
     * to 2:00 local on the first Sunday of November (09:00 UTC). */
-   long start = nth_sunday(y, 3, 2) * 86400 + 10 * 3600;
-   long end = nth_sunday(y, 11, 1) * 86400 + 9 * 3600;
+   long start = nth_sunday(y, 3, 2) * YT_SECONDS_PER_DAY + 10 * YT_SECONDS_PER_HOUR;
+   long end = nth_sunday(y, 11, 1) * YT_SECONDS_PER_DAY + 9 * YT_SECONDS_PER_HOUR;
    return ((long)utc >= start && (long)utc < end) ? 7 : 8;
 }
 
 void yt_pacific_date(time_t utc, int add_days, char out[YT_DATE_LEN]) {
-   time_t local = utc - (time_t)yt_pacific_hours_behind(utc) * 3600;
-   long day = (long)(local / 86400) - (local % 86400 < 0 ? 1 : 0);
+   time_t local = utc - (time_t)yt_pacific_hours_behind(utc) * YT_SECONDS_PER_HOUR;
+   long day = (long)(local / YT_SECONDS_PER_DAY) - (local % YT_SECONDS_PER_DAY < 0 ? 1 : 0);
    format_days(day + add_days, out);
 }
 
@@ -120,7 +130,8 @@ int yt_parse_rfc3339(const char *s, time_t *out) {
    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || sec > 60) {
       return FAILURE;
    }
-   *out = (time_t)(days_from_civil(y, mo, d) * 86400L + h * 3600L + mi * 60L + sec);
+   *out = (time_t)(days_from_civil(y, mo, d) * (long)YT_SECONDS_PER_DAY +
+                   h * (long)YT_SECONDS_PER_HOUR + mi * (long)YT_SECONDS_PER_MINUTE + sec);
    return SUCCESS;
 }
 
@@ -143,21 +154,21 @@ int yt_parse_duration(const char *iso, int *seconds_out) {
       }
       char *end = NULL;
       long n = strtol(p, &end, 10);
-      if (!end || !*end || n > 100000) {
+      if (!end || !*end || n > YT_DURATION_FIELD_MAX) {
          return FAILURE;
       }
       switch (*end) {
          case 'W':
-            total += n * 7 * 86400;
+            total += n * 7 * YT_SECONDS_PER_DAY;
             break;
          case 'D':
-            total += n * 86400;
+            total += n * YT_SECONDS_PER_DAY;
             break;
          case 'H':
-            total += n * 3600;
+            total += n * YT_SECONDS_PER_HOUR;
             break;
          case 'M':
-            total += in_time ? n * 60 : n * 30 * 86400;
+            total += in_time ? n * YT_SECONDS_PER_MINUTE : n * 30 * YT_SECONDS_PER_DAY;
             break;
          case 'S':
             total += n;
@@ -302,7 +313,7 @@ const char *yt_guess_content_type(int duration_s, bool was_live) {
    if (was_live) {
       return "live";
    }
-   if (duration_s > 0 && duration_s <= 180) {
+   if (duration_s > 0 && duration_s <= YT_SHORT_MAX_SECONDS) {
       return "short?";
    }
    return "long";
@@ -388,10 +399,13 @@ void yt_fmt_duration(int s, char *out, size_t out_len) {
    if (s < 0) {
       s = 0;
    }
-   if (s >= 3600) {
-      snprintf(out, out_len, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
+   const int hours = s / YT_SECONDS_PER_HOUR;
+   const int minutes = (s % YT_SECONDS_PER_HOUR) / YT_SECONDS_PER_MINUTE;
+   const int seconds = s % YT_SECONDS_PER_MINUTE;
+   if (hours > 0) {
+      snprintf(out, out_len, "%d:%02d:%02d", hours, minutes, seconds);
    } else {
-      snprintf(out, out_len, "%d:%02d", s / 60, s % 60);
+      snprintf(out, out_len, "%d:%02d", minutes, seconds);
    }
 }
 
@@ -490,26 +504,41 @@ int yt_reach_accumulate(const char *csv, const char *only_video, yt_reach_table_
 
    while ((line = strtok_r(NULL, "\r\n", &save)) != NULL) {
       int n = csv_split(line, fields, CSV_MAX_COLS);
-      if (c_vid >= n || (only_video && only_video[0] && strcmp(fields[c_vid], only_video) != 0)) {
+      if (c_vid >= n) {
          continue;
       }
-      yt_reach_row_t *r = reach_row(t, fields[c_vid]);
-      if (!r) {
-         continue;
-      }
-      if (reach && c_imp < n && c_ctr < n) {
-         double imp = atof(fields[c_imp]);
-         double ctr = atof(fields[c_ctr]);
-         r->impressions += imp;
-         r->ctr_weighted += imp * ctr;
+      double imp = 0, ctr = 0, esi = 0, esc = 0;
+      bool has_reach = reach && c_imp < n && c_ctr < n;
+      bool has_ends = ends && c_esi < n && c_esc < n;
+      if (has_reach) {
+         imp = atof(fields[c_imp]);
+         ctr = atof(fields[c_ctr]);
+         /* The unit is decided over every row, so one video's low CTRs can't
+          * pass for a ratio */
          if (ctr > t->ctr_max) {
             t->ctr_max = ctr;
          }
       }
-      if (ends && c_esi < n && c_esc < n) {
-         r->es_impressions += atof(fields[c_esi]);
-         r->es_clicks += atof(fields[c_esc]);
+      if (has_ends) {
+         esi = atof(fields[c_esi]);
+         esc = atof(fields[c_esc]);
       }
+      if (only_video && only_video[0] && strcmp(fields[c_vid], only_video) != 0) {
+         continue;
+      }
+      /* Totals count every row; only the per-video breakdown is capped */
+      t->total.impressions += imp;
+      t->total.ctr_weighted += imp * ctr;
+      t->total.es_impressions += esi;
+      t->total.es_clicks += esc;
+      yt_reach_row_t *r = reach_row(t, fields[c_vid]);
+      if (!r) {
+         continue;
+      }
+      r->impressions += imp;
+      r->ctr_weighted += imp * ctr;
+      r->es_impressions += esi;
+      r->es_clicks += esc;
    }
    t->days++;
    free(copy);

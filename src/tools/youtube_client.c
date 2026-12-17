@@ -22,6 +22,7 @@
 
 #include "tools/youtube_client.h"
 
+#include <ctype.h>
 #include <curl/curl.h>
 #include <pthread.h>
 #include <sodium.h>
@@ -171,7 +172,16 @@ yt_rc_t yt_auth_public(int user_id, yt_auth_t *a) {
    if (g_secrets.youtube_api_key[0]) {
       memset(a, 0, sizeof(*a));
       a->user_id = user_id;
-      snprintf(a->api_key, sizeof(a->api_key), "%s", g_secrets.youtube_api_key);
+      /* Trimmed: a pasted key with a space or newline would make every URL bad */
+      const char *k = g_secrets.youtube_api_key;
+      while (isspace((unsigned char)*k)) {
+         k++;
+      }
+      size_t klen = strlen(k);
+      while (klen > 0 && isspace((unsigned char)k[klen - 1])) {
+         klen--;
+      }
+      snprintf(a->api_key, sizeof(a->api_key), "%.*s", (int)klen, k);
       return YT_OK;
    }
    return yt_auth_owner(user_id, a);
@@ -243,6 +253,35 @@ static yt_rc_t decode_error(long http, const char *body, char *err, size_t err_l
    return YT_HTTP;
 }
 
+/* One curl handle per thread, reused (after a reset) across requests so a
+ * multi-call action keeps its TLS connection to Google instead of opening a
+ * new one per call; freed when the thread exits. */
+static pthread_key_t s_curl_key;
+static pthread_once_t s_curl_once = PTHREAD_ONCE_INIT;
+
+static void curl_key_free(void *handle) {
+   curl_easy_cleanup((CURL *)handle);
+}
+
+static void curl_key_make(void) {
+   pthread_key_create(&s_curl_key, curl_key_free);
+}
+
+static CURL *thread_curl(void) {
+   pthread_once(&s_curl_once, curl_key_make);
+   CURL *curl = pthread_getspecific(s_curl_key);
+   if (curl) {
+      curl_easy_reset(curl); /* options cleared; open connections kept */
+      return curl;
+   }
+   curl = curl_easy_init();
+   if (curl && pthread_setspecific(s_curl_key, curl) != 0) {
+      curl_easy_cleanup(curl);
+      curl = NULL;
+   }
+   return curl;
+}
+
 /* One request. @p body NULL = GET. On YT_OK *out_body is the malloc'd body. */
 static yt_rc_t perform(const yt_auth_t *a,
                        const char *url,
@@ -254,12 +293,9 @@ static yt_rc_t perform(const yt_auth_t *a,
    *out_body = NULL;
    size_t ulen = strlen(url) + sizeof(a->api_key) + 8;
    char *full = malloc(ulen);
-   CURL *curl = curl_easy_init();
+   CURL *curl = thread_curl();
    if (!full || !curl) {
       free(full);
-      if (curl) {
-         curl_easy_cleanup(curl);
-      }
       return YT_ERR;
    }
    struct curl_slist *headers = NULL;
@@ -295,7 +331,6 @@ static yt_rc_t perform(const yt_auth_t *a,
    long http = 0;
    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
    curl_slist_free_all(headers);
-   curl_easy_cleanup(curl);
    sodium_memzero(auth_header, sizeof(auth_header));
    sodium_memzero(full, ulen);
    free(full);

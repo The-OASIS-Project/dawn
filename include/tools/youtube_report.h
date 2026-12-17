@@ -35,6 +35,14 @@
 /** Days after a video's publish date before YouTube Analytics has its data. */
 #define YT_ANALYTICS_LAG_DAYS 3
 
+#define YT_SECONDS_PER_MINUTE 60
+#define YT_SECONDS_PER_HOUR 3600
+#define YT_SECONDS_PER_DAY 86400
+
+/** Longest video taken for a Short when only its length is known (YouTube's
+ *  Shorts limit is 3 minutes) */
+#define YT_SHORT_MAX_SECONDS 180
+
 /* ---- Dates (YouTube Analytics reports by the America/Los_Angeles day) ---- */
 
 /** Hours US Pacific time is behind UTC at @p utc: 7 in daylight time, else 8. */
@@ -120,16 +128,18 @@ typedef struct {
 } yt_reach_row_t;
 
 typedef struct {
-   yt_reach_row_t rows[YT_REACH_MAX_VIDEOS];
+   yt_reach_row_t rows[YT_REACH_MAX_VIDEOS]; /**< per video, the first YT_REACH_MAX_VIDEOS seen */
+   yt_reach_row_t total;                     /**< every matching row, whatever the cap */
    int count;
    int days;       /**< daily reports folded in */
-   double ctr_max; /**< largest CTR cell seen (see yt_reach_ctr) */
+   double ctr_max; /**< largest CTR cell in any row of the reports (see yt_reach_ctr) */
 } yt_reach_table_t;
 
 /** Click-through rate (0..1) of @p r. The report documents its CTR column as
  *  "the percentage of impressions that resulted in a click" and also as
- *  clicks / impressions, so the table's largest cell decides the unit: any
- *  value above 1 means percent. */
+ *  clicks / impressions, so the largest cell across the whole reports (every
+ *  video, not only the one asked about) decides the unit: any value above 1
+ *  means percent. */
 double yt_reach_ctr(const yt_reach_table_t *t, const yt_reach_row_t *r);
 
 /**

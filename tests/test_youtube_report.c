@@ -113,7 +113,7 @@ static void test_video_id(void) {
        yt_extract_video_id("https://www.youtube.com/live/AbCdEfGhIjK?feature=share", id));
    TEST_ASSERT_FALSE(yt_extract_video_id("dQw4w9WgXc", id));   /* 10 characters */
    TEST_ASSERT_FALSE(yt_extract_video_id("dQw4w9WgXcQQ", id)); /* 12 characters */
-   TEST_ASSERT_FALSE(yt_extract_video_id("https://www.youtube.com/@kerseyfabs", id));
+   TEST_ASSERT_FALSE(yt_extract_video_id("https://www.youtube.com/@examplechannel", id));
    TEST_ASSERT_FALSE(yt_extract_video_id("", id));
 }
 
@@ -122,21 +122,21 @@ static void test_channel_ref(void) {
    char out[128];
    TEST_ASSERT_EQUAL_INT(0, yt_channel_ref("UCabcdefghijklmnopqrstuv", &k, out, sizeof(out)));
    TEST_ASSERT_EQUAL_INT(YT_CHANNEL_REF_ID, k);
-   TEST_ASSERT_EQUAL_INT(0, yt_channel_ref(" @kerseyfabs ", &k, out, sizeof(out)));
+   TEST_ASSERT_EQUAL_INT(0, yt_channel_ref(" @examplechannel ", &k, out, sizeof(out)));
    TEST_ASSERT_EQUAL_INT(YT_CHANNEL_REF_HANDLE, k);
-   TEST_ASSERT_EQUAL_STRING("@kerseyfabs", out);
-   TEST_ASSERT_EQUAL_INT(0, yt_channel_ref("https://www.youtube.com/@kerseyfabs/videos", &k, out,
-                                           sizeof(out)));
+   TEST_ASSERT_EQUAL_STRING("@examplechannel", out);
+   TEST_ASSERT_EQUAL_INT(0, yt_channel_ref("https://www.youtube.com/@examplechannel/videos", &k,
+                                           out, sizeof(out)));
    TEST_ASSERT_EQUAL_INT(YT_CHANNEL_REF_HANDLE, k);
-   TEST_ASSERT_EQUAL_STRING("@kerseyfabs", out);
+   TEST_ASSERT_EQUAL_STRING("@examplechannel", out);
    TEST_ASSERT_EQUAL_INT(0,
                          yt_channel_ref("https://youtube.com/channel/UCabcdefghijklmnopqrstuv?x=1",
                                         &k, out, sizeof(out)));
    TEST_ASSERT_EQUAL_INT(YT_CHANNEL_REF_ID, k);
    TEST_ASSERT_EQUAL_STRING("UCabcdefghijklmnopqrstuv", out);
-   TEST_ASSERT_EQUAL_INT(0, yt_channel_ref("Kersey Fabrications", &k, out, sizeof(out)));
+   TEST_ASSERT_EQUAL_INT(0, yt_channel_ref("Example Channel", &k, out, sizeof(out)));
    TEST_ASSERT_EQUAL_INT(YT_CHANNEL_REF_NAME, k);
-   TEST_ASSERT_EQUAL_STRING("Kersey Fabrications", out);
+   TEST_ASSERT_EQUAL_STRING("Example Channel", out);
    TEST_ASSERT_NOT_EQUAL(0, yt_channel_ref("   ", &k, out, sizeof(out)));
 }
 
@@ -243,6 +243,27 @@ static void test_reach_accumulate(void) {
                            NULL, t));
    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.05, yt_reach_ctr(t, &t->rows[0]));
    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.005, yt_reach_ctr(t, &t->rows[1]));
+
+   /* One video whose CTR stays under 1 (percent) is still read as percent:
+    * the unit comes from every row, not only the video asked about. */
+   memset(t, 0, sizeof(*t));
+   TEST_ASSERT_EQUAL_INT(
+       0,
+       yt_reach_accumulate("video_id,video_thumbnail_impressions,video_thumbnail_impressions_ctr\n"
+                           "AAAAAAAAAAA,1000,5.0\nBBBBBBBBBBB,1000,0.8\n",
+                           "BBBBBBBBBBB", t));
+   TEST_ASSERT_EQUAL_INT(1, t->count);
+   TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.008, yt_reach_ctr(t, &t->rows[0]));
+   TEST_ASSERT_EQUAL_DOUBLE(1000.0, t->total.impressions);
+
+   /* Totals keep every row when the per-video list is full. */
+   memset(t, 0, sizeof(*t));
+   t->count = YT_REACH_MAX_VIDEOS; /* as if 512 other videos were held */
+   TEST_ASSERT_EQUAL_INT(0, yt_reach_accumulate(REACH_DAY1, NULL, t));
+   TEST_ASSERT_EQUAL_INT(YT_REACH_MAX_VIDEOS, t->count);
+   TEST_ASSERT_EQUAL_DOUBLE(1200.0, t->total.impressions);
+   /* (1000 x 5% + 200 x 10%) / 1200 */
+   TEST_ASSERT_DOUBLE_WITHIN(1e-9, 70.0 / 1200.0, yt_reach_ctr(t, &t->total));
 
    /* Some other report: refused. */
    TEST_ASSERT_NOT_EQUAL(0, yt_reach_accumulate("date,channel_id,views\n1,2,3\n", NULL, t));

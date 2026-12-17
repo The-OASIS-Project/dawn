@@ -129,7 +129,8 @@ time the assistant asks for `reach`, DAWN schedules both jobs on your channel
 (this changes nothing visible on the channel). YouTube posts the first reports
 within about **2 days**, backfilled with the **previous 30 days**, then one report
 a day. Reports stay downloadable for 60 days (backfilled ones for 30), so `reach`
-covers at most the last 60 days. Each report is downloaded once and cached.
+covers at most the last 60 days. Reports are downloaded each time `reach` is asked
+(one small file per day, over one kept connection), not cached.
 
 ## Quota
 
@@ -137,7 +138,7 @@ The YouTube Data API allows **10,000 units a day** per Google Cloud project.
 Every call the tool makes costs 1 unit, except looking up a channel **by name**
 (a search: 100 units); handles, URLs and IDs cost 1. The Analytics and Reporting
 APIs have their own quotas. Responses are cached in memory (10 minutes for live
-numbers, 12 hours for closed first-N-day windows and downloaded reports), so
+numbers, 12 hours for closed first-N-day windows), so
 asking the same thing twice costs nothing. When the quota runs out the tool says
 so; it resets at midnight Pacific.
 

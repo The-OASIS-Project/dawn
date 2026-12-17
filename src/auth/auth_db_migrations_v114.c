@@ -58,16 +58,15 @@
 #include "auth/auth_db_internal.h"
 #include "core/outside_kind.h"
 #include "logging.h"
-#include "tools/tool_own_results.h"
 
 _Static_assert(OUTSIDE_RESEARCH == 3 && OUTSIDE_DOCUMENT == 5 && OUTSIDE_OTHER == 7,
                "v114's SQL writes these kinds");
 
-/* The FRAMED list as SQL ('a', 'b', ...); a name added or removed there
- * fails to compile here until this matches. */
-#define V114_SQL_LIST5_(a, b, c, d, e) "'" a "', '" b "', '" c "', '" d "', '" e "'"
-#define V114_SQL_LIST5(...) V114_SQL_LIST5_(__VA_ARGS__)
-#define V114_FRAMED_SQL V114_SQL_LIST5(TOOL_OWN_RESULTS_FRAMED_NAMES)
+/* The FRAMED tools as they were when v114 shipped, as SQL.  Frozen: v114
+ * rewrote results stored before it ran, and a tool framed later (youtube) had
+ * none then, so TOOL_OWN_RESULTS_FRAMED_NAMES growing doesn't change it. */
+#define V114_FRAMED_SQL \
+   "'calendar', 'document_grep', 'document_manage', 'document_read', 'document_search'"
 
 /* clang-format off */
 static const char k_fill_documents_sql[] =

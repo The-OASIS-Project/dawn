@@ -171,8 +171,10 @@ static int read_reports(const yt_auth_t *a,
    int read = 0;
    for (int i = 0; i < n; i++) {
       char *csv = NULL;
-      /* A posted report never changes; a re-posted day has a new URL. */
-      if (yt_get_text(a, refs[i].url, YT_TTL_CLOSED, &csv, NULL, 0) != YT_OK) {
+      /* Not cached: one file per day per report would push every other
+       * action's cached answers out of the shared cache.  The thread's kept
+       * connection makes the re-download cheap. */
+      if (yt_get_text(a, refs[i].url, 0, &csv, NULL, 0) != YT_OK) {
          continue;
       }
       if (yt_reach_accumulate(csv, only_video, t) == 0) {
@@ -206,20 +208,14 @@ static const char *title_of(const yt_video_t *v, int n, const char *id) {
 }
 
 static void append_table(strbuf_t *sb, const yt_auth_t *a, yt_reach_table_t *t, int top) {
-   double imp = 0, weighted = 0, es_imp = 0, es_clicks = 0;
-   for (int i = 0; i < t->count; i++) {
-      imp += t->rows[i].impressions;
-      weighted += t->rows[i].ctr_weighted;
-      es_imp += t->rows[i].es_impressions;
-      es_clicks += t->rows[i].es_clicks;
-   }
-   yt_reach_row_t all = { .impressions = imp, .ctr_weighted = weighted };
+   const yt_reach_row_t *all = &t->total;
+   double es_imp = all->es_impressions, es_clicks = all->es_clicks;
    char n_imp[16];
-   yt_fmt_count(imp, n_imp, sizeof(n_imp));
+   yt_fmt_count(all->impressions, n_imp, sizeof(n_imp));
    strbuf_appendf(sb,
                   "thumbnail impressions %s, click-through rate %.1f%%; end-screen elements "
                   "%.0f shown, %.0f clicks (%.1f%%)\n",
-                  n_imp, 100 * yt_reach_ctr(t, &all), es_imp, es_clicks,
+                  n_imp, 100 * yt_reach_ctr(t, all), es_imp, es_clicks,
                   es_imp > 0 ? 100 * es_clicks / es_imp : 0.0);
 
    qsort(t->rows, (size_t)t->count, sizeof(yt_reach_row_t), by_impressions);

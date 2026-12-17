@@ -40,7 +40,7 @@
  *  (TOOL_FRAME_*): own only in a result stored since they frame it, so the
  *  v113 backfill (rows from before) doesn't count them. */
 #define TOOL_OWN_RESULTS_FRAMED_NAMES \
-   "calendar", "document_grep", "document_manage", "document_read", "document_search"
+   "calendar", "document_grep", "document_manage", "document_read", "document_search", "youtube"
 
 /** The tool and action whose results aren't, though the tool's are. */
 #define TOOL_OWN_RESULTS_EXCEPT_TOOL "stocks"

@@ -109,9 +109,10 @@ static const treg_param_t youtube_params[] = {
    },
 };
 
-/* Results count as outside text: video titles and descriptions, comments and
- * the search terms viewers typed are other people's, and those actions frame
- * them. The reach action may schedule YouTube's own report jobs on the
+/* Results are the owner's own (TOOL_RESULTS_OWN): their channel's numbers and
+ * titles.  The actions that carry other people's text (video: viewers' search
+ * terms and referrers; channel: other channels; comments) put it in the WEB
+ * frame.  The reach action may schedule YouTube's own report jobs on the
  * channel: nothing anyone notices. */
 static const tool_action_kind_entry_t s_youtube_action_kinds[] = {
    { "overview", TOOL_KIND_READ, NULL },
@@ -125,14 +126,11 @@ static const tool_action_kind_entry_t s_youtube_action_kinds[] = {
    { "comments", TOOL_KIND_READ, NULL, TOOL_FRAME_WEB },
 };
 
-static const tool_secret_requirement_t s_youtube_secrets[] = {
-   { .secret_name = "youtube_api_key", .required = false },
-   { .secret_name = NULL },
-};
-
 static const tool_metadata_t youtube_metadata = {
    .name = "youtube",
-   .results = TOOL_RESULTS_OUTSIDE,
+   /* The user's own analytics; others' text (comments, other channels,
+    * viewers' search terms) is in the WEB frame of the actions that carry it */
+   .results = TOOL_RESULTS_OWN,
    .action_kinds = s_youtube_action_kinds,
    .action_kind_count = TOOL_KIND_COUNT(s_youtube_action_kinds),
    .device_string = "youtube",
@@ -153,7 +151,6 @@ static const tool_metadata_t youtube_metadata = {
                    TOOL_CAP_SCHEDULABLE,
    .default_local = true,
    .default_remote = true,
-   .secret_requirements = s_youtube_secrets,
    .callback = youtube_tool_callback,
 };
 

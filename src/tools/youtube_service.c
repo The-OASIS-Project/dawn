@@ -103,9 +103,14 @@ void yt_today(char out[YT_DATE_LEN]) {
 }
 
 void yt_fmt_local(int user_id, time_t t, char *out, size_t out_len) {
+   /* The zone's own name: tz_local() leaves tm_zone unset, so %Z would print
+    * the daemon's zone instead of the user's */
+   const tz_t *zone = user_tz(user_id);
    struct tm tm;
-   tz_local(user_tz(user_id), t, &tm);
-   strftime(out, out_len, "%a %Y-%m-%d %H:%M %Z", &tm);
+   tz_local(zone, t, &tm);
+   char when[32];
+   strftime(when, sizeof(when), "%a %Y-%m-%d %H:%M", &tm);
+   snprintf(out, out_len, "%s %s", when, tz_name(zone));
 }
 
 void yt_parse_channel(json_object *item, yt_channel_t *ch) {
@@ -142,6 +147,16 @@ yt_rc_t yt_owner_channel(const yt_auth_t *a, yt_channel_t *ch, char *err, size_t
    if (rc == YT_OK) {
       rc = first_channel(root, ch);
       json_object_put(root);
+      if (rc == YT_NOT_FOUND) {
+         /* The account approved at linking has no channel (often the personal
+          * account chosen instead of a Brand Account) */
+         if (err && err_len) {
+            snprintf(err, err_len,
+                     "the linked Google account has no YouTube channel; re-link with "
+                     "`dawn-admin youtube auth` and choose the channel's account");
+         }
+         rc = YT_ERR;
+      }
    }
    return rc;
 }
@@ -210,6 +225,9 @@ yt_rc_t yt_list_uploads(const yt_auth_t *a,
             uploads_playlist);
    json_object *root = NULL;
    yt_rc_t rc = yt_get_json(a, url, YT_TTL_SHORT, &root, err, err_len);
+   if (rc == YT_NOT_FOUND) {
+      return YT_OK; /* a channel with no uploads has no uploads playlist yet */
+   }
    if (rc != YT_OK) {
       return rc;
    }
@@ -486,21 +504,25 @@ char *youtube_overview(int user_id, int days) {
       return yt_error_result(rc, user_id, "channel lookup", err);
    }
 
-   char today[YT_DATE_LEN], start[YT_DATE_LEN], pstart[YT_DATE_LEN], pend[YT_DATE_LEN];
+   /* Both windows end where Analytics is complete: comparing an unfinished
+    * window with a finished one reads as a drop on a flat channel */
+   char today[YT_DATE_LEN], end[YT_DATE_LEN], start[YT_DATE_LEN], pstart[YT_DATE_LEN],
+       pend[YT_DATE_LEN];
    yt_today(today);
-   yt_date_add(today, -(days - 1), start);
+   yt_date_add(today, -YT_ANALYTICS_LAG_DAYS, end);
+   yt_date_add(end, -(days - 1), start);
    yt_date_add(start, -days, pstart);
    yt_date_add(start, -1, pend);
 
    json_object *cur = NULL, *prev = NULL, *types = NULL;
-   rc = yt_analytics(&a, start, today, TOTAL_METRICS, NULL, NULL, NULL, 0, YT_TTL_SHORT, &cur, err,
+   rc = yt_analytics(&a, start, end, TOTAL_METRICS, NULL, NULL, NULL, 0, YT_TTL_SHORT, &cur, err,
                      sizeof(err));
    if (rc != YT_OK) {
       yt_auth_clear(&a);
       return yt_error_result(rc, user_id, "analytics", err);
    }
    yt_analytics(&a, pstart, pend, TOTAL_METRICS, NULL, NULL, NULL, 0, YT_TTL_SHORT, &prev, NULL, 0);
-   yt_analytics(&a, start, today, "views,estimatedMinutesWatched", "creatorContentType", NULL, NULL,
+   yt_analytics(&a, start, end, "views,estimatedMinutesWatched", "creatorContentType", NULL, NULL,
                 0, YT_TTL_SHORT, &types, NULL, 0);
 
    strbuf_t sb;
@@ -511,11 +533,11 @@ char *youtube_overview(int user_id, int days) {
    strbuf_appendf(&sb, "Channel: %s (%s, %s): %s subscribers, %s lifetime views, %.0f videos.\n",
                   ch.title, ch.handle, ch.id, subs, views, ch.videos);
    strbuf_appendf(&sb,
-                  "Last %d days (%s to %s, Pacific; the newest 2-3 days are still filling "
-                  "in):\n",
-                  days, start, today);
+                  "Last %d complete days (%s to %s, Pacific; YouTube's newest %d days are "
+                  "still filling in and left out):\n",
+                  days, start, end, YT_ANALYTICS_LAG_DAYS);
    append_period(&sb, cur, prev);
-   yt_append_revenue(&sb, &a, start, today, NULL);
+   yt_append_revenue(&sb, &a, start, end, NULL);
    strbuf_append(&sb, "views by content type: ");
    yt_append_shares(&sb, types, "creatorContentType", "views", 5, type_label);
    strbuf_append(&sb, "\nwatch time by content type: ");
@@ -545,8 +567,8 @@ static void append_video_line(strbuf_t *sb, int user_id, const yt_video_t *v, ti
    strbuf_appendf(sb,
                   "- [%s] \"%s\" (%s): %s, %s long, age %ldd, %s views, %.0f likes, %.0f "
                   "comments\n",
-                  v->type, v->title, v->id, when, dur, (long)((now - v->published) / 86400), views,
-                  v->likes, v->comments);
+                  v->type, v->title, v->id, when, dur,
+                  (long)((now - v->published) / YT_SECONDS_PER_DAY), views, v->likes, v->comments);
 }
 
 char *youtube_uploads(int user_id, int count) {
@@ -884,7 +906,7 @@ char *youtube_channel(int user_id, const char *ref, int count) {
                   ch.title, ch.handle, ch.id, ch.hidden_subscribers ? "hidden" : subs, views,
                   ch.videos);
    if (n > 1) {
-      double span = (double)(v[0].published - v[n - 1].published) / (7 * 86400.0);
+      double span = (double)(v[0].published - v[n - 1].published) / (7.0 * YT_SECONDS_PER_DAY);
       strbuf_appendf(&sb, "Newest %d uploads (about %.1f per week): ", n,
                      span > 0 ? (n - 1) / span : 0.0);
       append_type_summary(&sb, v, n);
