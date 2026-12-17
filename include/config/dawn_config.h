@@ -1098,6 +1098,10 @@ typedef struct {
     * to SearXNG + FlareSolverr). https://tavily.com — free tier 1000/mo. */
    char tavily_api_key[CONFIG_API_KEY_MAX];
 
+   /* YouTube Data API v3 key: the youtube tool's public lookups of any channel
+    * (no OAuth). The owner's analytics use the Google OAuth client above. */
+   char youtube_api_key[CONFIG_API_KEY_MAX];
+
    /* Telegram Bot API token (from @BotFather).  When empty, the
     * Telegram messaging driver is not registered.  See
     * atlas/dawn/archive/MESSAGING_CHANNELS_DESIGN.md §8 (Telegram). */

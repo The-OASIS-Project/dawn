@@ -50,6 +50,9 @@ typedef struct {
    bool use_pkce;            /**< Emit a PKCE S256 challenge/verifier. */
    bool minimal_auth_params; /**< Omit the Google-only access_type/prompt/
                                   include_granted_scopes params from the auth URL. */
+   bool exclusive_scopes;    /**< Google: omit include_granted_scopes, so the token
+                                  carries only the scopes asked for, never another
+                                  service's earlier grant to the same client. */
 } oauth_provider_config_t;
 
 /* ============================================================================
@@ -79,6 +82,13 @@ typedef struct {
 /** Google Gmail + userinfo scopes (used by email tool and WebUI OAuth handlers) */
 #define GOOGLE_EMAIL_SCOPE "https://mail.google.com/ https://www.googleapis.com/auth/userinfo.email"
 
+/** YouTube: read-only channel data, analytics and revenue. Nothing that uploads,
+ *  edits, deletes or manages the channel. */
+#define YOUTUBE_OAUTH_SCOPE                                 \
+   "https://www.googleapis.com/auth/youtube.readonly "      \
+   "https://www.googleapis.com/auth/yt-analytics.readonly " \
+   "https://www.googleapis.com/auth/yt-analytics-monetary.readonly"
+
 /** Buffer size for OAuth access tokens (Google tokens can exceed 1KB) */
 #define OAUTH_TOKEN_BUF_SIZE 2048
 
@@ -105,6 +115,15 @@ int oauth_google_provider(const char *client_id,
  * @return 0 on success, 1 if not configured
  */
 int oauth_build_google_provider(const char *scopes, oauth_provider_config_t *out);
+
+/**
+ * Build the YouTube provider: the Google OAuth client from secrets.toml with
+ * YOUTUBE_OAUTH_SCOPE, stored under provider "youtube" so the channel's grant
+ * stays apart from the calendar and email grants (a channel can be a Brand
+ * Account, not the Google account that holds the mail).
+ * @return 0 on success, 1 if the Google client is not configured
+ */
+int oauth_build_youtube_provider(oauth_provider_config_t *out);
 
 /**
  * Fill provider config with Charles Schwab OAuth 2.0 endpoints.
