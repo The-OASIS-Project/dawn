@@ -34,6 +34,7 @@
 #include "memory/memory_db.h"
 #include "memory/memory_db_consolidation.h"
 #include "memory/memory_db_entities.h"
+#include "memory/memory_export.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_graph.h"
 
@@ -128,6 +129,8 @@ void memory_run_nightly_decay(void) {
    if (last_run > 0 && (now - last_run) < MIN_RUN_GAP_SECONDS) {
       return;
    }
+   /* Copies a Replace saved, past the days they are kept (memory on or off). */
+   memory_export_saved_sweep(now);
    int told_ids[MAX_USERS];
    int told_count = 0;
    memory_db_get_all_user_ids(told_ids, MAX_USERS, &told_count);

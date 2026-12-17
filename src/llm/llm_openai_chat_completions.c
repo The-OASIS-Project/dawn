@@ -860,6 +860,7 @@ int llm_openai_cc_streaming_single_shot(struct json_object *conversation_history
 
    result->text = llm_stream_get_response(stream_ctx);
    result->thinking_content = llm_stream_get_thinking(stream_ctx);
+   result->thinking_ms = llm_stream_get_thinking_ms(stream_ctx);
    result->reasoning_tokens = stream_ctx->reasoning_tokens;
    /* The turn's blocks: what the next request sends back to this endpoint. */
    result->blocks = llm_stream_chat_blocks(stream_ctx, carrier, model_name);

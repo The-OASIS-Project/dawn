@@ -225,8 +225,14 @@ typedef struct {
 #define TOOL_FRAME_DOCUMENT "DOCUMENT CONTENT"
 #define TOOL_FRAME_CALENDAR "CALENDAR CONTENT"
 #define TOOL_FRAME_AGENT "AGENT CONTENT"
-#define TOOL_FRAMES_ALL \
-   { TOOL_FRAME_EMAIL, TOOL_FRAME_WEB, TOOL_FRAME_DOCUMENT, TOOL_FRAME_CALENDAR, TOOL_FRAME_AGENT }
+/* Another conversation's messages, read back when that conversation read
+ * outside text (context_expand). */
+#define TOOL_FRAME_CONVERSATION "CONVERSATION CONTENT"
+#define TOOL_FRAMES_ALL                                                           \
+   {                                                                              \
+      TOOL_FRAME_EMAIL, TOOL_FRAME_WEB, TOOL_FRAME_DOCUMENT, TOOL_FRAME_CALENDAR, \
+          TOOL_FRAME_AGENT, TOOL_FRAME_CONVERSATION                               \
+   }
 
 /** Entries in an action_kinds table: .action_kind_count = TOOL_KIND_COUNT(t) */
 #define TOOL_KIND_COUNT(table) ((int)(sizeof(table) / sizeof((table)[0])))

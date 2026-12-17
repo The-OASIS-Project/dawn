@@ -162,8 +162,19 @@ size_t email_imap_uid_set(const uint32_t *uids, int n, char *out, size_t out_siz
    return pos;
 }
 
-bool email_imap_select_failed(bool login_denied, int logins_before, int logins_after) {
-   /* libcurl reports a refused SELECT with the login code; with no LOGIN sent
-    * during that perform, the session was already in, so it was the folder. */
-   return login_denied && logins_after == logins_before;
+bool email_imap_reject_temporary(const char *reject) {
+   static const char *const codes[] = { "[UNAVAILABLE]", "[INUSE]", "[SERVERBUG]", "[LIMIT]" };
+   for (const char *p = reject; p && *p; p++) {
+      for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+         if (strncasecmp(p, codes[i], strlen(codes[i])) == 0)
+            return true;
+      }
+   }
+   return false;
+}
+
+bool email_imap_select_failed(bool login_denied, int selects_before, int selects_after) {
+   /* libcurl reports a refused SELECT with the login code, and sends a SELECT
+    * only once the login succeeded: one sent during the perform was the folder. */
+   return login_denied && selects_after > selects_before;
 }

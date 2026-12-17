@@ -38,6 +38,7 @@
 #include "memory/memory_db.h"
 #include "memory/memory_db_aliases.h"
 #include "memory/memory_db_provenance.h"
+#include "memory/memory_export.h"
 #include "memory/memory_graph.h"
 #include "memory/memory_similarity.h"
 #include "utils/string_utils.h"
@@ -81,6 +82,12 @@ void handle_get_memory_stats(ws_connection_t *conn) {
       int contact_count = 0;
       contacts_count(conn->auth_user_id, &contact_count);
       json_object_object_add(resp_payload, "contact_count", json_object_new_int(contact_count));
+      /* The copy a Replace kept of what was there, while there is one. */
+      const time_t saved_at = memory_export_saved_at(conn->auth_user_id);
+      if (saved_at > 0) {
+         json_object_object_add(resp_payload, "saved_copy",
+                                memory_export_saved_copy_json(saved_at));
+      }
    } else {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
       json_object_object_add(resp_payload, "error",
@@ -346,8 +353,13 @@ void handle_delete_memory_fact(ws_connection_t *conn, struct json_object *payloa
       json_object_put(response);
       return;
    }
+   /* A forget from the review of the close facts another forget kept lists
+    * none of its own: one forget doesn't lead to the next. */
+   json_object *no_near = NULL;
+   const bool from_review = json_object_object_get_ex(payload, "no_near", &no_near) &&
+                            json_object_get_boolean(no_near);
    /* Waits out the user's running extraction, so it runs on a worker. */
-   webui_forget_memory_fact(conn, json_object_get_int64(id_obj));
+   webui_forget_memory_fact(conn, json_object_get_int64(id_obj), from_review);
 }
 
 /* =============================================================================
@@ -624,7 +636,7 @@ void handle_delete_memory_preference(ws_connection_t *conn, struct json_object *
       json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
       json_object_object_add(resp_payload, "message", json_object_new_string("Preference deleted"));
       session_withdraw_forgotten_async(conn->auth_user_id, true);
-      OLOG_INFO("WebUI: User %d deleted memory preference '%s'", conn->auth_user_id, category);
+      OLOG_INFO("WebUI: User %d deleted a memory preference", conn->auth_user_id);
    } else if (result == MEMORY_DB_NOT_FOUND) {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
       json_object_object_add(resp_payload, "error", json_object_new_string("Preference not found"));
@@ -993,27 +1005,42 @@ void handle_search_memory(ws_connection_t *conn, struct json_object *payload) {
     * filter preferences and entities client-side over only the
     * paginated-in subset, so anything past the first page silently
     * vanished from search hits.  Backend search closes that gap. */
-   memory_fact_t facts[MAX_MEMORY_LIMIT];
+   /* Each list read one past what is sent: whether it has more matches. */
+   memory_fact_t facts[MAX_MEMORY_LIMIT + 1];
    memset(facts, 0, sizeof(facts));
    int count = 0;
-   int rc1 = memory_db_fact_search(conn->auth_user_id, query, facts, MAX_MEMORY_LIMIT, &count);
+   int rc1 = memory_db_fact_search(conn->auth_user_id, query, facts, MAX_MEMORY_LIMIT + 1, &count);
 
-   memory_summary_t summaries[MEMORY_MAX_SUMMARIES];
+   memory_summary_t summaries[MEMORY_MAX_SUMMARIES + 1];
    memset(summaries, 0, sizeof(summaries));
    int summary_count = 0;
-   int rc2 = memory_db_summary_search(conn->auth_user_id, query, summaries, MEMORY_MAX_SUMMARIES,
-                                      &summary_count);
+   int rc2 = memory_db_summary_search(conn->auth_user_id, query, summaries,
+                                      MEMORY_MAX_SUMMARIES + 1, &summary_count);
 
-   memory_preference_t prefs[MAX_MEMORY_LIMIT];
+   memory_preference_t prefs[MAX_MEMORY_LIMIT + 1];
    memset(prefs, 0, sizeof(prefs));
    int pref_count = 0;
-   int rc3 = memory_db_pref_search(conn->auth_user_id, query, prefs, MAX_MEMORY_LIMIT, &pref_count);
+   int rc3 = memory_db_pref_search(conn->auth_user_id, query, prefs, MAX_MEMORY_LIMIT + 1,
+                                   &pref_count);
 
-   memory_entity_t entities[MAX_MEMORY_LIMIT];
+   memory_entity_t entities[MAX_MEMORY_LIMIT + 1];
    memset(entities, 0, sizeof(entities));
    int entity_count = 0;
-   int rc4 = memory_db_entity_search(conn->auth_user_id, query, entities, MAX_MEMORY_LIMIT,
+   int rc4 = memory_db_entity_search(conn->auth_user_id, query, entities, MAX_MEMORY_LIMIT + 1,
                                      &entity_count);
+
+   json_object *truncated = json_object_new_object();
+   json_object_object_add(truncated, "facts", json_object_new_boolean(count > MAX_MEMORY_LIMIT));
+   json_object_object_add(truncated, "summaries",
+                          json_object_new_boolean(summary_count > MEMORY_MAX_SUMMARIES));
+   json_object_object_add(truncated, "preferences",
+                          json_object_new_boolean(pref_count > MAX_MEMORY_LIMIT));
+   json_object_object_add(truncated, "entities",
+                          json_object_new_boolean(entity_count > MAX_MEMORY_LIMIT));
+   count = count > MAX_MEMORY_LIMIT ? MAX_MEMORY_LIMIT : count;
+   summary_count = summary_count > MEMORY_MAX_SUMMARIES ? MEMORY_MAX_SUMMARIES : summary_count;
+   pref_count = pref_count > MAX_MEMORY_LIMIT ? MAX_MEMORY_LIMIT : pref_count;
+   entity_count = entity_count > MAX_MEMORY_LIMIT ? MAX_MEMORY_LIMIT : entity_count;
 
    if (rc1 == MEMORY_DB_SUCCESS && rc2 == MEMORY_DB_SUCCESS && rc3 == MEMORY_DB_SUCCESS &&
        rc4 == MEMORY_DB_SUCCESS) {
@@ -1053,7 +1080,9 @@ void handle_search_memory(ws_connection_t *conn, struct json_object *payload) {
       json_object_object_add(resp_payload, "summary_count", json_object_new_int(summary_count));
       json_object_object_add(resp_payload, "pref_count", json_object_new_int(pref_count));
       json_object_object_add(resp_payload, "entity_count", json_object_new_int(entity_count));
+      json_object_object_add(resp_payload, "truncated", truncated);
    } else {
+      json_object_put(truncated);
       json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
       json_object_object_add(resp_payload, "error", json_object_new_string("Search failed"));
    }

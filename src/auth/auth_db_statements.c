@@ -78,6 +78,24 @@ void auth_db_stmts_finalize(const auth_db_stmt_def_t *defs, size_t n) {
    "            SELECT e.id FROM rt CROSS JOIN memory_entities e "                \
    "            WHERE e.canonical_id = rt.root AND e.user_id = ?1) "
 
+/* The relation lists' pieces (populate_relation_from_row reads the columns
+ * in this order); the r of the outer query is the inner one's rows. */
+#define RELATION_LIST_SELECT                                            \
+   "SELECT r.id, r.subject_entity_id, r.relation, r.object_entity_id, " \
+   "COALESCE(e.name, r.object_value) AS object_name, r.confidence, "    \
+   "COALESCE(r.valid_from, 0), COALESCE(r.valid_to, 0), r.mention_count, r.outside "
+#define RELATION_LIST_INNER                                                               \
+   "SELECT id, subject_entity_id, relation, object_entity_id, object_value, confidence, " \
+   "valid_from, valid_to, mention_count, outside, created_at FROM memory_relations r "    \
+   "WHERE +r.user_id = ? AND r."
+#define RELATION_VALID_AT \
+   "AND (r.valid_from IS NULL OR r.valid_from <= ?) AND (r.valid_to IS NULL OR r.valid_to > ?) "
+#define RELATION_ORDER \
+   "ORDER BY r.mention_count DESC, r.confidence DESC, r.created_at DESC, r.id DESC "
+#define RELATION_ORDER_OPEN_FIRST                                                  \
+   "ORDER BY (r.valid_to IS NULL) DESC, r.mention_count DESC, r.confidence DESC, " \
+   "r.created_at DESC, r.id DESC "
+
 static const auth_db_stmt_def_t s_stmts[] = {
 
    /* User statements */
@@ -455,8 +473,9 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "INSERT INTO memory_facts (user_id, fact_text, confidence, source, "
      "created_at, normalized_hash, "
      "source_conversation_id, source_msg_id_start, source_msg_id_end, "
-     "origin_unsourced, origin, outside, expires_at) "
-     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?7 IS NULL, ?10, ?11, ?12)",
+     "origin_unsourced, origin, outside, expires_at, "
+     "subject_entity_id, superseded_by, superseded_kind, superseded_at) "
+     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?7 IS NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
      &s_db.stmt_memory_fact_create },
 
    /* CWE-639 defense-in-depth: SQL filters on (id, user_id) so a foreign
@@ -695,7 +714,8 @@ static const auth_db_stmt_def_t s_stmts[] = {
     * reinforces or replaces); unsourced. */
    { "memory_pref_insert_new",
      "INSERT INTO memory_preferences (user_id, category, value, confidence, source, created_at, "
-     "updated_at, origin_unsourced, outside) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7) "
+     "updated_at, reinforcement_count, origin_unsourced, outside) "
+     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9) "
      "ON CONFLICT(user_id, category) DO NOTHING",
      &s_db.stmt_memory_pref_insert_new },
    { "memory_pref_get",
@@ -707,11 +727,15 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "reinforcement_count, outside FROM memory_preferences WHERE user_id = ? ORDER BY category "
      "LIMIT ? OFFSET ?",
      &s_db.stmt_memory_pref_list },
-   /* The session-start block's: no value that came with outside text. */
+   /* The session-start block's: no value that came with outside text.  Which
+    * ones are the most useful (told before inferred, then the most reinforced,
+    * then the latest), listed by category: a reinforcement alone doesn't
+    * reorder the block, so it reads the same until what it holds changes. */
    { "memory_pref_list_untainted",
-     "SELECT id, user_id, category, value, confidence, source, created_at, updated_at, "
-     "reinforcement_count, outside FROM memory_preferences WHERE user_id = ? AND outside IN "
-     "(" OUTSIDE_UNTAINTED_SQL ") ORDER BY category LIMIT ? OFFSET ?",
+     "SELECT * FROM (SELECT id, user_id, category, value, confidence, source, created_at, "
+     "updated_at, reinforcement_count, outside FROM memory_preferences WHERE user_id = ? AND "
+     "outside IN (" OUTSIDE_UNTAINTED_SQL ") ORDER BY source = 'explicit' DESC, "
+     "reinforcement_count DESC, updated_at DESC, id DESC LIMIT ? OFFSET ?) ORDER BY category",
      &s_db.stmt_memory_pref_list_untainted },
    { "memory_pref_search",
      "SELECT id, user_id, category, value, confidence, source, created_at, updated_at, "
@@ -726,8 +750,8 @@ static const auth_db_stmt_def_t s_stmts[] = {
    { "memory_summary_create",
      "INSERT INTO memory_summaries (user_id, session_id, summary, topics, sentiment, "
      "created_at, message_count, duration_seconds, "
-     "source_conversation_id, source_msg_id_start, source_msg_id_end, outside) "
-     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+     "source_conversation_id, source_msg_id_start, source_msg_id_end, outside, consolidated) "
+     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
      &s_db.stmt_memory_summary_create },
    { "memory_summary_list",
      "SELECT id, user_id, session_id, summary, topics, sentiment, created_at, "
@@ -884,9 +908,9 @@ static const auth_db_stmt_def_t s_stmts[] = {
      &s_db.stmt_memory_summary_scan_embeddings },
    { "memory_summary_list_without_embedding",
      "SELECT id, summary FROM memory_summaries "
-     "WHERE user_id = ? "
+     "WHERE user_id = ? AND id > ? AND summary != '' "
      "AND (embedding IS NULL OR length(embedding)/4 != ?) "
-     "ORDER BY created_at ASC LIMIT ?",
+     "ORDER BY id ASC LIMIT ?",
      &s_db.stmt_memory_summary_list_without_embedding },
 
    /* Entity graph statements.  Three timestamp slots (?5 ?6 ?7) bound by
@@ -900,6 +924,13 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "name = CASE WHEN length(excluded.name) > length(name) THEN excluded.name ELSE name END "
      "RETURNING id, mention_count",
      &s_db.stmt_memory_entity_upsert },
+   /* An entity as given, unless its canonical name is the user's already: no
+    * count bump or name change (memory_db_internal_entity_insert_locked). */
+   { "memory_entity_insert_new",
+     "INSERT INTO memory_entities (user_id, name, entity_type, canonical_name, first_seen, "
+     "last_seen, mention_count, is_user_self) VALUES (?1, ?2, ?3, ?4, ?5, NULLIF(?6, 0), ?7, ?8) "
+     "ON CONFLICT(user_id, canonical_name) DO NOTHING",
+     &s_db.stmt_memory_entity_insert_new },
 
    /* Equivalence-class aggregation (v43+): mention_count / first_seen /
     * last_seen are aggregated over {self + soft-aliases pointing at self}
@@ -1003,15 +1034,32 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "  fact_id = COALESCE(fact_id, excluded.fact_id) "
      "RETURNING id, mention_count",
      &s_db.stmt_memory_relation_create },
+   /* A relation as given, unsourced, unless the same one is open already: no
+    * count bump (memory_db_internal_relation_insert_locked).  A closed row
+    * never conflicts: the unique index holds open rows only. */
+   { "memory_relation_insert_new",
+     "INSERT INTO memory_relations (user_id, subject_entity_id, relation, object_entity_id, "
+     "object_value, fact_id, confidence, created_at, valid_from, valid_to, mention_count, "
+     "origin_unsourced, closed_by_fact_id, merged_from_fact_id, outside) "
+     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?14) "
+     "ON CONFLICT(user_id, subject_entity_id, relation, "
+     "            COALESCE(object_entity_id, 0), COALESCE(object_value, '')) "
+     "WHERE valid_to IS NULL DO NOTHING",
+     &s_db.stmt_memory_relation_insert_new },
 
+   /* The four relation lists below return an entity's best-attested
+    * relations first (an entity can hold thousands, more than any caller
+    * reads): most mentioned, then most confident, then newest, with id as a
+    * stable tiebreak.  The unfiltered lists put open relations before closed
+    * ones.  The inner query sorts and cuts the entity's rows alone, so names
+    * are joined only for the rows returned; the outer query keeps its order.
+    * The unary + on user_id keeps the planner on the entity's own index: on
+    * the user_id indexes it would read and sort every relation the user has.
+    * Binds: user, entity, [as_of, as_of,] limit. */
    { "memory_relation_list_by_subject",
-     "SELECT r.id, r.subject_entity_id, r.relation, r.object_entity_id, "
-     "COALESCE(e.name, r.object_value) AS object_name, r.confidence, "
-     "COALESCE(r.valid_from, 0), COALESCE(r.valid_to, 0), "
-     "r.mention_count, r.outside "
-     "FROM memory_relations r "
-     "LEFT JOIN memory_entities e ON r.object_entity_id = e.id "
-     "WHERE r.user_id = ? AND r.subject_entity_id = ? LIMIT ?",
+     RELATION_LIST_SELECT
+     "FROM (" RELATION_LIST_INNER "subject_entity_id = ? " RELATION_ORDER_OPEN_FIRST "LIMIT ?) r "
+     "LEFT JOIN memory_entities e ON r.object_entity_id = e.id " RELATION_ORDER_OPEN_FIRST,
      &s_db.stmt_memory_relation_list_by_subject },
 
    /* As-of variant: returns relations valid at the given timestamp.  Bounds:
@@ -1019,37 +1067,21 @@ static const auth_db_stmt_def_t s_stmts[] = {
     *   valid_to   IS NULL or valid_to   >  as_of
     * Pass strftime('%s','now') as as_of for the "currently true" common case. */
    { "memory_relation_list_by_subject_at",
-     "SELECT r.id, r.subject_entity_id, r.relation, r.object_entity_id, "
-     "COALESCE(e.name, r.object_value) AS object_name, r.confidence, "
-     "COALESCE(r.valid_from, 0), COALESCE(r.valid_to, 0), "
-     "r.mention_count, r.outside "
-     "FROM memory_relations r "
-     "LEFT JOIN memory_entities e ON r.object_entity_id = e.id "
-     "WHERE r.user_id = ? AND r.subject_entity_id = ? "
-     "  AND (r.valid_from IS NULL OR r.valid_from <= ?) "
-     "  AND (r.valid_to IS NULL OR r.valid_to > ?) "
-     "LIMIT ?",
+     RELATION_LIST_SELECT
+     "FROM (" RELATION_LIST_INNER "subject_entity_id = ? " RELATION_VALID_AT RELATION_ORDER
+     "LIMIT ?) r "
+     "LEFT JOIN memory_entities e ON r.object_entity_id = e.id " RELATION_ORDER,
      &s_db.stmt_memory_relation_list_by_subject_at },
    { "memory_relation_list_by_object",
-     "SELECT r.id, r.subject_entity_id, r.relation, r.object_entity_id, "
-     "COALESCE(e.name, r.object_value) AS object_name, r.confidence, "
-     "COALESCE(r.valid_from, 0), COALESCE(r.valid_to, 0), "
-     "r.mention_count, r.outside "
-     "FROM memory_relations r "
-     "LEFT JOIN memory_entities e ON r.subject_entity_id = e.id "
-     "WHERE r.user_id = ? AND r.object_entity_id = ? LIMIT ?",
+     RELATION_LIST_SELECT
+     "FROM (" RELATION_LIST_INNER "object_entity_id = ? " RELATION_ORDER_OPEN_FIRST "LIMIT ?) r "
+     "LEFT JOIN memory_entities e ON r.subject_entity_id = e.id " RELATION_ORDER_OPEN_FIRST,
      &s_db.stmt_memory_relation_list_by_object },
    { "memory_relation_list_by_object_at",
-     "SELECT r.id, r.subject_entity_id, r.relation, r.object_entity_id, "
-     "COALESCE(e.name, r.object_value) AS object_name, r.confidence, "
-     "COALESCE(r.valid_from, 0), COALESCE(r.valid_to, 0), "
-     "r.mention_count, r.outside "
-     "FROM memory_relations r "
-     "LEFT JOIN memory_entities e ON r.subject_entity_id = e.id "
-     "WHERE r.user_id = ? AND r.object_entity_id = ? "
-     "  AND (r.valid_from IS NULL OR r.valid_from <= ?) "
-     "  AND (r.valid_to IS NULL OR r.valid_to > ?) "
-     "LIMIT ?",
+     RELATION_LIST_SELECT
+     "FROM (" RELATION_LIST_INNER "object_entity_id = ? " RELATION_VALID_AT RELATION_ORDER
+     "LIMIT ?) r "
+     "LEFT JOIN memory_entities e ON r.subject_entity_id = e.id " RELATION_ORDER,
      &s_db.stmt_memory_relation_list_by_object_at },
 
    /* The fact_ids of fact-linked relations touching any name in ?2's class

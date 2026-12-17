@@ -171,6 +171,41 @@ int memory_db_entity_upsert_at(int user_id,
    return MEMORY_DB_SUCCESS;
 }
 
+int memory_db_internal_entity_insert_locked(int user_id,
+                                            const memory_db_entity_insert_t *row,
+                                            int64_t *id_out,
+                                            bool *conflict_out) {
+   if (id_out)
+      *id_out = 0;
+   *conflict_out = false;
+   if (!row->name || !row->entity_type || !row->canonical_name)
+      return MEMORY_DB_FAILURE;
+
+   sqlite3_stmt *stmt = s_db.stmt_memory_entity_insert_new;
+   sqlite3_reset(stmt);
+   sqlite3_bind_int(stmt, 1, user_id);
+   sqlite3_bind_text(stmt, 2, row->name, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 3, row->entity_type, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 4, row->canonical_name, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 5, row->first_seen);
+   sqlite3_bind_int64(stmt, 6, row->last_seen);
+   sqlite3_bind_int(stmt, 7, row->mention_count);
+   sqlite3_bind_int(stmt, 8, row->is_user_self ? 1 : 0);
+   const int rc = sqlite3_step(stmt);
+   sqlite3_reset(stmt);
+   if (rc != SQLITE_DONE) {
+      OLOG_WARNING("memory_db: entity insert failed: %s", sqlite3_errmsg(s_db.db));
+      return MEMORY_DB_FAILURE;
+   }
+   if (sqlite3_changes(s_db.db) == 0) {
+      *conflict_out = true;
+      return MEMORY_DB_SUCCESS;
+   }
+   if (id_out)
+      *id_out = sqlite3_last_insert_rowid(s_db.db);
+   return MEMORY_DB_SUCCESS;
+}
+
 int memory_db_entity_get_by_name(int user_id,
                                  const char *canonical_name,
                                  memory_entity_t *out_entity) {
@@ -382,6 +417,52 @@ int memory_db_entity_update_embedding(int64_t entity_id,
    return (rc == SQLITE_DONE) ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
 }
 
+int memory_db_entity_list_without_embedding(int user_id,
+                                            int expected_dims,
+                                            int64_t after_id,
+                                            int64_t *out_ids,
+                                            char (*out_names)[MEMORY_ENTITY_NAME_MAX],
+                                            int max_count,
+                                            int *count_out) {
+   if (count_out) {
+      *count_out = 0;
+   }
+   if (!out_ids || !out_names || max_count <= 0 || expected_dims <= 0 || user_id <= 0) {
+      return MEMORY_DB_FAILURE;
+   }
+
+   AUTH_DB_LOCK_OR_FAIL();
+   /* The backfill's entity pass only: an ad-hoc prepare. */
+   sqlite3_stmt *st = NULL;
+   int rc = sqlite3_prepare_v2(s_db.db,
+                               "SELECT id, name FROM memory_entities WHERE user_id = ?1 AND "
+                               "id > ?2 AND name != '' AND (embedding IS NULL OR "
+                               "length(embedding)/4 != ?3) ORDER BY id LIMIT ?4",
+                               -1, &st, NULL);
+   int n = 0;
+   if (rc == SQLITE_OK) {
+      sqlite3_bind_int(st, 1, user_id);
+      sqlite3_bind_int64(st, 2, after_id);
+      sqlite3_bind_int(st, 3, expected_dims);
+      sqlite3_bind_int(st, 4, max_count);
+      while (n < max_count && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+         out_ids[n] = sqlite3_column_int64(st, 0);
+         const char *name = (const char *)sqlite3_column_text(st, 1);
+         safe_strscpy(out_names[n], name ? name : "");
+         n++;
+      }
+   }
+   sqlite3_finalize(st);
+   AUTH_DB_UNLOCK();
+   if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+      return MEMORY_DB_FAILURE;
+   }
+   if (count_out) {
+      *count_out = n;
+   }
+   return MEMORY_DB_SUCCESS;
+}
+
 int memory_db_entity_list(int user_id, memory_entity_t *out, int max, int offset, int *count_out) {
    if (count_out)
       *count_out = 0;
@@ -584,13 +665,12 @@ int memory_db_entity_delete(int64_t entity_id, int user_id) {
 /* clang-format on */
 
 /* Delete user @p user_id's entities that @p sql (binding ?2) picks and
- * nothing names; @p bind_text or @p bind_int is ?2. */
-static int delete_orphans(int user_id,
-                          const char *sql,
-                          const char *bind_text,
-                          int64_t bind_int,
-                          int *deleted_out) {
-   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+ * nothing names; @p bind_text or @p bind_int is ?2.  The lock is held. */
+static int delete_orphans_locked(int user_id,
+                                 const char *sql,
+                                 const char *bind_text,
+                                 int64_t bind_int,
+                                 int *deleted_out) {
    sqlite3_stmt *st = NULL;
    int rc = sqlite3_prepare_v2(s_db.db, sql, -1, &st, NULL);
    if (rc == SQLITE_OK) {
@@ -607,14 +687,50 @@ static int delete_orphans(int user_id,
       OLOG_ERROR("memory_db: removing unnamed entities failed: %s", sqlite3_errmsg(s_db.db));
    }
    sqlite3_finalize(st);
-   AUTH_DB_UNLOCK();
-   if (changes > 0) {
-      memory_embeddings_invalidate_entity_cache_for_user(user_id);
-   }
    if (deleted_out) {
       *deleted_out = changes;
    }
    return rc == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+}
+
+static int delete_orphans(int user_id,
+                          const char *sql,
+                          const char *bind_text,
+                          int64_t bind_int,
+                          int *deleted_out) {
+   int deleted = 0;
+   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+   const int rc = delete_orphans_locked(user_id, sql, bind_text, bind_int, &deleted);
+   AUTH_DB_UNLOCK();
+   if (deleted > 0) {
+      memory_embeddings_invalidate_entity_cache_for_user(user_id);
+   }
+   if (deleted_out) {
+      *deleted_out = deleted;
+   }
+   return rc;
+}
+
+/* The entities of @p ids that nothing names: ?2 the ids as a JSON list. */
+#define ORPHANS_OF_IDS_SQL                                     \
+   "DELETE FROM memory_entities WHERE user_id = ?1 AND id IN " \
+   "(SELECT value FROM json_each(?2)) AND " ENTITY_ORPHAN_SQL
+
+int memory_db_internal_entity_delete_orphans_locked(int user_id,
+                                                    const int64_t *ids,
+                                                    int n,
+                                                    int *deleted_out) {
+   *deleted_out = 0;
+   if (n <= 0 || !ids) {
+      return MEMORY_DB_SUCCESS;
+   }
+   char *list = auth_db_internal_ids_json(ids, n);
+   if (!list) {
+      return MEMORY_DB_FAILURE;
+   }
+   const int rc = delete_orphans_locked(user_id, ORPHANS_OF_IDS_SQL, list, 0, deleted_out);
+   free(list);
+   return rc;
 }
 
 int memory_db_entity_delete_orphans(int user_id, const int64_t *ids, int n, int *deleted_out) {
@@ -629,10 +745,7 @@ int memory_db_entity_delete_orphans(int user_id, const int64_t *ids, int n, int 
       return MEMORY_DB_FAILURE;
    }
    int deleted = 0;
-   const int rc = delete_orphans(user_id,
-                                 "DELETE FROM memory_entities WHERE user_id = ?1 AND id IN "
-                                 "(SELECT value FROM json_each(?2)) AND " ENTITY_ORPHAN_SQL,
-                                 list, 0, &deleted);
+   const int rc = delete_orphans(user_id, ORPHANS_OF_IDS_SQL, list, 0, &deleted);
    free(list);
    if (deleted > 0) {
       OLOG_INFO("memory_db: removed %d unnamed entities of user %d", deleted, user_id);

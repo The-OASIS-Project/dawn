@@ -613,6 +613,8 @@ set(DAWN_SOURCES
     src/core/command_router.c
     src/core/command_executor.c
     src/core/llm_response_finalize.c  # model text as stored and sent back; needed by voice
+    src/core/conv_refs.c              # conversation links in a reply: parse, rewrite
+    src/core/conv_refs_check.c        # ...and their checks against the database
     src/core/component_status.c
     src/core/dawn_events.c
     src/core/device_types.c
@@ -991,6 +993,7 @@ list(APPEND DAWN_SOURCES
     src/tools/document_chunker.c
     src/tools/document_extract.c
     src/tools/document_index_pipeline.c
+    src/tools/document_note_glosses.c
 )
 
 # Context sources for per-turn injection and recall: document chunks (through
@@ -1060,6 +1063,7 @@ list(APPEND DAWN_SOURCES
     src/auth/auth_db_migrations_v119.c
     src/auth/auth_db_messages.c
     src/auth/auth_db_conv_prefix.c
+    src/auth/auth_db_conv_refs.c
     src/auth/auth_db_focus_handles.c
     src/auth/auth_db_tool_results.c
     src/auth/auth_db_storage.c
@@ -1125,6 +1129,7 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_note_bridge.c
     src/memory/memory_context.c
     src/memory/memory_callback.c
+    src/memory/memory_summary_pointer.c
     src/memory/memory_callback_restore.c
     src/memory/memory_callback_forget.c
     src/memory/memory_extraction.c
@@ -1139,8 +1144,16 @@ list(APPEND DAWN_SOURCES
     src/memory/memory_extraction_input.c
     src/memory/memory_similarity.c
     src/memory/memory_import.c
+    src/memory/memory_import_parse.c
+    src/memory/memory_import_parse_v2.c
+    src/memory/memory_import_plan.c
+    src/memory/memory_import_report.c
     src/memory/memory_db_import.c
+    src/memory/memory_db_import_graph.c
+    src/memory/memory_db_export.c
+    src/memory/memory_db_replace.c
     src/memory/memory_export.c
+    src/memory/memory_export_saved.c
     src/memory/memory_forget.c
     src/core/memory_filter.c
     src/memory/memory_maintenance.c

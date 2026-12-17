@@ -636,11 +636,13 @@ typedef struct {
 
    /* === Entity graph statements (memory_db.c) === */
    sqlite3_stmt *stmt_memory_entity_upsert;
+   sqlite3_stmt *stmt_memory_entity_insert_new; /* the import's: no bump */
    sqlite3_stmt *stmt_memory_entity_get_by_name;
    sqlite3_stmt *stmt_memory_entity_root_by_name; /* a name's class id */
    sqlite3_stmt *stmt_memory_entity_update_embedding;
    sqlite3_stmt *stmt_memory_entity_get_embeddings;
    sqlite3_stmt *stmt_memory_relation_create;
+   sqlite3_stmt *stmt_memory_relation_insert_new; /* the import's: no bump */
    sqlite3_stmt *stmt_memory_relation_list_by_subject;
    sqlite3_stmt *stmt_memory_relation_list_by_subject_at; /* v33 — as-of variant */
    sqlite3_stmt *stmt_memory_relation_list_by_object;
@@ -1039,10 +1041,11 @@ _Static_assert(OUTSIDE_RESEARCH == 3 && OUTSIDE_DOCUMENT == 5 && OUTSIDE_OTHER =
    "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_WEB) " THEN 1 " \
    "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_DOCUMENT) " THEN 5 " \
    "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_CALENDAR) " THEN 9 " \
-   "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_AGENT) " THEN 6 END)"
+   "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_AGENT) " THEN 6 " \
+   "WHEN " CONV_FRAMED_SQL(m, TOOL_FRAME_CONVERSATION) " THEN 7 END)"
 /* clang-format on */
 _Static_assert(OUTSIDE_WEB == 1 && OUTSIDE_EMAIL == 2 && OUTSIDE_DOCUMENT == 5 &&
-                   OUTSIDE_MCP == 6 && OUTSIDE_CALENDAR == 9,
+                   OUTSIDE_MCP == 6 && OUTSIDE_OTHER == 7 && OUTSIDE_CALENDAR == 9,
                "CONV_TOOL_FRAME_KIND_SQL writes these outside kinds");
 
 /* The SET clause marking a conversations row extracted up to now (what was

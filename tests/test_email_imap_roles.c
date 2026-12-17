@@ -22,6 +22,7 @@
  * move is refused rather than guessed).
  */
 
+#include <stdio.h>
 #include <string.h>
 
 #include "tools/email_imap_roles.h"
@@ -93,6 +94,28 @@ static void test_unmarked_by_name(void) {
    /* Better names win over worse ones, whatever the order. */
    email_imap_roles_from_list("* LIST () \"/\" Deleted\r\n* LIST () \"/\" Trash\r\n", NULL, &r);
    TEST_ASSERT_EQUAL_STRING("Trash", r.trash);
+}
+
+/* Sent, drafts and junk: a marked folder, else the usual names, cPanel's
+ * lower-case "INBOX.spam" included. */
+static void test_sent_drafts_junk(void) {
+   email_imap_roles_t r;
+   memset(&r, 0, sizeof(r));
+   email_imap_roles_from_list("* LIST (\\HasNoChildren) \".\" \"INBOX.Sent\"\r\n"
+                              "* LIST (\\HasNoChildren) \".\" \"INBOX.Drafts\"\r\n"
+                              "* LIST (\\HasNoChildren) \".\" \"INBOX.spam\"\r\n",
+                              NULL, &r);
+   TEST_ASSERT_EQUAL_STRING("INBOX.Sent", r.sent);
+   TEST_ASSERT_EQUAL_STRING("INBOX.Drafts", r.drafts);
+   TEST_ASSERT_EQUAL_STRING("INBOX.spam", r.junk);
+   /* A marked folder wins over a usual name. */
+   email_imap_roles_from_list("* LIST () \"/\" Sent\r\n"
+                              "* LIST (\\Sent) \"/\" \"Sent Items\"\r\n"
+                              "* LIST (\\Junk) \"/\" \"Junk E-mail\"\r\n",
+                              NULL, &r);
+   TEST_ASSERT_EQUAL_STRING("Sent Items", r.sent);
+   TEST_ASSERT_EQUAL_STRING("Junk E-mail", r.junk);
+   TEST_ASSERT_EQUAL_STRING("", r.drafts);
 }
 
 static void test_none_means_none(void) {
@@ -202,6 +225,43 @@ static void test_list_line_edges(void) {
    TEST_ASSERT_EQUAL_STRING("Bin", r.trash);
 }
 
+/* A name longer than a role's buffer is no folder for that role, never a cut
+ * one (a cut name is a different folder: a move there goes astray); the
+ * longest name that fits is kept. */
+static void test_name_too_long_is_no_folder(void) {
+   char longest[EMAIL_IMAP_ROLE_FOLDER_MAX];
+   memset(longest, 'a', sizeof(longest) - 1);
+   longest[sizeof(longest) - 1] = '\0';
+   char list[2048];
+   email_imap_roles_t r;
+
+   /* Quoted and as an atom, one byte over: Gmail's All Mail included. */
+   snprintf(list, sizeof(list),
+            "* LIST (\\Trash) \"/\" \"%sx\"\r\n"
+            "* LIST (\\Sent) \"/\" %sx\r\n"
+            "* LIST (\\All) \"/\" \"%sx\"\r\n",
+            longest, longest, longest);
+   memset(&r, 0, sizeof(r));
+   r.gmail = true;
+   email_imap_roles_from_list(list, NULL, &r);
+   TEST_ASSERT_EQUAL_STRING("", r.trash);
+   TEST_ASSERT_EQUAL_STRING("", r.sent);
+   TEST_ASSERT_EQUAL_STRING("", r.all);
+   TEST_ASSERT_EQUAL_STRING("", r.archive);
+
+   /* A marked folder too long is skipped; a named one that fits stands in. */
+   snprintf(list, sizeof(list), "* LIST (\\Trash) \"/\" \"%sx\"\r\n* LIST () \"/\" Trash\r\n",
+            longest);
+   memset(&r, 0, sizeof(r));
+   email_imap_roles_from_list(list, NULL, &r);
+   TEST_ASSERT_EQUAL_STRING("Trash", r.trash);
+
+   snprintf(list, sizeof(list), "* LIST (\\Trash) \"/\" \"%s\"\r\n", longest);
+   memset(&r, 0, sizeof(r));
+   email_imap_roles_from_list(list, NULL, &r);
+   TEST_ASSERT_EQUAL_STRING(longest, r.trash);
+}
+
 static void test_fetch_has_uid(void) {
    TEST_ASSERT_TRUE(email_imap_fetch_has_uid("* 12 FETCH (UID 4501)\r\n", 4501));
    TEST_ASSERT_TRUE(email_imap_fetch_has_uid("* 3 FETCH (FLAGS (\\Seen) UID 7)", 7));
@@ -248,6 +308,7 @@ int main(void) {
    RUN_TEST(test_gmail);
    RUN_TEST(test_outlook_marked);
    RUN_TEST(test_unmarked_by_name);
+   RUN_TEST(test_sent_drafts_junk);
    RUN_TEST(test_none_means_none);
    RUN_TEST(test_quoted_names_and_nil_delimiter);
    RUN_TEST(test_quote_folder);
@@ -255,6 +316,7 @@ int main(void) {
    RUN_TEST(test_namespace);
    RUN_TEST(test_not_another_users_folder);
    RUN_TEST(test_list_line_edges);
+   RUN_TEST(test_name_too_long_is_no_folder);
    RUN_TEST(test_fetch_has_uid);
    RUN_TEST(test_inbox_children);
    RUN_TEST(test_prefix_without_delimiter);

@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "auth/auth_db.h"
 #include "auth/auth_db_internal.h"
@@ -408,7 +409,7 @@ static void test_v1_graph_is_counted_not_imported(void) {
 }
 
 static void test_file_from_newer_dawn_or_not_dawn_is_refused(void) {
-   json_object *r = import("{\"version\":2,\"format\":\"dawn_memory\",\"facts\":[]}", true);
+   json_object *r = import("{\"version\":3,\"format\":\"dawn_memory\",\"facts\":[]}", true);
    TEST_ASSERT_FALSE(succeeded(r));
    json_object *e = NULL;
    json_object_object_get_ex(r, "error", &e);
@@ -539,14 +540,18 @@ static void test_many_rows_keep_their_source(void) {
 }
 
 static char *export_of(int user, bool as_text) {
-   json_object *payload = json_object_new_object();
-   memory_export_fill(user, as_text, payload);
-   TEST_ASSERT_TRUE_MESSAGE(succeeded(payload), json_object_to_json_string(payload));
-   json_object *data = NULL;
-   TEST_ASSERT_TRUE(json_object_object_get_ex(payload, "data", &data));
-   char *out = strdup(as_text ? json_object_get_string(data)
-                              : json_object_to_json_string_ext(data, JSON_C_TO_STRING_PLAIN));
-   json_object_put(payload);
+   FILE *f = tmpfile();
+   TEST_ASSERT_NOT_NULL(f);
+   TEST_ASSERT_EQUAL_INT(
+       SUCCESS, memory_export_write(user, as_text ? MEMORY_EXPORT_TEXT : MEMORY_EXPORT_JSON,
+                                    fileno(f), NULL));
+   const off_t len = lseek(fileno(f), 0, SEEK_END);
+   TEST_ASSERT_TRUE(len >= 0);
+   char *out = malloc((size_t)len + 1);
+   TEST_ASSERT_NOT_NULL(out);
+   TEST_ASSERT_EQUAL_INT64(len, pread(fileno(f), out, (size_t)len, 0));
+   out[len] = '\0';
+   fclose(f);
    return out;
 }
 
@@ -810,9 +815,13 @@ static void test_byte_order_mark_is_skipped(void) {
    json_object_put(r);
 }
 
+/* A pasted list under a Preferences heading: "key: value" with a key of no
+ * spaces is a preference, prose is a fact.  (DAWN's own text export, whose
+ * categories may hold spaces, is test_text_export_preference_category_with_spaces
+ * in test_memory_export_v2.c.) */
 static void test_text_preferences_are_preferences_and_listed(void) {
    json_object *r = import_as(s_user,
-                              "# My Memories\n\n## Facts\n- Example Person likes tea\n\n"
+                              "## Facts\n- Example Person likes tea\n\n"
                               "## Preferences\n- drink: green tea\n- Prefers concise answers\n"
                               "- Prefers two editors: vim and emacs\n",
                               true, false, MEMORY_IMPORT_FORMAT_AUTO);

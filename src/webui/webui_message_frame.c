@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/conv_refs.h"
 #include "webui/webui_email_ref.h"
 
 const session_t *webui_message_origin(const session_t *session) {
@@ -65,6 +66,22 @@ json_object *webui_message_appended_frame(int64_t conv_id,
    }
    json_object_object_add(root, "payload", p);
    return root;
+}
+
+void webui_message_appended_add_refs(json_object *frame, int user_id) {
+   json_object *p = NULL;
+   json_object *role = NULL;
+   json_object *text = NULL;
+   if (!json_object_object_get_ex(frame, "payload", &p) ||
+       !json_object_object_get_ex(p, "role", &role) ||
+       strcmp(json_object_get_string(role), "assistant") != 0 ||
+       !json_object_object_get_ex(p, "text", &text)) {
+      return;
+   }
+   json_object *refs = conv_refs_derive(user_id, json_object_get_string(text));
+   if (refs != NULL) {
+      json_object_object_add(p, "conversation_refs", refs);
+   }
 }
 
 char *webui_message_appended_origin_json(json_object *frame,

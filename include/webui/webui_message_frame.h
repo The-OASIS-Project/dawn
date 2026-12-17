@@ -63,6 +63,18 @@ json_object *webui_message_appended_frame(int64_t conv_id,
                                           bool stopped);
 
 /**
+ * @brief On an assistant row's @p frame, add payload.conversation_refs: the
+ *        links of its text @p user_id may open now (conv_refs_derive)
+ *
+ * Every send of a row reads its links again, so a conversation since made
+ * private or deleted is left out.  A user row, or one with none: unchanged.
+ *
+ * @locks the auth_db lock, once, only when the text may hold a link; call with
+ *        no connection-registry lock held
+ */
+void webui_message_appended_add_refs(json_object *frame, int user_id);
+
+/**
  * @brief The origin connection's copy of @p frame, naming its turn
  *
  * @p frame is left as it was.

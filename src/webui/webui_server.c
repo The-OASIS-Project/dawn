@@ -94,6 +94,7 @@
 #include "auth/auth_db.h"
 #include "core/buf_printf.h"
 #include "memory/memory_context.h"
+#include "memory/memory_export.h"
 #include "memory/memory_history_loader.h"
 #include "webui/webui_doc_library.h"
 #ifdef DAWN_ENABLE_CALENDAR_TOOL
@@ -1832,6 +1833,11 @@ int webui_server_init(int port, const char *www_path) {
       return WEBUI_ERROR_ALREADY_RUNNING;
    }
    pthread_mutex_unlock(&s_mutex);
+
+   /* A memory export a stop left between writing and serving it, and a
+    * Replace's copy a stop left before it was put in place. */
+   memory_export_sweep();
+   memory_export_saved_recover();
 
    /* Determine port */
    if (port <= 0) {

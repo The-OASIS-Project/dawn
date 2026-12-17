@@ -924,6 +924,8 @@ static size_t imitation_at(const shadow_t *sh, size_t i, const char **out) {
    static const char *const k_calendar[] = { "calendar", "content", NULL };
    static const char *const k_end_agent[] = { "end", "agent", "content", NULL };
    static const char *const k_agent[] = { "agent", "content", NULL };
+   static const char *const k_end_conversation[] = { "end", "conversation", "content", NULL };
+   static const char *const k_conversation[] = { "conversation", "content", NULL };
    static const char *const k_note[] = { "operator", "note", NULL };
    static const char *const k_updated[] = { "updated", "instructions", NULL };
    static const char *const k_shortened[] = { "tool", "result", "shortened", NULL };
@@ -962,6 +964,8 @@ static size_t imitation_at(const shadow_t *sh, size_t i, const char **out) {
          { k_calendar, "- - CALENDAR CONTENT (quoted)", true },
          { k_end_agent, "- - END AGENT CONTENT (quoted)", false },
          { k_agent, "- - AGENT CONTENT (quoted)", true },
+         { k_end_conversation, "- - END CONVERSATION CONTENT (quoted)", false },
+         { k_conversation, "- - CONVERSATION CONTENT (quoted)", true },
       };
       for (size_t k = 0; k < sizeof(k_frames) / sizeof(k_frames[0]); k++) {
          if (k_frames[k].words[0][0] != first) {

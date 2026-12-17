@@ -22,6 +22,7 @@
 #include "llm/llm_streaming.h"
 
 #include <json-c/json.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
@@ -32,6 +33,7 @@
 #include "llm/llm_tools.h"
 #include "llm/llm_turn_blocks.h"
 #include "logging.h"
+#include "tools/time_utils.h"
 #include "ui/metrics.h"
 #include "utils/string_utils.h"
 #include "webui/webui_server.h"
@@ -80,6 +82,30 @@ void llm_stream_append_text(llm_stream_context_t *ctx, const char *text) {
 void llm_stream_append_thinking(llm_stream_context_t *ctx, const char *text) {
    if (ctx)
       append_to_thinking(ctx, text);
+}
+
+void llm_stream_thinking_began(llm_stream_context_t *ctx) {
+   if (ctx && ctx->thinking_open_ms == 0) {
+      ctx->thinking_open_ms = get_time_ms();
+   }
+}
+
+void llm_stream_thinking_ended(llm_stream_context_t *ctx) {
+   if (!ctx || ctx->thinking_open_ms == 0) {
+      return;
+   }
+   uint64_t now = get_time_ms();
+   if (now > ctx->thinking_open_ms) {
+      ctx->thinking_total_ms += now - ctx->thinking_open_ms;
+   }
+   ctx->thinking_open_ms = 0;
+}
+
+int llm_stream_get_thinking_ms(llm_stream_context_t *ctx) {
+   if (!ctx || ctx->thinking_size == 0) {
+      return 0;
+   }
+   return ctx->thinking_total_ms > INT_MAX ? INT_MAX : (int)ctx->thinking_total_ms;
 }
 
 static int append_to_accumulated(llm_stream_context_t *ctx, const char *text) {
@@ -245,6 +271,7 @@ static void handle_think_open(llm_stream_context_t *ctx,
    ctx->thinking_active = 1;
    ctx->has_thinking = 1;
    ctx->inside_think_tag = 1;
+   llm_stream_thinking_began(ctx);
    OLOG_INFO("LLM: Inline <think> tag detected");
    if (has_ws_session) {
       webui_send_thinking_start(ws_session, "local");
@@ -263,6 +290,7 @@ static void handle_think_close(llm_stream_context_t *ctx,
    }
    ctx->inside_think_tag = 0;
    ctx->thinking_active = 0;
+   llm_stream_thinking_ended(ctx);
    OLOG_INFO("LLM: Inline </think> tag closed");
    if (has_ws_session) {
       webui_send_thinking_end(ws_session, ctx->thinking_size > 0);
@@ -434,6 +462,7 @@ static void stream_emit_thinking(llm_stream_context_t *ctx,
    if (!ctx->thinking_active) {
       ctx->thinking_active = 1;
       ctx->has_thinking = 1;
+      llm_stream_thinking_began(ctx);
       if (has_ws_session) {
          webui_send_thinking_start(ws_session, provider_label);
       }
@@ -553,6 +582,7 @@ static void parse_openai_chunk(llm_stream_context_t *ctx, const char *event_data
                // If we were in thinking mode (from reasoning_content), transition
                if (ctx->thinking_active && !ctx->inside_think_tag) {
                   ctx->thinking_active = 0;
+                  llm_stream_thinking_ended(ctx);
                   OLOG_INFO("LLM: Transitioned from reasoning to response");
 
                   // Send thinking_end to WebUI
@@ -665,6 +695,7 @@ static void parse_openai_chunk(llm_stream_context_t *ctx, const char *event_data
              * until the next iteration. */
             if (ctx->thinking_active && !ctx->inside_think_tag) {
                ctx->thinking_active = 0;
+               llm_stream_thinking_ended(ctx);
                if (has_ws_session) {
                   webui_send_thinking_end(ws_session, ctx->thinking_size > 0);
                }
@@ -942,6 +973,7 @@ static void parse_claude_event(llm_stream_context_t *ctx, const char *event_data
                ctx->provider.claude.thinking_block_active = 1;
                ctx->thinking_active = 1;
                ctx->has_thinking = 1;
+               llm_stream_thinking_began(ctx);
                OLOG_INFO("Claude: Starting thinking block (extended thinking)");
 
                // Send thinking_start to WebUI
@@ -1066,6 +1098,7 @@ static void parse_claude_event(llm_stream_context_t *ctx, const char *event_data
       if (ctx->provider.claude.thinking_block_active) {
          ctx->provider.claude.thinking_block_active = 0;
          ctx->thinking_active = 0;
+         llm_stream_thinking_ended(ctx);
          OLOG_INFO("Claude: Thinking block completed (%zu bytes)", ctx->thinking_size);
 
          // Send thinking_end to WebUI
@@ -1091,9 +1124,8 @@ static void parse_claude_event(llm_stream_context_t *ctx, const char *event_data
             ctx->tool_calls.count++;
             ctx->has_tool_calls = 1;
 
-            OLOG_INFO("Claude: Completed tool_use: %s with args: %.100s%s",
-                      ctx->provider.claude.tool_name, ctx->provider.claude.tool_args,
-                      strlen(ctx->provider.claude.tool_args) > 100 ? "..." : "");
+            OLOG_INFO("Claude: Completed tool_use: %s with args %zu bytes",
+                      ctx->provider.claude.tool_name, strlen(ctx->provider.claude.tool_args));
          }
 
          ctx->provider.claude.tool_block_active = 0;
@@ -1448,6 +1480,7 @@ void llm_stream_fill_stopped(llm_stream_context_t *ctx, llm_tool_response_t *res
       result->text = strdup(ctx->accumulated_response);
    }
    result->thinking_content = llm_stream_get_thinking(ctx);
+   result->thinking_ms = llm_stream_get_thinking_ms(ctx);
 }
 
 struct json_object *llm_stream_take_claude_content(llm_stream_context_t *ctx) {

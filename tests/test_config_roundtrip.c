@@ -31,15 +31,19 @@
  * a fourth is caught in CI instead of by a user losing their settings.
  */
 
+#include <locale.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "config/config_env.h"
 #include "config/config_parser.h"
 #include "config/dawn_config.h"
 #include "test_config_roundtrip_stub.h"
 #include "test_tmp.h"
+#include "ui/tui.h"
 #include "unity.h"
 #include "utils/string_utils.h"
 
@@ -57,6 +61,8 @@ void setUp(void) {
 
 void tearDown(void) {
    remove(RT_PATH);
+   unsetenv("LC_ALL");
+   setlocale(LC_ALL, "C");
 }
 
 /* Write g_written, parse it back into g_read.
@@ -75,6 +81,35 @@ static void round_trip(void) {
    TEST_ASSERT_EQUAL_INT_MESSAGE(0, test_stub_warning_count(),
                                  "re-parsing the written config logged a warning — the writer "
                                  "emitted a key or section the parser does not accept");
+}
+
+/* --- the terminal UI's locale ------------------------------------------------ */
+
+/* The terminal UI takes the user's locale for its characters only.  Under one
+ * with a decimal comma, a settings save wrote "speech_threshold = 0,42", which
+ * the next start can't parse, and dates (a mail's Date header) took the local
+ * month names and order: numbers and dates stay "C".  Skipped where no such
+ * locale is installed. */
+static void test_numbers_survive_the_terminal_locale(void) {
+   static const char *const locales[] = { "de_DE.utf8", "fr_FR.utf8", "en_DK.utf8" };
+   const char *found = NULL;
+   for (size_t i = 0; i < sizeof(locales) / sizeof(locales[0]) && !found; i++) {
+      setenv("LC_ALL", locales[i], 1);
+      if (setlocale(LC_ALL, ""))
+         found = locales[i];
+   }
+   if (!found)
+      TEST_IGNORE_MESSAGE("no locale with a decimal comma installed");
+   setlocale(LC_ALL, "C");
+   tui_set_locale();
+   TEST_ASSERT_EQUAL_STRING(found, setlocale(LC_CTYPE, NULL));
+   const struct tm oct_1 = { .tm_year = 126, .tm_mon = 9, .tm_mday = 1 };
+   char date[32];
+   TEST_ASSERT_TRUE(strftime(date, sizeof(date), "%b %x", &oct_1) > 0);
+   TEST_ASSERT_EQUAL_STRING("Oct 10/01/26", date);
+   g_written.vad.speech_threshold = 0.42f;
+   round_trip();
+   TEST_ASSERT_EQUAL_FLOAT(0.42f, g_read.vad.speech_threshold);
 }
 
 /* --- [persona] ------------------------------------------------------------- */
@@ -843,5 +878,6 @@ int main(void) {
    RUN_TEST(test_control_characters_survive_the_round_trip);
    RUN_TEST(test_mcp_secrets_survive_and_file_stays_private);
    RUN_TEST(test_mcp_secret_names_that_cannot_be_written_are_dropped);
+   RUN_TEST(test_numbers_survive_the_terminal_locale);
    return UNITY_END();
 }

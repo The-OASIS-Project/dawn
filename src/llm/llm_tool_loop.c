@@ -103,10 +103,11 @@ static const char *reasoning_provider_label(llm_type_t llm_type, cloud_provider_
    }
 }
 
-/* Build the display-only reasoning JSON ({provider, content?, tokens?}) for an iteration's
- * assistant message, or NULL if there's nothing to show.  Duration is intentionally omitted
- * (the daemon doesn't track per-iteration thinking wall-clock; the panel degrades to
- * "(N tokens)").  Caller frees with free(). */
+/* Build the display-only reasoning JSON ({provider, content?, tokens?, duration_ms?}) for an
+ * iteration's assistant message, or NULL if there's nothing to show.  duration_ms is the
+ * call's summed reasoning-block time (llm_stream_get_thinking_ms), the span a live client
+ * times between thinking_start and thinking_end; absent when there was no reasoning text or
+ * no block closed.  Caller frees with free(). */
 static char *build_reasoning_json(const llm_tool_response_t *result, const char *provider_label) {
    bool has_content = result->thinking_content && result->thinking_content[0] != '\0';
    if (!has_content && result->reasoning_tokens <= 0) {
@@ -122,6 +123,9 @@ static char *build_reasoning_json(const llm_tool_response_t *result, const char 
    }
    if (result->reasoning_tokens > 0) {
       json_object_object_add(obj, "tokens", json_object_new_int(result->reasoning_tokens));
+   }
+   if (has_content && result->thinking_ms > 0) {
+      json_object_object_add(obj, "duration_ms", json_object_new_int(result->thinking_ms));
    }
    /* PLAIN: no inter-token whitespace — trims the persisted blob (reasoning content can
     * be multi-KB). Re-parsed as JSON on reload, so the formatting is immaterial. */
@@ -338,15 +342,17 @@ static int call_provider(const llm_tool_loop_params_t *params,
    return rc;
 }
 
-/* The turn's last word: @p note appended (and saved) after the tool results,
- * then one call with tools disabled.  Returns the answer (caller frees), or
+/* The turn's last word: @p note (when not NULL) appended (and saved) after the
+ * tool results, then one call with tools disabled.  Returns the answer (caller frees), or
  * NULL when the call fails or brings no text. */
 static char *final_answer_without_tools(llm_tool_loop_params_t *params,
                                         const char *note,
                                         int iteration) {
-   const int note_at = json_object_array_length(params->conversation_history);
-   append_loop_note(params->conversation_history, note);
-   persist_appended_tool_turn(params, note_at, NULL, iteration, NULL);
+   if (note != NULL) {
+      const int note_at = json_object_array_length(params->conversation_history);
+      append_loop_note(params->conversation_history, note);
+      persist_appended_tool_turn(params, note_at, NULL, iteration, NULL);
+   }
 
    OLOG_INFO("Tool loop: Making final call without tools to present gathered results");
    llm_tool_response_t result;
@@ -510,9 +516,13 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
    /* The turn's last call: an answer (tools off), or with a save note, a save. */
    const bool saves = params->save_note != NULL;
 
-   for (int iteration = 0; iteration <= LLM_TOOLS_MAX_ITERATIONS; iteration++) {
+   /* Tool steps before the last call.  A provider is told only whether a call is
+    * the last (call_provider), so any cap reads the same to it. */
+   const int cap = params->max_steps > 0 ? params->max_steps : LLM_TOOLS_MAX_ITERATIONS;
+
+   for (int iteration = 0; iteration <= cap; iteration++) {
       llm_cache_monitor_set_iteration(iteration); /* tags this iteration's provider call */
-      const bool last = iteration >= LLM_TOOLS_MAX_ITERATIONS;
+      const bool last = iteration >= cap;
       const bool save_step = last && saves;
       /* Step 0: cumulative-session input-token ceiling (opt-in; 0 = unlimited).
        * Input tokens are recorded per provider response (session_record_query), so
@@ -601,11 +611,13 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
          }
       }
 
-      /* Step 2a: a save step is told what it is for.  After the stops above, so a
-       * turn that ends there appends nothing. */
-      if (save_step) {
+      /* Step 2a: the last step is told what it is for (a save, or an answer with
+       * the tools gone).  Without it a model mid-search can end on its thinking
+       * alone.  After the stops above, so a turn that ends there appends nothing. */
+      if (last) {
          const int note_at = json_object_array_length(params->conversation_history);
-         append_loop_note(params->conversation_history, params->save_note);
+         append_loop_note(params->conversation_history,
+                          saves ? params->save_note : TOOL_LOOP_DIRECTIVE_ITERATION_CAP);
          persist_appended_tool_turn(params, note_at, NULL, iteration, NULL);
       }
 
@@ -748,11 +760,13 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
       fire_tool_iteration_boundary(params);
 
       OLOG_INFO("Tool loop: %d tool call(s) at iteration %d/%d", result.tool_calls.count, iteration,
-                LLM_TOOLS_MAX_ITERATIONS);
+                cap);
 
       for (int i = 0; i < result.tool_calls.count; i++) {
-         OLOG_INFO("  Tool call [%d]: id=%s name=%s args=%s", i, result.tool_calls.calls[i].id,
-                   result.tool_calls.calls[i].name, result.tool_calls.calls[i].arguments);
+         OLOG_INFO("  Tool call [%d]: id=%s name=%s args %zu bytes", i,
+                   result.tool_calls.calls[i].id, result.tool_calls.calls[i].name,
+                   strlen(result.tool_calls.calls[i].arguments));
+         OLOG_DEBUG("  Tool call [%d] args: %s", i, result.tool_calls.calls[i].arguments);
       }
 
       /* Step 5: Check for duplicate tool calls (prevents infinite loops).  Not on a
@@ -831,8 +845,11 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
       /* Log tool results */
       for (int i = 0; i < results->count; i++) {
          const char *content = tool_result_content(&results->results[i]);
-         OLOG_INFO("  Tool result [%d] id=%s result=%.200s%s", i, results->results[i].tool_call_id,
-                   content, strlen(content) > 200 ? "..." : "");
+         /* The outcome, never an error's text: it often echoes the arguments. */
+         OLOG_INFO("  Tool result [%d] id=%s result %zu bytes, %s", i,
+                   results->results[i].tool_call_id, strlen(content),
+                   results->results[i].is_error ? "error" : "ok");
+         OLOG_DEBUG("  Tool result [%d]: %.200s%s", i, content, strlen(content) > 200 ? "..." : "");
       }
 
       /* Step 7: Check follow-up context BEFORE appending to history.
@@ -908,15 +925,14 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
          return strdup("");
       }
       if (last) {
-         OLOG_WARNING("Tool loop: Max iterations (%d) reached, forcing text response",
-                      LLM_TOOLS_MAX_ITERATIONS);
+         OLOG_WARNING("Tool loop: Max iterations (%d) reached, forcing text response", cap);
 
          free_tool_result_resources(results);
          free(results);
          llm_tool_response_free(&result);
-         /* Plain wording, as the duplicate-call note: a "[System:]" prefix reads
-          * to a reasoning model as an injected directive. */
-         return final_answer_without_tools(params, TOOL_LOOP_DIRECTIVE_ITERATION_CAP, iteration);
+         /* A server that called tools on the answer-only step: the cap note is
+          * already in the history (step 2a). */
+         return final_answer_without_tools(params, NULL, iteration);
       }
 
       /* Step 11: Check interrupt.  Background turns (job / research) break only

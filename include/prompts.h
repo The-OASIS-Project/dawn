@@ -34,6 +34,7 @@
  *     AI_PERSONA_VOICE
  *     DEFAULT_VOICE_OUTPUT_DIRECTIVE
  *     DEFAULT_VOICE_OUTPUT_DIRECTIVE_WEBUI
+ *     CONVERSATION_LINK_DIRECTIVE
  *     DEFAULT_ASR_DISAMBIGUATION_HINT
  *   SYSTEM PROMPT
  *     SYSTEM_PROMPT_MEMORY_INSTRUCTIONS
@@ -71,6 +72,7 @@
  *     THIRD_PARTY_WHAT_WEB
  *     THIRD_PARTY_WHAT_DOCUMENT
  *     THIRD_PARTY_WHAT_CALENDAR
+ *     THIRD_PARTY_WHAT_CONVERSATION
  *     EMAIL_ATTACHED_NOTE_TEMPLATE
  *   DEEP RESEARCH
  *     RESEARCH_SYSTEM_PROMPT
@@ -226,6 +228,16 @@
    "still available for things better seen than heard: use the render_visual tool " \
    "(charts, diagrams, tables) or images for those - that content displays "        \
    "without being spoken."
+
+// Standing direction for a WebUI turn whose reply is shown, not spoken: how to
+// link a past conversation.  A link the turn's user may not open is turned into
+// its words when the reply is saved (conv_refs.c), so this only teaches the form.
+#define CONVERSATION_LINK_DIRECTIVE                                                        \
+   "To point the user to one of their past conversations, link it in your reply: "         \
+   "[a few words](conversation:ID), or [a few words](conversation:ID#MESSAGE_ID) to open " \
+   "it at a message, with ids from a tool result. The user can open it from there. Its "   \
+   "words label it in a list under your reply, so make them say what it leads to. Link "   \
+   "each target once per reply."
 
 // ASR-disambiguation hint for any voice-input turn (input was speech-transcribed).
 #define DEFAULT_ASR_DISAMBIGUATION_HINT                                                \
@@ -457,10 +469,10 @@
 #define TOOL_LOOP_DIRECTIVE_REPORT_OUTCOME \
    "Tell the user how this went: what you did, and anything that failed."
 
-/* The turn reached LLM_TOOLS_MAX_ITERATIONS. */
+/* The turn reached its step cap (LLM_TOOLS_MAX_ITERATIONS, or its session's turn_step_cap). */
 #define TOOL_LOOP_DIRECTIVE_ITERATION_CAP                                          \
    "That is as many tool calls as this turn allows. Answer the user now with the " \
-   "information you have gathered — do not call any more tools."
+   "information you have gathered, without calling more tools, and say what is left undone."
 
 /* Appended after a repeated tool call with identical arguments. */
 #define TOOL_LOOP_NOTE_DUPLICATE_CALL                                            \
@@ -815,6 +827,16 @@
 #define MEMORY_CONSOLIDATE_HEAD_E "\nE (entities):\n"
 #define MEMORY_CONSOLIDATE_HEAD_F "\nF (the user asked you to forget):\n"
 #define MEMORY_CONSOLIDATE_HEAD_D "\nD (set aside earlier):\n"
+/* After S when it could not hold every stored fact found near the candidates:
+ * the C ids (%s, comma-separated) shown fewer than were found. */
+#define MEMORY_CONSOLIDATE_S_CUT                                                     \
+   "(S had no room for every stored fact like %s: more like them are stored than S " \
+   "shows.)\n"
+/* After R when it could not hold every open relation the candidates' relations
+ * found: the C ids (%s, comma-separated) shown fewer than were found. */
+#define MEMORY_CONSOLIDATE_R_CUT                                                      \
+   "(R had no room for every open relation like those of %s: more are stored than R " \
+   "shows.)\n"
 
 /* The one repair round: what of the plan can't be applied (%s, one line each). */
 #define MEMORY_CONSOLIDATE_REPAIR_TEMPLATE                                               \
@@ -886,6 +908,10 @@
 #define THIRD_PARTY_WHAT_CALENDAR "calendar events, which others may have written"
 /* What an AGENT CONTENT frame holds. */
 #define THIRD_PARTY_WHAT_AGENT "a coding agent's report, from the code and pages it read"
+/* What a CONVERSATION CONTENT frame holds: messages of a conversation that
+ * read text others wrote, which its messages may quote. */
+#define THIRD_PARTY_WHAT_CONVERSATION \
+   "messages of a past conversation that read text others wrote, which they may quote"
 
 /* The note on a turn the user attached an email to (session_turn_attach_email):
  * the model reads the email with the tool, so its text comes back framed, never

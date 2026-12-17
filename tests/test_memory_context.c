@@ -22,6 +22,7 @@
  * kind was kept (UNKNOWN) and a clean one go in.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -73,6 +74,38 @@ float memory_embeddings_cosine_with_norms(const float *a,
    (void)na;
    (void)nb;
    return 0.9f;
+}
+
+/* A forget's embedding scan finds nothing: no embeddings here. */
+bool memory_embeddings_available(void) {
+   return false;
+}
+
+int memory_embeddings_band_neighbors(int user_id,
+                                     const float *query_vec,
+                                     int query_dims,
+                                     float low,
+                                     float high,
+                                     const int64_t *skip,
+                                     int n_skip,
+                                     int64_t *out_ids,
+                                     float *out_scores,
+                                     int max,
+                                     int *out_count,
+                                     int *out_in_band) {
+   (void)user_id;
+   (void)query_vec;
+   (void)query_dims;
+   (void)low;
+   (void)high;
+   (void)skip;
+   (void)n_skip;
+   (void)out_ids;
+   (void)out_scores;
+   (void)max;
+   *out_count = 0;
+   *out_in_band = 0;
+   return 0;
 }
 
 void setUp(void) {
@@ -138,6 +171,49 @@ static void test_tainted_preferences(void) {
    TEST_ASSERT_NOT_NULL(block);
    TEST_ASSERT_NOT_NULL(strstr(block, "green"));
    TEST_ASSERT_NULL(strstr(block, "Acme Air"));
+   free(block);
+}
+
+/* More preferences than the block holds: it takes the most useful (told
+ * before inferred, then the most reinforced), not the alphabetically first,
+ * and lists them by category so a reinforcement alone leaves it unchanged. */
+static void test_the_block_holds_the_most_useful_preferences(void) {
+   const memory_provenance_t clean = { .outside = OUTSIDE_NONE };
+   char category[8];
+   char value[8];
+   for (int i = 1; i <= 12; i++) {
+      snprintf(category, sizeof(category), "c%02d", i);
+      snprintf(value, sizeof(value), "v%02d", i);
+      TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                            memory_db_pref_upsert(1, category, value, 0.8f,
+                                                  i == 1 ? "explicit" : "inferred", &clean));
+      if (i != 1 && i != 2 && i != 7) { /* said again: reinforced */
+         TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                               memory_db_pref_upsert(1, category, value, 0.8f, "inferred", &clean));
+      }
+   }
+   char *block = memory_build_context(1, NULL, 0);
+   TEST_ASSERT_NOT_NULL(block);
+   TEST_ASSERT_NOT_NULL(strstr(block, "- c01: v01\n")); /* told, once */
+   TEST_ASSERT_NULL(strstr(block, "- c02:"));           /* inferred, once */
+   TEST_ASSERT_NULL(strstr(block, "- c07:"));
+   const char *prev = block;
+   for (int i = 1; i <= 12; i++) {
+      if (i == 2 || i == 7) {
+         continue;
+      }
+      snprintf(category, sizeof(category), "- c%02d:", i);
+      const char *at = strstr(block, category);
+      TEST_ASSERT_NOT_NULL_MESSAGE(at, category);
+      TEST_ASSERT_TRUE_MESSAGE(at > prev, category); /* by category */
+      prev = at;
+   }
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
+                         memory_db_pref_upsert(1, "c05", "v05", 0.8f, "inferred", &clean));
+   char *again = memory_build_context(1, NULL, 0);
+   TEST_ASSERT_NOT_NULL(again);
+   TEST_ASSERT_EQUAL_STRING(block, again);
+   free(again);
    free(block);
 }
 
@@ -245,6 +321,7 @@ int main(void) {
    RUN_TEST(test_a_tainted_summary_is_left_out);
    RUN_TEST(test_only_tainted_summaries_make_no_block);
    RUN_TEST(test_tainted_preferences);
+   RUN_TEST(test_the_block_holds_the_most_useful_preferences);
    RUN_TEST(test_floor_rises_with_the_cursor);
    RUN_TEST(test_semantic_summary_keeps_outside);
    RUN_TEST(test_deleted_parent_keeps_taint);

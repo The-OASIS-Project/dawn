@@ -20,9 +20,11 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/llm_response_finalize.h"
+#include "core/prompt_builder.h"
 #include "core/session_manager.h"
 #include "dawn_error.h"
 #include "llm/llm_selection.h"
@@ -37,6 +39,30 @@ static char s_captured[256]; /* the text the finalizer last gave the capture */
 void memory_citation_capture(session_t *session, const char *response_text) {
    (void)session;
    snprintf(s_captured, sizeof(s_captured), "%s", response_text ? response_text : "");
+}
+
+/* The link check (conv_refs_check.c reads the database): records what it was
+ * given and for whom, and turns every link into its words, so a test sees
+ * where in the cleanup it ran. */
+static char s_vetted[256];
+static int s_vet_user = -1;
+static int s_vet_calls;
+
+int conv_refs_vet(int user_id, char **text) {
+   s_vet_calls++;
+   s_vet_user = user_id;
+   snprintf(s_vetted, sizeof(s_vetted), "%s", *text);
+   char *link = strstr(*text, "[x](conversation:5)");
+   if (link != NULL) {
+      memmove(link, "x", 1);
+      memmove(link + 1, link + strlen("[x](conversation:5)"),
+              strlen(link + strlen("[x](conversation:5)")) + 1);
+   }
+   return SUCCESS;
+}
+
+int session_effective_user_id(session_t *session) {
+   return session == NULL ? 0 : 7;
 }
 
 /* No conversation here: no tag secret to mask. */
@@ -243,6 +269,28 @@ static void test_null_out_returns_failure(void) {
    TEST_ASSERT_EQUAL_INT(FAILURE, llm_response_finalize(NULL, "anything", NULL));
 }
 
+/* Conversation links are checked for the turn's user, after the <cited> tag
+ * is gone and before the text is defused: in a reply and in what the model
+ * says before a tool call (llm_response_clean) alike.  A reply not shown as
+ * text (the local voice surface) is checked for no user, so keeps none. */
+static void test_links_vetted_on_every_cleanup(void) {
+   s_vet_calls = 0;
+   expect_clean_for(&s_webui, "See [x](conversation:5).<cited>M1</cited>", "See x.");
+   TEST_ASSERT_EQUAL_INT(1, s_vet_calls);
+   TEST_ASSERT_EQUAL_INT(7, s_vet_user);
+   TEST_ASSERT_EQUAL_STRING("See [x](conversation:5).", s_vetted);
+   expect_clean("[x](conversation:5)", "x");
+   TEST_ASSERT_EQUAL_INT(0, s_vet_user); /* no session: no user */
+   expect_clean_for(&s_local, "[x](conversation:5)", "x");
+   TEST_ASSERT_EQUAL_INT(0, s_vet_user); /* spoken: no user */
+   s_vet_calls = 0;
+   char *out = llm_response_clean(&s_webui, "[x](conversation:5)");
+   TEST_ASSERT_EQUAL_STRING("x", out);
+   free(out);
+   TEST_ASSERT_EQUAL_INT(1, s_vet_calls);
+   TEST_ASSERT_EQUAL_INT(7, s_vet_user);
+}
+
 /* Narration (text before a tool call) gets the reply's cleanup without the
  * citation capture: tags out on the local surface, imitations defused. */
 static void test_clean_matches_finalize(void) {
@@ -304,6 +352,7 @@ int main(void) {
    RUN_TEST(test_null_input_yields_empty);
    RUN_TEST(test_empty_input_yields_empty);
    RUN_TEST(test_null_out_returns_failure);
+   RUN_TEST(test_links_vetted_on_every_cleanup);
    RUN_TEST(test_clean_matches_finalize);
    RUN_TEST(test_free_is_null_safe);
    return UNITY_END();

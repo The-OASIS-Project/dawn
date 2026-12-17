@@ -16,578 +16,78 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Memory import: parse a DAWN memory file or pasted text into rows, prepare
- * each (field limits, the injection filter, forget records, repeats within
- * the file), match and write them chunk by chunk (memory_db_import.c), and
- * report what became of every one.
+ * Memory import: a DAWN memory file or pasted text, parsed into rows
+ * (memory_import_parse.c), planned (memory_import_plan.c: references, repeats
+ * within the file; here: forget records), matched and written chunk by chunk
+ * (memory_db_import.c, memory_db_import_graph.c), and reported row by row
+ * (memory_import_report.c).  A version 2 file is applied kind by kind:
+ * entities, their alias links, facts (keepers first), their merge links,
+ * preferences, summaries, relations, contacts.
  */
 
+#define MEMORY_IMPORT_INTERNAL_ALLOWED
 #include "memory/memory_import.h"
 
-#include <math.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
-#include "core/memory_filter.h"
-#include "core/outside_kind.h"
 #include "dawn_error.h"
 #include "logging.h"
 #include "memory/memory_db.h"
+#include "memory/memory_db_entities.h"
+#include "memory/memory_db_export.h"
 #include "memory/memory_db_import.h"
 #include "memory/memory_embed_backfill.h"
+#include "memory/memory_embeddings.h"
 #include "memory/memory_embeddings_internal.h"
 #include "memory/memory_export.h"
 #include "memory/memory_extraction.h"
 #include "memory/memory_forget.h"
+#include "memory/memory_import_internal.h"
 #include "memory/memory_similarity.h"
 #include "memory/memory_stem.h"
-#include "utils/string_utils.h"
 
-/* The export format this build reads; a newer one is refused. */
-#define IMPORT_FILE_VERSION 1
-/* A pasted line shorter than this is noise, not a memory. */
-#define IMPORT_TEXT_MIN_LEN 3
-/* Rows the first allocation holds (the list doubles as it fills). */
-#define IMPORT_ROWS_INITIAL 256
 /* A UTF-8 byte order mark, which some editors put before a file's text. */
 #define IMPORT_UTF8_BOM "\xEF\xBB\xBF"
-/* The text export's heading over its preferences ("## Preferences"). */
-#define IMPORT_TEXT_PREFS_HEADING "preferences"
-/* Separates a preference's category from its value in the text export. */
-#define IMPORT_TEXT_PREF_SEP ": "
-
-#define ERR_NOT_DAWN "This isn't a DAWN memory file."
-#define ERR_NEWER "This file is from a newer DAWN; update to import it."
 #define ERR_EMPTY "Empty file"
-#define ERR_TOO_MANY_LINES_FMT \
-   "Too many lines; a pasted list holds up to %d. Split it and import the parts."
-#define ERR_TOO_MANY_ROWS_FMT "Too many rows; a memory file holds up to %d."
 #define ERR_BUSY "Memory is still being saved; try again in a minute."
-#define ERR_STOPPED_FMT "Stopped after %d of %d; import the file again to finish."
+#define ERR_REPLACE_VERSION                                                                      \
+   "Replace needs a complete DAWN export: export again from this DAWN (DAWN JSON) and use that " \
+   "file."
+#define ERR_NO_SAVED MEMORY_EXPORT_SAVED_NONE_TEXT
+#define ERR_SAVED_READ "The saved copy couldn't be read; nothing was changed."
+#define ERR_REPLACE_READ "Couldn't read your memory; nothing was replaced."
+#define ERR_REPLACE_SAVE "Couldn't save your current memory first; nothing was replaced."
+#define ERR_REPLACE_FAILED_FMT "%d rows couldn't be saved, so nothing was replaced."
+#define ERR_REPLACE_STOPPED "DAWN is stopping; nothing was replaced."
+#define ERR_REPLACE_COMMIT "Couldn't replace your memory; nothing was changed."
+#define ERR_COPY_WAITING                                                                     \
+   "The copy of your memory from the last Replace couldn't be put in place, so nothing was " \
+   "changed. Restart DAWN and try again."
+#define ERR_REPLACE_TOO_LARGE "Your memory is too large to keep a copy of, so nothing was replaced."
+/* A Replace holds the database lock from its read to its commit; past this
+ * (ms) the clients waiting on it start to give up. */
+#define REPLACE_HOLD_BUDGET_MS 5000
 
-/* What a row owns and how it was prepared (rows[i]'s, by index). */
-typedef struct {
-   char *text;
-   char *category;
-   char *fold;
-   char *fold_full; /* a fact cut to fit: the fold of its text as given */
-   char *stems;
-   bool shortened;
-   bool marked; /* the injection filter flagged it: stored as outside text */
-} row_extra_t;
+#define US_PER_MS 1000
+
+/* The file format whose lists are every kind of row. */
+#define IMPORT_FULL_VERSION 2
 
 /* A forget record, by folded text. */
-typedef struct {
+typedef struct memory_import_forget {
    char *fold;
    char *text; /* as stored: an old export's cut row is matched by its first bytes */
    int64_t id;
 } forget_entry_t;
 
-typedef struct {
-   const memory_import_opts_t *opts;
-   bool json;
-   bool dawn_text; /* DAWN's own text export: file rules, not a pasted list's */
-   int version;
-   int64_t exported_at; /* 0: missing, or not a time before now */
-   int entities;        /* a v1 file's graph, not imported */
-   int relations;
-   memory_db_import_row_t *rows;
-   row_extra_t *extra;
-   int n;
-   int cap;
-   forget_entry_t *forgets; /* sorted by fold */
-   int64_t *forget_ids;     /* in the same order */
-   int n_forgets;
-   int applied; /* rows decided before the import stopped (n when it didn't) */
-   bool stopped;
-   const char *error;
-   const char *reason;  /* the error's kind, for the log (no text from the file) */
-   char error_buf[160]; /* an error with a number in it (error points here) */
-} import_t;
-
-/* A file's confidence for a new row: in [0, the import default].  A file can
- * lower a row's confidence, never claim more than an import is given (a
- * foreign file must not pass for the user's own "remember", 1.0). */
-static float clamp_confidence(double raw) {
-   if (!isfinite(raw)) {
-      return MEMORY_IMPORT_DEFAULT_CONFIDENCE;
-   }
-   return raw < 0.0 ? 0.0f
-                    : (raw > MEMORY_IMPORT_DEFAULT_CONFIDENCE ? MEMORY_IMPORT_DEFAULT_CONFIDENCE
-                                                              : (float)raw);
-}
-
-/* Refuse the import with @p error (to the user) of kind @p reason (to the log). */
-static void fail(import_t *imp, const char *reason, const char *error) {
-   imp->reason = reason;
-   imp->error = error;
-}
-
-static void set_error_count(import_t *imp, const char *reason, const char *fmt, int n) {
-   snprintf(imp->error_buf, sizeof(imp->error_buf), fmt, n);
-   fail(imp, reason, imp->error_buf);
-}
-
-/* @p src bounded to @p size bytes (with the NUL) on a character boundary and
- * made valid UTF-8 (heap); *shortened when it was cut. */
-static char *bounded_copy(const char *src, size_t size, bool *shortened) {
-   const size_t len = strlen(src);
-   const size_t keep = len < size ? len : size - 1;
-   char *out = malloc(keep + 1);
-   if (!out) {
-      return NULL;
-   }
-   memcpy(out, src, keep);
-   out[keep] = '\0';
-   if (keep < len) {
-      *shortened = true;
-      utf8_trim_incomplete(out);
-   }
-   sanitize_utf8_for_json(out);
-   return out;
-}
-
-/* A new row, zeroed, its index into *index_out; false when out of memory.
- * The arrays move as they grow: a row keeps no pointer into them. */
-static bool add_row(import_t *imp, memory_import_row_kind_t kind, int *index_out) {
-   if (imp->n == imp->cap) {
-      const int grown = imp->cap ? imp->cap * 2 : IMPORT_ROWS_INITIAL;
-      memory_db_import_row_t *rows = realloc(imp->rows, (size_t)grown * sizeof(*rows));
-      if (!rows) {
-         return false;
-      }
-      imp->rows = rows;
-      row_extra_t *extra = realloc(imp->extra, (size_t)grown * sizeof(*extra));
-      if (!extra) {
-         return false;
-      }
-      imp->extra = extra;
-      imp->cap = grown;
-   }
-   const int i = imp->n++;
-   memset(&imp->rows[i], 0, sizeof(imp->rows[i]));
-   memset(&imp->extra[i], 0, sizeof(imp->extra[i]));
-   imp->rows[i].kind = kind;
-   imp->rows[i].created_at = (int64_t)time(NULL);
-   imp->rows[i].confidence = MEMORY_IMPORT_DEFAULT_CONFIDENCE;
-   imp->rows[i].outside = OUTSIDE_UNKNOWN; /* the file isn't DAWN's to vouch for */
-   *index_out = i;
-   return true;
-}
-
-/* The injection filter's verdict on @p text: a hit is kept, stored as outside
- * text so it can't replace clean rows or reach the user-memory block. */
-static void filter_row(import_t *imp, int i, const char *text) {
-   if (memory_filter_match(text)) {
-      imp->extra[i].marked = true;
-      if (!outside_is_tainted(imp->rows[i].outside)) {
-         imp->rows[i].outside = OUTSIDE_DOCUMENT;
-      }
-   }
-}
-
-/* Fact @p text into row @p i, bounded to @p size. */
-static void set_fact_text(import_t *imp, int i, const char *text, size_t size) {
-   row_extra_t *x = &imp->extra[i];
-   memory_db_import_row_t *row = &imp->rows[i];
-   x->text = bounded_copy(text, size, &x->shortened);
-   x->fold = x->text ? memory_text_fold(x->text) : NULL;
-   if (!x->text || !x->fold || !x->fold[0]) {
-      row->outcome = MEMORY_IMPORT_INVALID;
-      return;
-   }
-   row->text = x->text;
-   row->fold = x->fold;
-   row->hash = memory_normalize_and_hash(x->text);
-   if (x->shortened) {
-      /* Also matched as given: a fact stored whole matches its whole text. */
-      x->fold_full = memory_text_fold(text);
-      if (!x->fold_full) {
-         row->outcome = MEMORY_IMPORT_INVALID;
-         return;
-      }
-      row->fold_full = x->fold_full;
-      row->hash_full = memory_normalize_and_hash(text);
-   }
-   row->source = "explicit"; /* a literal: the row arrays move as they grow */
-   filter_row(imp, i, x->text);
-}
-
 /* =============================================================================
- * Parsing
+ * Planning: near-duplicates within a paste, forget records
  * ============================================================================= */
-
-static int64_t json_int64(json_object *obj, const char *key) {
-   json_object *v = NULL;
-   return json_object_object_get_ex(obj, key, &v) && json_object_is_type(v, json_type_int)
-              ? json_object_get_int64(v)
-              : 0;
-}
-
-static const char *json_str(json_object *obj, const char *key) {
-   json_object *v = NULL;
-   return json_object_object_get_ex(obj, key, &v) && json_object_is_type(v, json_type_string)
-              ? json_object_get_string(v)
-              : NULL;
-}
-
-/* The fields every row of a file may give: confidence, created_at (a time
- * before now), outside (a known kind). */
-static void parse_common(import_t *imp, int i, json_object *item, int64_t now) {
-   memory_db_import_row_t *row = &imp->rows[i];
-   json_object *v = NULL;
-   if (json_object_object_get_ex(item, "confidence", &v) &&
-       (json_object_is_type(v, json_type_double) || json_object_is_type(v, json_type_int))) {
-      row->confidence = clamp_confidence(json_object_get_double(v));
-   }
-   const int64_t created = json_int64(item, "created_at");
-   if (created > 0 && created <= now) {
-      row->created_at = created;
-   }
-   if (json_object_object_get_ex(item, "outside", &v) && json_object_is_type(v, json_type_int)) {
-      const int64_t outside = json_object_get_int64(v);
-      if (outside >= OUTSIDE_NONE && outside <= OUTSIDE_KIND_MAX) {
-         row->outside = (int)outside;
-      }
-   }
-}
-
-static bool parse_fact(import_t *imp, json_object *item, int64_t now) {
-   int i = 0;
-   if (!add_row(imp, MEMORY_IMPORT_ROW_FACT, &i)) {
-      return false;
-   }
-   const char *text = json_object_is_type(item, json_type_object) ? json_str(item, "fact_text")
-                                                                  : NULL;
-   if (!text || !text[0]) {
-      imp->rows[i].outcome = MEMORY_IMPORT_INVALID;
-      return true;
-   }
-   parse_common(imp, i, item, now);
-   set_fact_text(imp, i, text, MEMORY_IMPORT_FILE_FACT_MAX);
-   /* Exports before whole texts cut every fact to memory_fact_t's 511 bytes. */
-   imp->rows[i].old_cut = strlen(text) == MEMORY_FACT_TEXT_MAX - 1;
-   const char *source = json_str(item, "source");
-   if (source && strcmp(source, "inferred") == 0) {
-      imp->rows[i].source = "inferred";
-   }
-   const int64_t expires = json_int64(item, "expires_at");
-   if (expires > 0 && imp->rows[i].outcome == MEMORY_IMPORT_PENDING) {
-      imp->rows[i].expires_at = expires;
-      /* Passed by the store's own rule: with expiry switched off a fact past
-       * its expires_at is still current here, so it is matched and kept. */
-      if (memory_db_fact_expiry_hidden(expires)) {
-         imp->rows[i].outcome = MEMORY_IMPORT_EXPIRED;
-      }
-   }
-   return true;
-}
-
-/* Preference @p category = @p value into row @p i, bounded to the field
- * limits and filtered; invalid when either is empty. */
-static void set_preference(import_t *imp, int i, const char *category, const char *value) {
-   memory_db_import_row_t *row = &imp->rows[i];
-   row_extra_t *x = &imp->extra[i];
-   row->source = "import";
-   if (!category || !value || !category[0] || !value[0]) {
-      row->outcome = MEMORY_IMPORT_INVALID;
-      return;
-   }
-   x->category = bounded_copy(category, MEMORY_CATEGORY_MAX, &x->shortened);
-   x->text = bounded_copy(value, MEMORY_PREF_VALUE_MAX, &x->shortened);
-   if (!x->category || !x->text || !x->category[0] || !x->text[0]) {
-      row->outcome = MEMORY_IMPORT_INVALID;
-      return;
-   }
-   row->category = x->category;
-   row->text = x->text;
-   filter_row(imp, i, x->category);
-   filter_row(imp, i, x->text);
-}
-
-static bool parse_preference(import_t *imp, json_object *item, int64_t now) {
-   int i = 0;
-   if (!add_row(imp, MEMORY_IMPORT_ROW_PREFERENCE, &i)) {
-      return false;
-   }
-   const bool is_obj = json_object_is_type(item, json_type_object);
-   if (is_obj) {
-      parse_common(imp, i, item, now);
-   }
-   set_preference(imp, i, is_obj ? json_str(item, "category") : NULL,
-                  is_obj ? json_str(item, "value") : NULL);
-   const char *source = is_obj ? json_str(item, "source") : NULL;
-   if (source && strcmp(source, "explicit") == 0) {
-      imp->rows[i].source = "explicit";
-   } else if (source && strcmp(source, "inferred") == 0) {
-      imp->rows[i].source = "inferred";
-   }
-   return true;
-}
-
-/* A v1 file's entities and their relations: counted, not imported. */
-static void count_graph(import_t *imp, json_object *root) {
-   json_object *entities = NULL;
-   if (!json_object_object_get_ex(root, "entities", &entities) ||
-       !json_object_is_type(entities, json_type_array)) {
-      return;
-   }
-   const size_t n = json_object_array_length(entities);
-   imp->entities = (int)n;
-   for (size_t k = 0; k < n; k++) {
-      json_object *rels = NULL;
-      json_object *e = json_object_array_get_idx(entities, k);
-      if (json_object_is_type(e, json_type_object) &&
-          json_object_object_get_ex(e, "relations", &rels) &&
-          json_object_is_type(rels, json_type_array)) {
-         imp->relations += (int)json_object_array_length(rels);
-      }
-   }
-}
-
-/* @p key's array of @p root (NULL when absent); *bad when it isn't one. */
-static json_object *json_list(json_object *root, const char *key, bool *bad) {
-   json_object *v = NULL;
-   if (!json_object_object_get_ex(root, key, &v) || json_object_is_type(v, json_type_null)) {
-      return NULL;
-   }
-   if (!json_object_is_type(v, json_type_array)) {
-      *bad = true;
-      return NULL;
-   }
-   return v;
-}
-
-static void parse_json(import_t *imp, const char *body, size_t len) {
-   json_tokener *tok = json_tokener_new();
-   json_object *root = tok ? json_tokener_parse_ex(tok, body, (int)len) : NULL;
-   const bool parsed = tok && json_tokener_get_error(tok) == json_tokener_success;
-   json_tokener_free(tok);
-   if (!parsed || !json_object_is_type(root, json_type_object)) {
-      json_object_put(root);
-      fail(imp, "not a DAWN file", ERR_NOT_DAWN);
-      return;
-   }
-   json_object *v = NULL;
-   const char *format = json_str(root, "format");
-   const bool has_format = json_object_object_get_ex(root, "format", &v);
-   const bool has_version = json_object_object_get_ex(root, "version", &v);
-   const bool version_int = has_version && json_object_is_type(v, json_type_int);
-   imp->version = version_int ? (int)json_object_get_int64(v) : IMPORT_FILE_VERSION;
-   bool bad = (has_format && (!format || strcmp(format, "dawn_memory") != 0)) ||
-              (has_version && !version_int) || imp->version < IMPORT_FILE_VERSION;
-   json_object *facts = json_list(root, "facts", &bad);
-   json_object *prefs = json_list(root, "preferences", &bad);
-   bad = bad || (!facts && !prefs); /* an object with neither isn't a memory file */
-   if (bad || imp->version > IMPORT_FILE_VERSION) {
-      fail(imp, bad ? "not a DAWN file" : "newer version", bad ? ERR_NOT_DAWN : ERR_NEWER);
-      json_object_put(root);
-      return;
-   }
-   const size_t rows = (facts ? json_object_array_length(facts) : 0) +
-                       (prefs ? json_object_array_length(prefs) : 0);
-   if (rows > MEMORY_IMPORT_MAX_ROWS) {
-      set_error_count(imp, "too many rows", ERR_TOO_MANY_ROWS_FMT, MEMORY_IMPORT_MAX_ROWS);
-      json_object_put(root);
-      return;
-   }
-   const int64_t now = (int64_t)time(NULL);
-   const int64_t exported = json_int64(root, "exported_at");
-   imp->exported_at = exported > 0 && exported <= now ? exported : 0;
-   bool ok = true;
-   for (size_t k = 0; ok && facts && k < json_object_array_length(facts); k++) {
-      ok = parse_fact(imp, json_object_array_get_idx(facts, k), now);
-   }
-   for (size_t k = 0; ok && prefs && k < json_object_array_length(prefs); k++) {
-      ok = parse_preference(imp, json_object_array_get_idx(prefs, k), now);
-   }
-   count_graph(imp, root);
-   json_object_put(root);
-   if (!ok) {
-      fail(imp, "out of memory", "Out of memory");
-   }
-}
-
-/* Whether heading line [@p s, @p e) ("## Preferences", any number of '#')
- * names the text export's preferences. */
-static bool prefs_heading(const char *s, const char *e) {
-   while (s < e && (*s == '#' || *s == ' ' || *s == '\t')) {
-      s++;
-   }
-   const size_t len = strlen(IMPORT_TEXT_PREFS_HEADING);
-   return (size_t)(e - s) == len && strncasecmp(s, IMPORT_TEXT_PREFS_HEADING, len) == 0;
-}
-
-/* Under the preferences heading, @p line's category when it is a stored
- * preference's shape, "key: value" with a key of no spaces (the text export
- * writes them so), with the separator cut off to end it; else NULL: a line of
- * prose ("Prefers concise answers", "Prefers two editors: vim and emacs") is
- * a fact. */
-static char *pref_category(char *line) {
-   char *sep = strstr(line, IMPORT_TEXT_PREF_SEP);
-   if (!sep || sep == line) {
-      return NULL;
-   }
-   for (const char *c = line; c < sep; c++) {
-      if (*c == ' ' || *c == '\t') {
-         return NULL;
-      }
-   }
-   *sep = '\0';
-   return line;
-}
-
-/* Line @p line as a row: a fact, or under the preferences heading a
- * "key: value" line a preference. */
-static void text_row(import_t *imp, int i, char *line, bool in_prefs, bool old_cut) {
-   imp->rows[i].confidence = MEMORY_IMPORT_TEXT_CONFIDENCE;
-   if (in_prefs && pref_category(line)) {
-      imp->rows[i].kind = MEMORY_IMPORT_ROW_PREFERENCE;
-      set_preference(imp, i, line, line + strlen(line) + strlen(IMPORT_TEXT_PREF_SEP));
-      return;
-   }
-   /* DAWN's own export is matched exactly, its facts whole, as a JSON file's;
-    * a pasted list also by near-duplicates, its lines cut to a fact's 511. */
-   imp->rows[i].near_check = !imp->dawn_text;
-   if (strlen(line) < IMPORT_TEXT_MIN_LEN) {
-      imp->rows[i].outcome = MEMORY_IMPORT_INVALID;
-   } else if (imp->dawn_text) {
-      set_fact_text(imp, i, line, MEMORY_IMPORT_FILE_FACT_MAX);
-      imp->rows[i].old_cut = old_cut;
-   } else {
-      set_fact_text(imp, i, line, MEMORY_FACT_TEXT_MAX);
-   }
-}
-
-/* Whether @p body starts (after blank lines) with the text export's title. */
-static bool is_dawn_text(const char *body, size_t len) {
-   const char *p = body;
-   const char *end = body + len;
-   while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) {
-      p++;
-   }
-   const size_t n = strlen(MEMORY_EXPORT_TEXT_TITLE);
-   if ((size_t)(end - p) < n || memcmp(p, MEMORY_EXPORT_TEXT_TITLE, n) != 0) {
-      return false;
-   }
-   p += n;
-   while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) {
-      p++;
-   }
-   return p == end || *p == '\n';
-}
-
-/* One memory per line: blank lines skipped, a "- " or "* " bullet taken off.
- * A heading is skipped too, and sets what the lines under it are: under
- * "Preferences" (the text export's) "category: value" preferences, else facts. */
-static void parse_text(import_t *imp, const char *body, size_t len) {
-   const char *p = body;
-   const char *end = body + len;
-   bool in_prefs = false;
-   while (p < end && !imp->error) {
-      const char *nl = memchr(p, '\n', (size_t)(end - p));
-      const char *line_end = nl ? nl : end;
-      const char *s = p;
-      p = nl ? nl + 1 : end;
-      while (s < line_end && (*s == ' ' || *s == '\t')) {
-         s++;
-      }
-      const char *e = line_end;
-      while (e > s && e[-1] == '\r') {
-         e--;
-      }
-      const char *untrimmed_end = e;
-      while (e > s && (e[-1] == ' ' || e[-1] == '\t')) {
-         e--;
-      }
-      if (s == e) {
-         continue;
-      }
-      if (*s == '#') {
-         in_prefs = prefs_heading(s, e);
-         continue;
-      }
-      if (e - s >= 2 && (s[0] == '-' || s[0] == '*') && s[1] == ' ') {
-         s += 2;
-      }
-      if (imp->dawn_text && imp->n >= MEMORY_IMPORT_MAX_ROWS) {
-         set_error_count(imp, "too many rows", ERR_TOO_MANY_ROWS_FMT, MEMORY_IMPORT_MAX_ROWS);
-         break;
-      }
-      if (!imp->dawn_text && imp->n >= MEMORY_IMPORT_MAX_TEXT_LINES) {
-         set_error_count(imp, "too many lines", ERR_TOO_MANY_LINES_FMT,
-                         MEMORY_IMPORT_MAX_TEXT_LINES);
-         break;
-      }
-      int i = 0;
-      char *line = add_row(imp, MEMORY_IMPORT_ROW_FACT, &i) ? malloc((size_t)(e - s) + 1) : NULL;
-      if (!line) {
-         fail(imp, "out of memory", "Out of memory");
-         break;
-      }
-      memcpy(line, s, (size_t)(e - s));
-      line[e - s] = '\0';
-      /* Text exports before whole texts cut a fact at 511 bytes, as the JSON
-       * did.  Measured before the trailing spaces went: a cut can end on one. */
-      const bool old_cut = (size_t)(untrimmed_end - s) == MEMORY_FACT_TEXT_MAX - 1;
-      text_row(imp, i, line, in_prefs, old_cut);
-      free(line);
-   }
-}
-
-/* =============================================================================
- * Planning: repeats within the file, forget records
- * ============================================================================= */
-
-typedef struct {
-   int kind;
-   const char *key; /* a fact's folded text, a preference's category */
-   int index;
-} repeat_key_t;
-
-static int cmp_repeat(const void *a, const void *b) {
-   const repeat_key_t *ka = a;
-   const repeat_key_t *kb = b;
-   if (ka->kind != kb->kind) {
-      return ka->kind - kb->kind;
-   }
-   const int c = strcmp(ka->key, kb->key);
-   return c ? c : (ka->index > kb->index) - (ka->index < kb->index);
-}
-
-/* Each later row with the text (a fact) or category (a preference) of an
- * earlier one is decided by the first. */
-static bool mark_repeats(import_t *imp) {
-   repeat_key_t *keys = malloc((size_t)(imp->n ? imp->n : 1) * sizeof(*keys));
-   if (!keys) {
-      return false;
-   }
-   int m = 0;
-   for (int i = 0; i < imp->n; i++) {
-      const memory_db_import_row_t *row = &imp->rows[i];
-      if (row->outcome == MEMORY_IMPORT_PENDING) {
-         keys[m++] = (repeat_key_t){
-            .kind = (int)row->kind,
-            .key = row->kind == MEMORY_IMPORT_ROW_FACT ? row->fold : row->category,
-            .index = i,
-         };
-      }
-   }
-   qsort(keys, (size_t)m, sizeof(*keys), cmp_repeat);
-   for (int k = 1; k < m; k++) {
-      if (keys[k].kind == keys[k - 1].kind && strcmp(keys[k].key, keys[k - 1].key) == 0) {
-         const memory_db_import_row_t *prev = &imp->rows[keys[k - 1].index];
-         imp->rows[keys[k].index].first = prev->first ? prev->first : prev;
-      }
-   }
-   free(keys);
-   return true;
-}
 
 /* Whether @p hay contains @p needle, ASCII case aside (as SQL LIKE). */
 static bool contains_ci(const char *hay, const char *needle) {
@@ -606,7 +106,7 @@ static bool contains_ci(const char *hay, const char *needle) {
  * check made against stored facts) is decided by it, so a preview (nothing
  * written) and a commit (the earlier one stored) agree.  At most
  * MEMORY_IMPORT_MAX_TEXT_LINES lines, so the pairwise pass stays small. */
-static bool mark_near_repeats(import_t *imp) {
+static bool mark_near_repeats(memory_import_state_t *imp) {
    int *primary = malloc((size_t)(imp->n ? imp->n : 1) * sizeof(int));
    if (!primary) {
       return false;
@@ -614,16 +114,18 @@ static bool mark_near_repeats(import_t *imp) {
    int m = 0;
    for (int i = 0; i < imp->n; i++) {
       memory_db_import_row_t *row = &imp->rows[i];
-      if (!row->near_check || row->outcome != MEMORY_IMPORT_PENDING || row->first) {
+      if (row->kind != MEMORY_IMPORT_ROW_FACT || !row->fact.near_check ||
+          row->outcome != MEMORY_IMPORT_PENDING || row->first) {
          continue;
       }
       for (int k = 0; k < m; k++) {
          const memory_db_import_row_t *earlier = &imp->rows[primary[k]];
-         if (earlier->hash == row->hash ||
-             (contains_ci(earlier->text, row->text) &&
-              memory_is_duplicate(row->text, earlier->text, MEMORY_SIMILARITY_THRESHOLD))) {
+         if (earlier->fact.hash == row->fact.hash ||
+             (contains_ci(earlier->fact.text, row->fact.text) &&
+              memory_is_duplicate(row->fact.text, earlier->fact.text,
+                                  MEMORY_SIMILARITY_THRESHOLD))) {
             row->first = earlier;
-            row->first_near = true;
+            row->fact.first_near = true;
             break;
          }
       }
@@ -643,18 +145,19 @@ static int cmp_forget(const void *a, const void *b) {
  * without a time), each fact row given those naming it. */
 /* A row at the old export's cut: a forget record longer than the cut whose
  * text starts with the row's bytes (the fact the row was cut from), or NULL. */
-static const forget_entry_t *cut_forget(const import_t *imp, const memory_db_import_row_t *row) {
-   const size_t len = memory_import_cut_prefix_len(row->text);
+static const forget_entry_t *cut_forget(const memory_import_state_t *imp,
+                                        const memory_db_import_row_t *row) {
+   const size_t len = memory_import_cut_prefix_len(row->fact.text);
    for (int k = 0; k < imp->n_forgets; k++) {
       const char *text = imp->forgets[k].text;
-      if (strlen(text) > MEMORY_FACT_TEXT_MAX - 1 && memcmp(text, row->text, len) == 0) {
+      if (strlen(text) > MEMORY_FACT_TEXT_MAX - 1 && memcmp(text, row->fact.text, len) == 0) {
          return &imp->forgets[k];
       }
    }
    return NULL;
 }
 
-static bool load_forgets(import_t *imp) {
+static bool load_forgets(memory_import_state_t *imp) {
    memory_forgotten_text_t *list = NULL;
    int count = 0;
    const int64_t since = imp->json && imp->exported_at > 0 ? imp->exported_at : 1;
@@ -691,22 +194,26 @@ static bool load_forgets(import_t *imp) {
    }
    for (int i = 0; i < imp->n; i++) {
       memory_db_import_row_t *row = &imp->rows[i];
-      if (row->kind != MEMORY_IMPORT_ROW_FACT || row->outcome != MEMORY_IMPORT_PENDING) {
+      /* Expired and invalid rows too: a relation of a forgotten fact follows
+       * the forget whatever became of the fact. */
+      if (row->kind != MEMORY_IMPORT_ROW_FACT || !row->fact.fold ||
+          (row->outcome != MEMORY_IMPORT_PENDING && row->outcome != MEMORY_IMPORT_EXPIRED &&
+           row->outcome != MEMORY_IMPORT_INVALID)) {
          continue;
       }
       /* As stored, or (a line cut to fit) as given: a forgotten long fact
        * is recognised whole. */
-      const char *fold = row->fold;
+      const char *fold = row->fact.fold;
       forget_entry_t key = { .fold = (char *)fold };
       const forget_entry_t *hit = bsearch(&key, imp->forgets, (size_t)imp->n_forgets,
                                           sizeof(*imp->forgets), cmp_forget);
-      if (!hit && row->fold_full) {
-         fold = row->fold_full;
+      if (!hit && row->fact.fold_full) {
+         fold = row->fact.fold_full;
          key.fold = (char *)fold;
          hit = bsearch(&key, imp->forgets, (size_t)imp->n_forgets, sizeof(*imp->forgets),
                        cmp_forget);
       }
-      if (!hit && row->old_cut) {
+      if (!hit && row->fact.old_cut) {
          hit = cut_forget(imp, row);
          fold = hit ? hit->fold : NULL;
       }
@@ -721,8 +228,8 @@ static bool load_forgets(import_t *imp) {
       while (hi < imp->n_forgets && strcmp(imp->forgets[hi].fold, fold) == 0) {
          hi++;
       }
-      row->forget_ids = &imp->forget_ids[lo];
-      row->n_forget_ids = hi - lo;
+      row->fact.forget_ids = &imp->forget_ids[lo];
+      row->fact.n_forget_ids = hi - lo;
    }
    return true;
 }
@@ -733,272 +240,250 @@ static bool load_forgets(import_t *imp) {
 
 /* Keyword-index stems for the chunk's facts still to decide, made before the
  * lock is taken (the stemmer's mutex stays a leaf). */
-static void stem_chunk(import_t *imp, int from, int to) {
+static void stem_chunk(memory_import_state_t *imp, int from, int to) {
    for (int i = from; i < to; i++) {
       memory_db_import_row_t *row = &imp->rows[i];
       if (row->kind != MEMORY_IMPORT_ROW_FACT || row->outcome != MEMORY_IMPORT_PENDING) {
          continue;
       }
-      imp->extra[i].stems = malloc(MEMORY_FACT_STEMS_MAX);
-      if (imp->extra[i].stems) {
-         imp->extra[i].stems[0] = '\0';
-         (void)memory_stem_string(row->text, imp->extra[i].stems, MEMORY_FACT_STEMS_MAX);
-      }
-      row->stems = imp->extra[i].stems ? imp->extra[i].stems : "";
+      /* Kept at its length: a Replace stems a whole file at once. */
+      char stems[MEMORY_FACT_STEMS_MAX];
+      stems[0] = '\0';
+      (void)memory_stem_string(row->fact.text, stems, sizeof(stems));
+      imp->extra[i].stems = strdup(stems);
+      row->fact.stems = imp->extra[i].stems ? imp->extra[i].stems : "";
    }
 }
 
-static void free_stems(import_t *imp, int from, int to) {
+static void free_stems(memory_import_state_t *imp, int from, int to) {
    for (int i = from; i < to; i++) {
       free(imp->extra[i].stems);
       imp->extra[i].stems = NULL;
-      imp->rows[i].stems = NULL;
+      if (imp->rows[i].kind == MEMORY_IMPORT_ROW_FACT) {
+         imp->rows[i].fact.stems = NULL;
+      }
    }
 }
 
-static void apply(import_t *imp) {
+/* Rows [@p from, @p to) in chunks of @p chunk, each in one hold of the
+ * database lock; *chunks counts the chunks so far (each after the first
+ * waits a moment, and none starts while the daemon stops).  false when the
+ * import stopped. */
+static bool apply_range(memory_import_state_t *imp, int from, int to, int chunk, int *chunks) {
    const memory_import_opts_t *o = imp->opts;
-   const int chunk = imp->json || imp->dawn_text ? MEMORY_IMPORT_CHUNK_ROWS
-                                                 : MEMORY_IMPORT_TEXT_CHUNK_ROWS;
-   imp->applied = 0;
-   for (int from = 0; from < imp->n; from += chunk) {
-      const int to = imp->n - from > chunk ? from + chunk : imp->n;
-      if (from > 0) {
+   /* A Replace holds the lock throughout: no pause gives it to anyone, and
+    * its facts were stemmed before it was taken. */
+   const bool held = imp->session != NULL;
+   for (int at = from; at < to; at += chunk) {
+      const int end = to - at > chunk ? at + chunk : to;
+      if ((*chunks)++ > 0) {
          if (memory_extraction_stopping()) {
             imp->stopped = true; /* the daemon is stopping */
-            return;
+            return false;
          }
-         usleep(MEMORY_IMPORT_CHUNK_PAUSE_MS * 1000);
+         if (!held) {
+            usleep(MEMORY_IMPORT_CHUNK_PAUSE_MS * US_PER_MS);
+         }
       }
-      if (o->commit) {
-         stem_chunk(imp, from, to);
+      if (o->commit && !held) {
+         stem_chunk(imp, at, end);
       }
-      const int rc = memory_db_import_rows(o->user_id, o->commit, o->include_forgotten,
-                                           &imp->rows[from], to - from);
-      free_stems(imp, from, to);
+      const memory_db_import_opts_t db_opts = {
+         .commit = o->commit,
+         .restore_forgotten = o->include_forgotten,
+         .assume_empty = o->replace,
+         .session = imp->session,
+         .first_index = at,
+      };
+      const int rc = memory_db_import_rows(o->user_id, &db_opts, &imp->rows[at], end - at);
+      if (!held) {
+         free_stems(imp, at, end);
+      }
       if (rc != MEMORY_DB_SUCCESS) {
          imp->stopped = true;
+         return false;
+      }
+      imp->applied = end;
+   }
+   return true;
+}
+
+/* The rows of @p kind: [*from, *to) (a version 2 file keeps each kind's rows
+ * together, in apply order). */
+static void kind_range(const memory_import_state_t *imp,
+                       memory_import_row_kind_t kind,
+                       int *from,
+                       int *to) {
+   *from = imp->applied;
+   *to = *from;
+   while (*to < imp->n && imp->rows[*to].kind == kind) {
+      (*to)++;
+   }
+}
+
+/* Entities this import added that the file names as aliases: linked (a
+ * preview counts them linked), and every entity's alias class set.  false
+ * when out of memory. */
+static bool link_aliases(memory_import_state_t *imp, int from, int to) {
+   const int span = to - from ? to - from : 1;
+   int64_t(*pairs)[2] = malloc((size_t)span * sizeof(*pairs));
+   int *rows = malloc((size_t)span * sizeof(*rows));
+   bool *linked = malloc((size_t)span * sizeof(*linked));
+   if (!pairs || !rows || !linked) {
+      free(pairs);
+      free(rows);
+      free(linked);
+      return false;
+   }
+   const int n = memory_import_alias_pairs(imp, from, to, pairs, rows);
+   if (imp->opts->commit) {
+      const bool made = memory_db_import_alias_links(imp->opts->user_id, imp->session,
+                                                     (const int64_t(*)[2])pairs, n, imp->as_stored,
+                                                     linked) == MEMORY_DB_SUCCESS;
+      int refused = 0;
+      for (int k = 0; k < n; k++) {
+         refused += !linked[k];
+      }
+      if (imp->session && (!made || refused > 0)) {
+         /* A Replace's preview counts every link made (an emptied store has
+          * nothing to refuse one), so one not made is a failure: all of it
+          * goes back. */
+         memory_import_fail(imp, "alias links", ERR_REPLACE_COMMIT);
+      } else if (!made) {
+         OLOG_WARNING("memory_import: user %d alias links not made", imp->opts->user_id);
+      }
+   } else {
+      for (int k = 0; k < n; k++) {
+         linked[k] = true;
+      }
+   }
+   memory_import_set_roots(imp, from, to, rows, linked, n);
+   free(pairs);
+   free(rows);
+   free(linked);
+   return true;
+}
+
+/* Facts this import added point at the facts they were merged from.  false
+ * when out of memory. */
+static bool link_facts(memory_import_state_t *imp, int from, int to) {
+   if (!imp->opts->commit || to <= from) {
+      return true;
+   }
+   int64_t(*pairs)[2] = malloc((size_t)(to - from) * sizeof(*pairs));
+   if (!pairs) {
+      return false;
+   }
+   int n = 0;
+   for (int i = from; i < to; i++) {
+      const memory_db_import_row_t *row = &imp->rows[i];
+      const memory_db_import_row_t *merged = row->fact.merged_from;
+      if (row->outcome == MEMORY_IMPORT_ADDED && !row->repeat && row->local_id > 0 && merged &&
+          merged->local_id > 0 &&
+          (merged->outcome == MEMORY_IMPORT_ADDED || merged->outcome == MEMORY_IMPORT_KNOWN ||
+           merged->outcome == MEMORY_IMPORT_KEPT_CURRENT)) {
+         pairs[n][0] = row->local_id;
+         pairs[n++][1] = merged->local_id;
+      }
+   }
+   if (memory_db_import_fact_links(imp->opts->user_id, imp->session, (const int64_t(*)[2])pairs,
+                                   n) != MEMORY_DB_SUCCESS) {
+      if (imp->session) {
+         memory_import_fail(imp, "merge links", ERR_REPLACE_COMMIT); /* all of it goes back */
+      } else {
+         OLOG_WARNING("memory_import: user %d merge links not made", imp->opts->user_id);
+      }
+   }
+   free(pairs);
+   return true;
+}
+
+/* A version 2 file: kind by kind, with the links between. */
+static void apply_full(memory_import_state_t *imp, int *chunks) {
+   static const memory_import_row_kind_t k_order[] = {
+      MEMORY_IMPORT_ROW_ENTITY,  MEMORY_IMPORT_ROW_FACT,     MEMORY_IMPORT_ROW_PREFERENCE,
+      MEMORY_IMPORT_ROW_SUMMARY, MEMORY_IMPORT_ROW_RELATION, MEMORY_IMPORT_ROW_CONTACT,
+   };
+   for (size_t k = 0; k < sizeof(k_order) / sizeof(k_order[0]); k++) {
+      int from = 0;
+      int to = 0;
+      kind_range(imp, k_order[k], &from, &to);
+      bool ok = (k_order[k] != MEMORY_IMPORT_ROW_RELATION ||
+                 memory_import_plan_relations(imp, from, to)) &&
+                (k_order[k] != MEMORY_IMPORT_ROW_CONTACT ||
+                 memory_import_plan_contacts(imp, from, to));
+      ok = ok && apply_range(imp, from, to, MEMORY_IMPORT_CHUNK_ROWS, chunks);
+      if (k_order[k] == MEMORY_IMPORT_ROW_FACT && (ok || imp->stopped)) {
+         /* After a stop too: the facts added so far keep their links (an
+          * import again finds them known, and adds no link). */
+         ok = link_facts(imp, from, imp->applied) && ok;
+      } else if (ok && k_order[k] == MEMORY_IMPORT_ROW_ENTITY) {
+         ok = link_aliases(imp, from, to);
+      }
+      if (!ok) {
+         if (!imp->stopped) {
+            memory_import_fail(imp, "out of memory", "Out of memory");
+         }
          return;
       }
-      imp->applied = to;
+   }
+   if (imp->applied != imp->n) {
+      /* A row out of the kinds' order: never report a file half read as done. */
+      OLOG_ERROR("memory_import: user %d version 2 rows out of order (%d of %d applied)",
+                 imp->opts->user_id, imp->applied, imp->n);
+      memory_import_fail(imp, "rows out of order", "Couldn't read the whole file; import stopped.");
    }
 }
 
-/* =============================================================================
- * The report
- * ============================================================================= */
-
-typedef struct {
-   int added, known, kept_current, forgotten, expired, shortened, marked_outside, invalid, failed;
-} import_counts_t;
-
-static json_object *counts_json(const import_counts_t *c) {
-   json_object *o = json_object_new_object();
-   json_object_object_add(o, "added", json_object_new_int(c->added));
-   json_object_object_add(o, "known", json_object_new_int(c->known));
-   json_object_object_add(o, "kept_current", json_object_new_int(c->kept_current));
-   json_object_object_add(o, "forgotten", json_object_new_int(c->forgotten));
-   json_object_object_add(o, "expired", json_object_new_int(c->expired));
-   json_object_object_add(o, "shortened", json_object_new_int(c->shortened));
-   json_object_object_add(o, "marked_outside", json_object_new_int(c->marked_outside));
-   json_object_object_add(o, "invalid", json_object_new_int(c->invalid));
-   json_object_object_add(o, "failed", json_object_new_int(c->failed));
-   return o;
-}
-
-static void count_row(import_counts_t *c, const memory_db_import_row_t *row, const row_extra_t *x) {
-   switch (row->outcome) {
-      case MEMORY_IMPORT_ADDED:
-         c->added++;
-         c->shortened += x->shortened;
-         c->marked_outside += x->marked;
-         break;
-      case MEMORY_IMPORT_KNOWN:
-         c->known++;
-         break;
-      case MEMORY_IMPORT_KEPT_CURRENT:
-         c->kept_current++;
-         break;
-      case MEMORY_IMPORT_FORGOTTEN:
-         c->forgotten++;
-         break;
-      case MEMORY_IMPORT_EXPIRED:
-         c->expired++;
-         break;
-      case MEMORY_IMPORT_INVALID:
-         c->invalid++;
-         break;
-      case MEMORY_IMPORT_FAILED:
-         c->failed++;
-         break;
-      case MEMORY_IMPORT_PENDING:
-         break;
-   }
-}
-
-/* Append @p item to @p list while it has room (else drop it); *total counts
- * every one. */
-static void list_add(json_object *list, int *total, json_object *item) {
-   (*total)++;
-   if (json_object_array_length(list) < MEMORY_IMPORT_LIST_MAX) {
-      json_object_array_add(list, item);
-   } else {
-      json_object_put(item);
-   }
-}
-
-static json_object *row_item(const memory_db_import_row_t *row, const char *key, const char *val) {
-   json_object *o = json_object_new_object();
-   const bool fact = row->kind == MEMORY_IMPORT_ROW_FACT;
-   json_object_object_add(o, "kind", json_object_new_string(fact ? "fact" : "preference"));
-   if (!fact) {
-      json_object_object_add(o, "category", json_object_new_string(row->category));
-   }
-   json_object_object_add(o, "text", json_object_new_string(row->text));
-   if (key) {
-      json_object_object_add(o, key, json_object_new_string(val ? val : ""));
-   }
-   return o;
-}
-
-typedef struct {
-   json_object *kept_current;
-   json_object *forgotten;
-   json_object *marked_outside;
-   json_object *near_duplicates;
-   json_object *sample;
-   json_object *new_preferences;
-   int n_kept_current, n_forgotten, n_marked_outside, n_near_duplicates, n_new_preferences;
-} import_lists_t;
-
-static void list_row(import_lists_t *l, const memory_db_import_row_t *row, const row_extra_t *x) {
-   if (row->repeat) {
-      return; /* listed with its first */
-   }
-   const bool added = row->outcome == MEMORY_IMPORT_ADDED;
-   if (row->outcome == MEMORY_IMPORT_KEPT_CURRENT) {
-      list_add(l->kept_current, &l->n_kept_current, row_item(row, "current", row->current));
-   } else if (row->outcome == MEMORY_IMPORT_KNOWN && row->near) {
-      list_add(l->near_duplicates, &l->n_near_duplicates, row_item(row, "matched", row->current));
-   }
-   if (row->n_forget_ids > 0 && (added || row->outcome == MEMORY_IMPORT_FORGOTTEN)) {
-      list_add(l->forgotten, &l->n_forgotten, row_item(row, NULL, NULL));
-   }
-   if (added && row->kind == MEMORY_IMPORT_ROW_PREFERENCE) {
-      list_add(l->new_preferences, &l->n_new_preferences, row_item(row, NULL, NULL));
-   }
-   if (added && x->marked) {
-      list_add(l->marked_outside, &l->n_marked_outside, row_item(row, NULL, NULL));
-   }
-   if (added && row->kind == MEMORY_IMPORT_ROW_FACT &&
-       json_object_array_length(l->sample) < MEMORY_IMPORT_SAMPLE_MAX) {
-      json_object *o = json_object_new_object();
-      json_object_object_add(o, "text", json_object_new_string(row->text));
-      json_object_object_add(o, "outside",
-                             json_object_new_boolean(outside_is_tainted(row->outside)));
-      json_object_array_add(l->sample, o);
-   }
-}
-
-static json_object *build_report(import_t *imp,
-                                 import_counts_t *facts_out,
-                                 import_counts_t *prefs_out) {
-   json_object *r = json_object_new_object();
-   if (!r) {
-      return NULL;
-   }
-   json_object_object_add(r, "format",
-                          json_object_new_string(imp->json        ? "json"
-                                                 : imp->dawn_text ? "dawn_text"
-                                                                  : "text"));
-   json_object_object_add(r, "include_forgotten",
-                          json_object_new_boolean(imp->opts->include_forgotten));
-   if (imp->error) {
-      json_object_object_add(r, "success", json_object_new_boolean(0));
-      json_object_object_add(r, "error", json_object_new_string(imp->error));
-      return r;
-   }
-   import_counts_t *facts = facts_out;
-   import_counts_t *prefs = prefs_out;
-   import_lists_t l = {
-      .kept_current = json_object_new_array(),
-      .forgotten = json_object_new_array(),
-      .marked_outside = json_object_new_array(),
-      .near_duplicates = json_object_new_array(),
-      .sample = json_object_new_array(),
-      .new_preferences = json_object_new_array(),
-   };
-   for (int i = 0; i < imp->applied; i++) {
-      const memory_db_import_row_t *row = &imp->rows[i];
-      count_row(row->kind == MEMORY_IMPORT_ROW_FACT ? facts : prefs, row, &imp->extra[i]);
-      list_row(&l, row, &imp->extra[i]);
-   }
-   json_object_object_add(r, "success", json_object_new_boolean(!imp->stopped));
-   if (imp->stopped) {
-      char msg[96];
-      snprintf(msg, sizeof(msg), ERR_STOPPED_FMT, imp->applied, imp->n);
-      json_object_object_add(r, "error", json_object_new_string(msg));
-      json_object_object_add(r, "stopped", json_object_new_boolean(1));
-      json_object_object_add(r, "applied", json_object_new_int(imp->applied));
-      json_object_object_add(r, "total", json_object_new_int(imp->n));
-   }
-   if (imp->json) {
-      json_object_object_add(r, "version", json_object_new_int(imp->version));
-      if (imp->exported_at > 0) {
-         json_object_object_add(r, "exported_at", json_object_new_int64(imp->exported_at));
-      }
-      if (imp->entities > 0 || imp->relations > 0) {
-         json_object *ni = json_object_new_object();
-         json_object_object_add(ni, "entities", json_object_new_int(imp->entities));
-         json_object_object_add(ni, "relations", json_object_new_int(imp->relations));
-         json_object_object_add(r, "not_imported", ni);
-      }
-   }
-   json_object_object_add(r, "facts", counts_json(facts));
-   json_object_object_add(r, "preferences", counts_json(prefs));
-   json_object *attention = json_object_new_object();
-   json_object_object_add(attention, "kept_current", l.kept_current);
-   json_object_object_add(attention, "forgotten", l.forgotten);
-   json_object_object_add(attention, "marked_outside", l.marked_outside);
-   json_object_object_add(attention, "near_duplicates", l.near_duplicates);
-   json_object_object_add(attention, "new_preferences", l.new_preferences);
-   json_object *totals = json_object_new_object();
-   json_object_object_add(totals, "kept_current", json_object_new_int(l.n_kept_current));
-   json_object_object_add(totals, "forgotten", json_object_new_int(l.n_forgotten));
-   json_object_object_add(totals, "marked_outside", json_object_new_int(l.n_marked_outside));
-   json_object_object_add(totals, "near_duplicates", json_object_new_int(l.n_near_duplicates));
-   json_object_object_add(totals, "new_preferences", json_object_new_int(l.n_new_preferences));
-   json_object_object_add(attention, "totals", totals);
-   json_object_object_add(r, "attention", attention);
-   json_object_object_add(r, "sample", l.sample);
-   return r;
-}
-
-/* One line per run, counts only (never the file's text). */
-static void log_run(const import_t *imp, const import_counts_t *f, const import_counts_t *p) {
-   const char *what = imp->opts->commit ? "commit" : "preview";
-   const char *format = imp->json ? "json" : imp->dawn_text ? "dawn_text" : "text";
-   if (imp->error) {
-      OLOG_INFO("memory_import: user %d %s %s refused: %s (%d rows read)", imp->opts->user_id, what,
-                format, imp->reason ? imp->reason : "error", imp->n);
+static void apply(memory_import_state_t *imp) {
+   imp->applied = 0;
+   int chunks = 0;
+   if (imp->version == IMPORT_FULL_VERSION) {
+      apply_full(imp, &chunks);
       return;
    }
-   OLOG_INFO("memory_import: user %d %s %s rows %d/%d%s facts add %d known %d kept %d forg %d "
-             "exp %d outside %d inv %d fail %d prefs add %d known %d kept %d outside %d inv %d "
-             "fail %d",
-             imp->opts->user_id, what, format, imp->applied, imp->n, imp->stopped ? " stopped" : "",
-             f->added, f->known, f->kept_current, f->forgotten, f->expired, f->marked_outside,
-             f->invalid, f->failed, p->added, p->known, p->kept_current, p->marked_outside,
-             p->invalid, p->failed);
+   const int chunk = imp->json || imp->dawn_text ? MEMORY_IMPORT_CHUNK_ROWS
+                                                 : MEMORY_IMPORT_TEXT_CHUNK_ROWS;
+   (void)apply_range(imp, 0, imp->n, chunk, &chunks);
 }
 
-static void import_free(import_t *imp) {
+/* A commit: entities it added that nothing names are removed again, as a
+ * batch's are (unused).  The user's extraction is held. */
+static void remove_unused(memory_import_state_t *imp) {
+   const size_t cap = (size_t)(imp->applied ? imp->applied : 1);
+   int64_t *ids = malloc(cap * sizeof(*ids));
+   int *rows = malloc(cap * sizeof(*rows));
+   bool *exists = malloc(cap * sizeof(*exists));
+   int n = 0;
+   for (int i = 0; ids && rows && exists && i < imp->applied; i++) {
+      const memory_db_import_row_t *row = &imp->rows[i];
+      if (row->kind == MEMORY_IMPORT_ROW_ENTITY && row->outcome == MEMORY_IMPORT_ADDED &&
+          !row->repeat && row->local_id > 0) {
+         ids[n] = row->local_id;
+         rows[n++] = i;
+      }
+   }
+   if (n > 0 && memory_db_import_remove_unused(imp->opts->user_id, imp->session, ids, n, exists) ==
+                    MEMORY_DB_SUCCESS) {
+      for (int k = 0; k < n; k++) {
+         if (!exists[k]) {
+            imp->rows[rows[k]].outcome = MEMORY_IMPORT_UNUSED;
+         }
+      }
+   }
+   free(ids);
+   free(rows);
+   free(exists);
+}
+
+static void import_free(memory_import_state_t *imp) {
    for (int i = 0; i < imp->n; i++) {
       free(imp->extra[i].text);
       free(imp->extra[i].category);
       free(imp->extra[i].fold);
       free(imp->extra[i].fold_full);
       free(imp->extra[i].stems);
+      free(imp->extra[i].str2);
       free(imp->rows[i].current);
    }
    for (int k = 0; k < imp->n_forgets; k++) {
@@ -1011,32 +496,249 @@ static void import_free(import_t *imp) {
    free(imp->extra);
 }
 
-/* Plan and apply; *held when the user's extraction is held (commit). */
-static void run(import_t *imp, bool *held) {
-   if (!mark_repeats(imp) || !mark_near_repeats(imp)) {
-      fail(imp, "out of memory", "Out of memory");
+/* Rows that the database refused. */
+static int failed_rows(const memory_import_state_t *imp) {
+   int n = 0;
+   for (int i = 0; i < imp->applied; i++) {
+      n += imp->rows[i].outcome == MEMORY_IMPORT_FAILED;
+   }
+   return n;
+}
+
+/* Why a Replace that rolled back did, as its report says (unless an error
+ * is set already). */
+static void replace_failed(memory_import_state_t *imp, int failed, int copy_rc) {
+   if (imp->error) {
       return;
+   }
+   if (imp->stopped) {
+      imp->stopped = false; /* nothing of it stayed: not a partial import */
+      const bool stopping = memory_extraction_stopping();
+      memory_import_fail(imp, stopping ? "stopped" : "rows not read",
+                         stopping ? ERR_REPLACE_STOPPED : ERR_REPLACE_COMMIT);
+   } else if (failed > 0) {
+      memory_import_set_error_count(imp, "rows refused", ERR_REPLACE_FAILED_FMT, failed);
+   } else if (copy_rc == MEMORY_EXPORT_SAVED_TOO_LARGE) {
+      memory_import_fail(imp, "copy too large", ERR_REPLACE_TOO_LARGE);
+   } else if (copy_rc != SUCCESS) {
+      memory_import_fail(imp, "copy not saved", ERR_REPLACE_SAVE);
+   } else {
+      memory_import_fail(imp, "not committed", ERR_REPLACE_COMMIT);
+   }
+}
+
+/* A Replace's commit, the forget records loaded: in one session (the lock
+ * and one transaction) what is there is read and deleted, the file applied,
+ * the photos carried and (from a file) the unused entities removed; the copy
+ * of what was there is written before the commit and put in place after it.
+ * Any failure rolls the whole of it back.  Putting a copy back is a Replace
+ * like any other (its body was read before this, and its rows go in as
+ * stored), so it saves a copy too: its own undo. */
+static void replace_commit(memory_import_state_t *imp) {
+   const int user_id = imp->opts->user_id;
+   /* Stems first: the stemmer's mutex isn't taken under the lock for these. */
+   stem_chunk(imp, 0, imp->n);
+   memory_export_snapshot_t before;
+   if (memory_db_replace_begin(user_id, &before, &imp->removes, &imp->session) !=
+       MEMORY_DB_SUCCESS) {
+      free_stems(imp, 0, imp->n);
+      memory_import_fail(imp, "read failed", ERR_REPLACE_READ);
+      return;
+   }
+
+   apply(imp);
+   int photos = 0;
+   /* By name, from what was there; a put back's come only from its copy. */
+   if (!imp->error && !imp->stopped && !imp->as_stored &&
+       memory_db_replace_photos(imp->session, &photos) != MEMORY_DB_SUCCESS) {
+      memory_import_fail(imp, "photos", ERR_REPLACE_COMMIT);
+   }
+   if (!imp->error && !imp->stopped && !imp->as_stored) {
+      remove_unused(imp); /* a saved copy's entities stay as the store held them */
+   }
+   const int failed = failed_rows(imp);
+   int copy_rc = SUCCESS;
+   bool wrote = false; /* a ".new" of this Replace's is on disk */
+   bool ok = !imp->error && !imp->stopped && failed == 0 &&
+             !memory_db_import_session_lost(imp->session);
+   if (ok) {
+      /* Durable before the commit, marked with a token the commit makes the
+       * user's: a start after a stop places it only if this committed. */
+      char token[MEMORY_EXPORT_COPY_TOKEN_LEN + 1];
+      copy_rc = memory_export_saved_new_token(token) == SUCCESS &&
+                        memory_db_replace_mark_copy(imp->session, token) == MEMORY_DB_SUCCESS
+                    ? memory_export_saved_write(user_id, &before, token)
+                    : FAILURE;
+      ok = copy_rc == SUCCESS;
+      wrote = ok;
+   }
+   int64_t held_ms = 0;
+   imp->replaced = memory_db_replace_end(imp->session, ok, &held_ms) == MEMORY_DB_SUCCESS;
+   imp->session = NULL;
+   free_stems(imp, 0, imp->n);
+   memory_db_export_snapshot_free(&before);
+   if (!imp->replaced) {
+      if (wrote) {
+         memory_export_saved_discard(user_id); /* only the copy this Replace wrote */
+      }
+      replace_failed(imp, failed, copy_rc);
+      OLOG_INFO("memory_import: user %d Replace rolled back after %lld ms", user_id,
+                (long long)held_ms);
+      return;
+   }
+   /* Not in place: the copy waits as ".new" for the next start to place it. */
+   imp->saved = memory_export_saved_promote(user_id) == SUCCESS;
+   imp->copy_at = imp->saved ? memory_export_saved_at(user_id) : 0;
+   if (held_ms > REPLACE_HOLD_BUDGET_MS) {
+      OLOG_WARNING("memory_import: user %d replaced in %lld ms holding the database, over the "
+                   "%d ms other clients can wait (%d photos carried)",
+                   user_id, (long long)held_ms, REPLACE_HOLD_BUDGET_MS, photos);
+   } else {
+      OLOG_INFO("memory_import: user %d replaced in %lld ms holding the database (%d photos "
+                "carried)",
+                user_id, (long long)held_ms, photos);
+   }
+}
+
+/* A preview's unused entities.  A Replace's commit gives an added entity a
+ * photo (the store's entity of its name had one, or putting a copy back
+ * names an image still there), and an entity with a photo is never unused:
+ * asked of the database here, so the preview says what the commit does. */
+static bool predict_unused(memory_import_state_t *imp) {
+   if (!imp->opts->replace) {
+      return memory_import_predict_unused(imp, NULL);
+   }
+   const size_t n = (size_t)(imp->n ? imp->n : 1);
+   bool *kept = calloc(n, sizeof(*kept));
+   const char **names = calloc(n, sizeof(*names));
+   const char **photos = calloc(n, sizeof(*photos));
+   int *rows = calloc(n, sizeof(*rows));
+   bool *pictured = calloc(n, sizeof(*pictured));
+   bool ok = kept && names && photos && rows && pictured;
+   int m = 0;
+   for (int i = 0; ok && i < imp->applied; i++) {
+      const memory_db_import_row_t *row = &imp->rows[i];
+      if (row->kind == MEMORY_IMPORT_ROW_ENTITY && row->outcome == MEMORY_IMPORT_ADDED) {
+         names[m] = row->entity.canonical;
+         photos[m] = row->entity.photo;
+         rows[m++] = i;
+      }
+   }
+   ok = ok && memory_db_replace_pictured(imp->opts->user_id, names, photos, m, pictured) ==
+                  MEMORY_DB_SUCCESS;
+   for (int k = 0; ok && k < m; k++) {
+      kept[rows[k]] = pictured[k];
+   }
+   ok = ok && memory_import_predict_unused(imp, kept);
+   free(kept);
+   free(names);
+   free(photos);
+   free(rows);
+   free(pictured);
+   return ok;
+}
+
+/* Plan and apply; *held when the user's extraction is held (commit). */
+static void run(memory_import_state_t *imp, bool *held) {
+   const bool full = imp->version == IMPORT_FULL_VERSION;
+   if ((full && !memory_import_plan_refs(imp)) || !memory_import_mark_repeats(imp) ||
+       !mark_near_repeats(imp)) {
+      memory_import_fail(imp, "out of memory", "Out of memory");
+      return;
+   }
+   if (imp->opts->replace && !imp->opts->commit) {
+      if (memory_db_replace_counts(imp->opts->user_id, &imp->removes) != MEMORY_DB_SUCCESS) {
+         memory_import_fail(imp, "read failed", ERR_REPLACE_READ);
+         return;
+      }
+      imp->copy_at = memory_export_saved_at(imp->opts->user_id); /* the copy it would replace */
    }
    if (imp->opts->commit) {
       /* No extraction of the user's writes memory while this matches and writes. */
       if (!memory_extraction_hold_user(imp->opts->user_id, MEMORY_FORGET_WAIT_SEC)) {
-         fail(imp, "hold timeout", ERR_BUSY);
+         memory_import_fail(imp, "hold timeout", ERR_BUSY);
          return;
       }
       *held = true;
    }
    if (!load_forgets(imp)) {
-      fail(imp, "read failed", "Couldn't read your memory; nothing was imported.");
+      memory_import_fail(imp, "read failed", "Couldn't read your memory; nothing was imported.");
+      return;
+   }
+   if (imp->opts->replace && imp->opts->commit) {
+      replace_commit(imp);
       return;
    }
    apply(imp);
+   if (!full || imp->error || imp->as_stored) {
+      return; /* a saved copy's entities stay, named or not, as the store held them */
+   }
+   if (imp->opts->commit) {
+      remove_unused(imp);
+   } else if (!predict_unused(imp)) {
+      memory_import_fail(imp, "out of memory", "Out of memory");
+   }
 }
 
-json_object *memory_import_run(const memory_import_opts_t *opts,
-                               const char *body,
-                               size_t len,
-                               int *added_out) {
-   import_t imp = { .opts = opts };
+/* Rows the filter flagged that are still to be decided (any the import may add). */
+static int flagged_rows(const memory_import_state_t *imp) {
+   int n = 0;
+   for (int i = 0; i < imp->n; i++) {
+      n += imp->extra[i].flagged && imp->rows[i].outcome == MEMORY_IMPORT_PENDING;
+   }
+   return n;
+}
+
+/* A JSON file, trusted as asked only when every row it would vouch for can be
+ * listed for the user to see: otherwise it is read again untrusted, before
+ * anything is decided, so a preview and its commit agree.  The count is taken
+ * before matching, so it doesn't depend on the forgotten switch. */
+static void parse_file(memory_import_state_t *imp, const char *body, size_t len) {
+   memory_import_parse_json(imp, body, len);
+   imp->flagged = flagged_rows(imp);
+   /* DAWN's own saved copy is what the store held, its tags the store's own:
+    * kept as written whatever it flags (the report still lists them). */
+   if (imp->error || !imp->trust || imp->flagged <= MEMORY_IMPORT_LIST_MAX ||
+       imp->opts->from_saved) {
+      return;
+   }
+   import_free(imp);
+   *imp = (memory_import_state_t){
+      .opts = imp->opts,
+      .json = true,
+      .trust_withheld = true,
+   };
+   memory_import_parse_json(imp, body, len);
+   imp->flagged = flagged_rows(imp);
+}
+
+/* A Replace's body: a committed copy an earlier Replace left waiting settled
+ * first; putting the copy back reads it (into *saved, the caller's to free).
+ * Refusals are set on @p imp.  The body to read (NULL: none). */
+static const char *replace_body(memory_import_state_t *imp,
+                                const char *body,
+                                size_t *len,
+                                char **saved) {
+   const memory_import_opts_t *opts = imp->opts;
+   if (memory_export_saved_settle(opts->user_id) != SUCCESS) {
+      memory_import_fail(imp, "copy waiting", ERR_COPY_WAITING);
+      return body;
+   }
+   if (!opts->from_saved) {
+      return body;
+   }
+   const int rc = memory_export_saved_read(opts->user_id, saved, len, NULL);
+   if (rc != SUCCESS) {
+      memory_import_fail(imp, rc == MEMORY_EXPORT_SAVED_NONE ? "no saved copy" : "saved read",
+                         rc == MEMORY_EXPORT_SAVED_NONE ? ERR_NO_SAVED : ERR_SAVED_READ);
+   }
+   return *saved;
+}
+
+/* Read @p body into @p imp's rows: what it is (JSON, DAWN's text export, a
+ * pasted list), refused when it can't be imported (as asked). */
+static void read_body(memory_import_state_t *imp, const char *body, size_t len) {
+   const memory_import_opts_t *opts = imp->opts;
    if (!body) {
       len = 0; /* no body is an empty one, whatever length came with it */
       body = "";
@@ -1051,21 +753,79 @@ json_object *memory_import_run(const memory_import_opts_t *opts,
           (body[lead] == ' ' || body[lead] == '\t' || body[lead] == '\r' || body[lead] == '\n')) {
       lead++;
    }
-   imp.json = opts->format == MEMORY_IMPORT_FORMAT_JSON ||
-              (opts->format == MEMORY_IMPORT_FORMAT_AUTO && lead < len && body[lead] == '{');
-   imp.dawn_text = !imp.json && is_dawn_text(body, len);
-   if (opts->user_id <= 0) {
-      fail(&imp, "no user", "Not signed in");
+   imp->json = opts->format == MEMORY_IMPORT_FORMAT_JSON ||
+               (opts->format == MEMORY_IMPORT_FORMAT_AUTO && lead < len && body[lead] == '{');
+   imp->as_stored = imp->json && opts->replace && opts->from_saved;
+   imp->trust = imp->json && (opts->as_in_file || imp->as_stored);
+   imp->dawn_text = !imp->json && memory_import_is_dawn_text(body, len);
+   if (imp->error) {
+      /* refused already (a Replace's copy) */
+   } else if (opts->user_id <= 0) {
+      memory_import_fail(imp, "no user", "Not signed in");
+   } else if (opts->replace && !imp->json) {
+      memory_import_fail(imp, "replace needs version 2", ERR_REPLACE_VERSION);
    } else if (lead == len) {
-      fail(&imp, "empty", ERR_EMPTY);
+      memory_import_fail(imp, "empty", ERR_EMPTY);
    } else if (len > MEMORY_IMPORT_MAX_BYTES) {
-      fail(&imp, "too large", "File too large");
-   } else if (imp.json) {
-      parse_json(&imp, body, len);
+      memory_import_fail(imp, "too large", "File too large");
+   } else if (imp->json) {
+      parse_file(imp, body, len);
    } else {
-      parse_text(&imp, body, len);
+      memory_import_parse_text(imp, body, len);
    }
+   if (!imp->error && opts->replace && imp->version != IMPORT_FULL_VERSION) {
+      memory_import_fail(imp, "replace needs version 2", ERR_REPLACE_VERSION);
+   }
+}
 
+/* Rows the report counts added, and an entity of the store made the user's
+ * own (a change with nothing added). */
+static int added_rows(const memory_import_state_t *imp, const memory_import_counts_t *counts) {
+   int added = 0;
+   for (int k = 0; k < MEMORY_IMPORT_ROW_KINDS; k++) {
+      added += counts[k].added;
+   }
+   for (int i = 0; i < imp->applied; i++) {
+      added += imp->rows[i].kind == MEMORY_IMPORT_ROW_ENTITY && imp->rows[i].entity.self_promoted;
+   }
+   return added;
+}
+
+/* A commit that changed the store: the embedding caches dropped and the
+ * backfill asked for what was stored without embeddings (embedding thousands
+ * inline would hold the worker for minutes).  Not while the daemon stops: the
+ * caches may be gone, and the startup sweep embeds what is missing. */
+static void after_commit(const memory_import_state_t *imp,
+                         const memory_import_counts_t *counts,
+                         int added) {
+   const memory_import_opts_t *opts = imp->opts;
+   if (!opts->commit || imp->error || (added == 0 && !imp->replaced) ||
+       memory_extraction_stopping()) {
+      return;
+   }
+   if (imp->replaced) {
+      memory_embeddings_invalidate_all(); /* as a delete of all of it does */
+   } else {
+      memory_embeddings_invalidate_cache_for_user(opts->user_id);
+      memory_embeddings_invalidate_entity_cache_for_user(opts->user_id);
+   }
+   if (counts[MEMORY_IMPORT_ROW_FACT].added + counts[MEMORY_IMPORT_ROW_ENTITY].added +
+           counts[MEMORY_IMPORT_ROW_SUMMARY].added >
+       0) {
+      memory_embeddings_request_backfill(opts->user_id);
+   }
+}
+
+json_object *memory_import_run(const memory_import_opts_t *opts,
+                               const char *body,
+                               size_t len,
+                               int *added_out) {
+   memory_import_state_t imp = { .opts = opts };
+   char *saved = NULL;
+   if (opts->replace && opts->user_id > 0) {
+      body = replace_body(&imp, body, &len, &saved);
+   }
+   read_body(&imp, body, len);
    bool held = false;
    if (!imp.error) {
       run(&imp, &held);
@@ -1073,29 +833,16 @@ json_object *memory_import_run(const memory_import_opts_t *opts,
    if (held) {
       memory_extraction_release_user(opts->user_id);
    }
-   import_counts_t facts = { 0 };
-   import_counts_t prefs = { 0 };
-   json_object *report = build_report(&imp, &facts, &prefs);
+   memory_import_counts_t counts[MEMORY_IMPORT_ROW_KINDS];
+   memset(counts, 0, sizeof(counts));
+   json_object *report = memory_import_build_report(&imp, counts);
+   const int added = added_rows(&imp, counts);
    if (added_out) {
-      *added_out = facts.added + prefs.added;
+      *added_out = added;
    }
-   log_run(&imp, &facts, &prefs);
-
-   if (opts->commit && !imp.error) {
-      int facts_added = 0;
-      for (int i = 0; i < imp.applied; i++) {
-         facts_added += imp.rows[i].kind == MEMORY_IMPORT_ROW_FACT &&
-                        imp.rows[i].outcome == MEMORY_IMPORT_ADDED;
-      }
-      if (facts_added > 0 && !memory_extraction_stopping()) {
-         /* Stored without embeddings: the backfill embeds them (embedding
-          * thousands inline would hold the worker for minutes).  Not while the
-          * daemon stops: the caches may be gone, and the startup sweep embeds
-          * what is missing. */
-         memory_embeddings_invalidate_cache_for_user(opts->user_id);
-         memory_embeddings_request_backfill(opts->user_id);
-      }
-   }
+   memory_import_log_run(&imp, counts);
+   after_commit(&imp, counts, added);
    import_free(&imp);
+   free(saved);
    return report;
 }

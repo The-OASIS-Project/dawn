@@ -33,6 +33,11 @@ extern "C" {
 
 /** Also replace '/' and '\' (the value is a filename). */
 #define EMAIL_DISPLAY_FILENAME 0x1u
+/** Keep the invisible format characters (bidi, zero-width, variation selectors,
+ *  tags): for text DAWN sends back out as it came, such as a reply's subject,
+ *  where an emoji's joiner or selector is part of the text.  Never for text a
+ *  person or a model reads. */
+#define EMAIL_DISPLAY_KEEP_FORMAT 0x2u
 
 /**
  * @brief Copy @p src (@p src_len bytes, may hold invalid UTF-8) as one display line

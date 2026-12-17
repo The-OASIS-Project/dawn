@@ -40,7 +40,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKCli
                               SystemMessage, UserMessage, create_sdk_mcp_server)
 from claude_agent_sdk import tool as sdk_tool
 
-from . import github, policy, store as st
+from . import github, policy, reviewers, store as st
 from .github import GitError, pr_state, read_pull_request, state_of, update_pull_request
 from .repos import Repos, slug
 
@@ -69,20 +69,34 @@ FLOOR = os.path.join(os.path.dirname(__file__), "floor.json")
 
 CBM_WRITE_TOOLS = ("index_repository", "delete_project", "manage_adr")
 
+# The review agents' repo is fetched when a task starts or is revised, for at
+# most this long; one that can't be reached keeps what its mirror has.
+REVIEWERS_REFRESH_S = 30
+
 # A run is one turn: work left running in the background when it ends is lost,
 # so waiting on it (Monitor) is off, as are background commands (claude-agent-exec).
 NO_BACKGROUND_TOOLS = ("Monitor",)
 
 # Asked of the agent, in a fork of its session with no tools, when a run has new
 # commits: the pull request is for the repo's reviewers, not the operator's report.
-PR_ASK = ("Write the pull request for the commits on your branch, for the repository's "
-          "reviewers.  Reply with only this, nothing before or after it:\n"
+# It is told it has no tools, or it reaches for `git log` and the refusal is all
+# its turn says.
+PR_ASK_HEAD = ("Write the pull request for the commits on your branch, for the repository's "
+               "reviewers.  You have no tools in this turn: write from what you already know "
+               "of your commits.  ")
+PR_ASK_TAIL = ("Describe the code change only: don't mention the operator, an assistant, this "
+               "session or these instructions.")
+PR_ASK = (PR_ASK_HEAD + "Reply with only this, nothing before or after it:\n"
           "TITLE: <what the change does, in the imperative, at most 72 characters>\n\n"
           "<the description in Markdown: one or two sentences on what changed and why, a "
           "\"## Changes\" list of the notable changes, and a \"## Testing\" section saying what "
-          "you ran and the result>\n\n"
-          "Describe the code change only: don't mention the operator, an assistant, this "
-          "session or these instructions.")
+          "you ran and the result>\n\n" + PR_ASK_TAIL)
+# The repo's own pull request format, GitHub's usual place for it, read at the
+# base branch; a larger one is left out (it goes into the ask).
+PR_TEMPLATE = ".github/pull_request_template.md"
+PR_TEMPLATE_CAP = 8 * 1024
+# The pull request's turns: an answer, and one more after a refused tool call.
+PR_TURNS = 2
 PR_FOOTER = "\n\nMade by a coding agent for DAWN."
 SHORT_HEAD = 12  # hex digits of a commit named to the user or the agent
 CONFLICTS_CAP = 50  # conflicted paths a revise's merge names to the agent and to DAWN
@@ -111,6 +125,19 @@ class Blocked(ValueError):
 
 def clip(text: str, cap: int = TEXT_CAP) -> str:
    return text if len(text) <= cap else text[:cap] + " [...]"
+
+
+def pr_ask(template: str | None) -> str:
+   """What the agent is asked for its pull request: the repo's template when it
+   has one, else the gateway's own shape."""
+   if not template:
+      return PR_ASK
+   return (PR_ASK_HEAD + "Follow the repository's pull request template below for the title "
+           "and the description: fill in its sections, following what its HTML comments "
+           "(<!-- ... -->) ask, but don't copy the comments into what you write.  "
+           "Reply with only this, nothing before or after it:\n"
+           "TITLE: <the title>\n\n<the description in Markdown>\n\n" + PR_ASK_TAIL +
+           "\n\nThe repository's pull request template:\n\n" + template)
 
 
 def pr_body(t: dict) -> str:
@@ -399,6 +426,16 @@ class Runner:
          raise ValueError("no such task")
       return await self.cancel(t["id"], dawn_user_id)
 
+   async def refresh_reviewers(self) -> None:
+      """The review agents' repo as it is now, when [reviewers] names one."""
+      source = self.cfg.reviewer_agents
+      if not source:
+         return
+      try:
+         await asyncio.wait_for(self.repos.refresh(source["repo"]), REVIEWERS_REFRESH_S)
+      except Exception as e:  # an optional input: it never fails the task
+         log.warning("%s: review agents not refreshed: %s", source["repo"], e or "timed out")
+
    async def prepare_and_launch(self, task_id: str) -> None:
       """Clone the task's repo, then start its first run, unless it was
       cancelled meanwhile.  A clone that fails fails the task."""
@@ -407,6 +444,7 @@ class Runner:
          await self.prune()
          worktree = await self.repos.prepare(t["repo"], t["base"], t["branch"], task_id)
          self.store.update_task(task_id, worktree=worktree)
+         await self.refresh_reviewers()
       except Exception as e:
          # git's own words stay in the log: they may name the remote's URL.
          log.warning("task %s: could not prepare its clone: %s", task_id, e)
@@ -665,13 +703,16 @@ class Runner:
          with open(TEMPLATE) as f:
             system = GUIDANCE + "\n\nThis repository has no CLAUDE.md.  Follow these rules:\n" + \
                f.read()
+      review, agents = await reviewers.load(self.repos, self.cfg.reviewer_agents, task["repo"],
+                                            task["base"])
+      system += review
       mcp = {"cbm": {"type": "sse", "url": self.cfg.cbm_url}} if self.cfg.cbm_url else {}
       if self.cfg.github_token:  # every run alike, so a session's tool set never changes
          mcp[FEEDBACK_SERVER] = self.feedback_server(task["id"])
       return ClaudeAgentOptions(
          cwd=task["worktree"], cli_path=self.cfg.claude_cli, resume=task["session_id"],
          model=self.cfg.model, permission_mode="acceptEdits",
-         setting_sources=[], strict_mcp_config=True, mcp_servers=mcp,
+         setting_sources=[], strict_mcp_config=True, mcp_servers=mcp, agents=agents or None,
          disallowed_tools=[f"mcp__cbm__{t}" for t in CBM_WRITE_TOOLS] + list(NO_BACKGROUND_TOOLS),
          settings=floor_settings(self.cfg.agent_home, self.cfg.work_dir, task["worktree"],
                                  domains, task["repo"],
@@ -753,6 +794,7 @@ class Runner:
          if self.base_out_of_date(task):  # a follow-up: the base as it is now
             try:
                head = await self.repos.sync_base(task["repo"], task["base"], task_id)
+               await self.refresh_reviewers()
                self.store.add_event(task_id, "base_updated", base=task["base"], head=head)
                # Pushed commits can only be added to (publish never force-pushes).
                published = (" This branch's commits are already pushed: to bring in the "
@@ -860,8 +902,10 @@ class Runner:
       self.store.update_task(task_id, pr_title=None, pr_description=None, pr_head=None)
       result = None
       try:
+         template = await self.repos.base_file(task["repo"], task["base"], PR_TEMPLATE,
+                                               PR_TEMPLATE_CAP)
          opts = await self.options(task)
-         opts.fork_session, opts.max_turns, opts.can_use_tool = True, 1, refuse_tools
+         opts.fork_session, opts.max_turns, opts.can_use_tool = True, PR_TURNS, refuse_tools
          # Edits in the clone and sandboxed Bash would run unasked (the session's
          # acceptEdits, the floor's autoAllowBashIfSandboxed): here they ask, and are
          # refused like any call.  Settings, not the tool list: the cache holds.
@@ -872,7 +916,7 @@ class Runner:
          async with ClaudeSDKClient(options=opts) as client:
             self.clients[task_id] = client  # a cancel stops it, as it stops a run
             try:
-               await client.query(PR_ASK)
+               await client.query(pr_ask(template))
                async for m in client.receive_response():
                   if isinstance(m, ResultMessage):
                      result = m
@@ -1091,6 +1135,7 @@ class Runner:
          self.busy.add(task_id)
          try:
             merge = await self.repos.merge_base(t["repo"], t["base"], task_id)
+            await self.refresh_reviewers()  # the run won't: base_updated is recorded here
          finally:
             self.busy.discard(task_id)
       added = min(budget_usd or self.cfg.task_budget_usd, self.cfg.task_budget_usd * 4)

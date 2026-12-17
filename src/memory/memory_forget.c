@@ -27,6 +27,7 @@
 #include "dawn_error.h"
 #include "logging.h"
 #include "memory/memory_db.h"
+#include "memory/memory_export.h"
 #include "memory/memory_extraction.h"
 
 /* The conversation plus its continuations.  MEMORY_FORGET_TOO_LONG past
@@ -124,6 +125,10 @@ int memory_forget_all(int user_id) {
    }
    memory_extraction_unqueue_user(user_id);
    const int rc = memory_db_delete_user_memories(user_id);
+   if (rc == MEMORY_DB_SUCCESS) {
+      /* A Replace's copy of what was there is that memory too. */
+      memory_export_saved_remove(user_id);
+   }
    memory_extraction_release_user(user_id);
    return rc == MEMORY_DB_SUCCESS ? SUCCESS : FAILURE;
 }

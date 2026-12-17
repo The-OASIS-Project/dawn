@@ -89,6 +89,14 @@
 }
 
 /* Confirmation Modal */
+/* The confirm and input dialogs are asked from inside other dialogs (a
+ * .modal-overlay sits at 1100), so they stack above every one of them and
+ * below the toasts. */
+#confirm-modal,
+#input-modal {
+   z-index: 1200;
+}
+
 .confirm-modal-content {
    max-width: 360px;
 }

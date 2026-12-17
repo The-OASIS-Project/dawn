@@ -19,8 +19,8 @@
  * Unit tests for v33 temporal relations:
  *   - memory_db_relation_create leaves other values of a relation open
  *   - memory_db_relation_create counts a value said again on its open row
- *   - memory_db_relation_list_by_subject_at returns the right slice
- *   - default ("currently true") path filters out closed rows
+ * (memory_db_relation_list_by_subject_at's slice is tested on the real schema
+ * and statement in test_memory_list_limits.c.)
  */
 
 #define AUTH_DB_INTERNAL_ALLOWED
@@ -141,32 +141,6 @@ static int prepare_statements(void) {
    if (rc != SQLITE_OK)
       return -1;
 
-
-   rc = sqlite3_prepare_v2(s_db.db,
-                           "SELECT r.id, r.subject_entity_id, r.relation, r.object_entity_id, "
-                           "COALESCE(e.name, r.object_value) AS object_name, r.confidence, "
-                           "COALESCE(r.valid_from, 0), COALESCE(r.valid_to, 0) "
-                           "FROM memory_relations r "
-                           "LEFT JOIN memory_entities e ON r.object_entity_id = e.id "
-                           "WHERE r.user_id = ? AND r.subject_entity_id = ? LIMIT ?",
-                           -1, &s_db.stmt_memory_relation_list_by_subject, NULL);
-   if (rc != SQLITE_OK)
-      return -1;
-
-   rc = sqlite3_prepare_v2(s_db.db,
-                           "SELECT r.id, r.subject_entity_id, r.relation, r.object_entity_id, "
-                           "COALESCE(e.name, r.object_value) AS object_name, r.confidence, "
-                           "COALESCE(r.valid_from, 0), COALESCE(r.valid_to, 0) "
-                           "FROM memory_relations r "
-                           "LEFT JOIN memory_entities e ON r.object_entity_id = e.id "
-                           "WHERE r.user_id = ? AND r.subject_entity_id = ? "
-                           "  AND (r.valid_from IS NULL OR r.valid_from <= ?) "
-                           "  AND (r.valid_to IS NULL OR r.valid_to > ?) "
-                           "LIMIT ?",
-                           -1, &s_db.stmt_memory_relation_list_by_subject_at, NULL);
-   if (rc != SQLITE_OK)
-      return -1;
-
    return 0;
 }
 
@@ -193,13 +167,7 @@ static void setup_db(void) {
 static void teardown_db(void) {
    if (s_db.stmt_memory_relation_create)
       sqlite3_finalize(s_db.stmt_memory_relation_create);
-   if (s_db.stmt_memory_relation_list_by_subject)
-      sqlite3_finalize(s_db.stmt_memory_relation_list_by_subject);
-   if (s_db.stmt_memory_relation_list_by_subject_at)
-      sqlite3_finalize(s_db.stmt_memory_relation_list_by_subject_at);
    s_db.stmt_memory_relation_create = NULL;
-   s_db.stmt_memory_relation_list_by_subject = NULL;
-   s_db.stmt_memory_relation_list_by_subject_at = NULL;
    if (s_db.db)
       sqlite3_close(s_db.db);
    s_db.db = NULL;
@@ -264,45 +232,9 @@ static void test_create_keeps_other_values_open(void) {
    TEST_ASSERT_EQUAL_INT(3, count_open_relations(10, "likes"));
 }
 
-static void test_list_by_subject_at(void) {
-   memory_db_relation_create(1, 50, "lives_in", 60, NULL, 0, 0.9f, 1000, 2000, NULL);
-   memory_db_relation_create(1, 50, "lives_in", 61, NULL, 0, 0.9f, 2000, 0, NULL);
-
-   memory_relation_t out[10];
-
-   /* As-of 1500: only CityA row matches */
-   int n = 0;
-   int rc = memory_db_relation_list_by_subject_at(1, 50, 1500, out, 10, &n);
-   TEST_ASSERT_EQUAL_INT(0, rc);
-   bool found_a = false, found_b = false;
-   for (int i = 0; i < n; i++) {
-      if (out[i].object_entity_id == 60)
-         found_a = true;
-      if (out[i].object_entity_id == 61)
-         found_b = true;
-   }
-   TEST_ASSERT_TRUE_MESSAGE(found_a, "as-of 1500 includes CityA row");
-   TEST_ASSERT_FALSE_MESSAGE(found_b, "as-of 1500 excludes CityB row");
-
-   /* As-of 2500: only CityB row matches */
-   rc = memory_db_relation_list_by_subject_at(1, 50, 2500, out, 10, &n);
-   TEST_ASSERT_EQUAL_INT(0, rc);
-   found_a = false;
-   found_b = false;
-   for (int i = 0; i < n; i++) {
-      if (out[i].object_entity_id == 60)
-         found_a = true;
-      if (out[i].object_entity_id == 61)
-         found_b = true;
-   }
-   TEST_ASSERT_FALSE_MESSAGE(found_a, "as-of 2500 excludes CityA");
-   TEST_ASSERT_TRUE_MESSAGE(found_b, "as-of 2500 includes CityB row");
-}
-
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_create_idempotent_same_object);
    RUN_TEST(test_create_keeps_other_values_open);
-   RUN_TEST(test_list_by_subject_at);
    return UNITY_END();
 }

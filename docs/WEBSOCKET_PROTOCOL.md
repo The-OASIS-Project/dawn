@@ -111,6 +111,9 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `conversation_refs` | 2026-12-14 | A reply may link one of the user's conversations, `[words](conversation:ID)` or `[words](conversation:ID#MSG)`; the daemon keeps a link only when that conversation is the user's, exists and isn't private (its `#MSG` only when that message is one of its rows), and saves any other as its words, as it does every link of a reply that is spoken, sent to a messaging channel or written by a background job. An assistant row in `load_conversation_response` and `message_appended` carries `conversation_refs`, the ones its user may open now, with each link's words and its conversation's title (see Conversation links). Without it, show every `conversation:` link as its words. |
+| `memory_replace` | 2026-12-13 | The import takes `replace=1`: a version 2 file replaces the user's memory in one step, after a copy of what was there is saved for 7 days; `from=saved` (no body) puts that copy back (a Replace too, with a copy of its own), and `GET /api/memory/export/saved` downloads it (see Memory Management, Replacing memory). The `memory_import` report of either carries `replace`; `get_memory_stats_response` carries `saved_copy` while there is one. Without it, offer adding only. |
+| `memory_restore` | 2026-12-11 | A memory export is a download, `GET /api/memory/export?format=json\|text` (see Memory Management, Exporting memories); its JSON is version 2 (every kind of memory: entities, facts with their history, preferences, summaries, relations, contacts), which the import reads fully; the import takes `as_in_file`. `export_memories` is answered with an error telling the page to reload. Without it, send `export_memories` (version 1: facts and preferences import back, nothing else), and send no `as_in_file`. |
 | `memory_items` | 2026-12-05 | `get_memory_graph_response` entities carry `name` and `entity_type`, and the daemon answers `get_memory_items`, up to 50 graph items (entity, fact, summary, relation) by item id with their text and details (see Memory Management, Memory graph). Without it, show ids, or read the panel's lists. |
 | `music_art_size_256` | 2026-12-04 | `GET /api/music/art/<art>` also takes `?size=256`, with the same rules as 64 and 128 (see Music, Album art). Each thumbnail size added later gets a flag of its own, `music_art_size_<n>`, and that prefix means nothing else: the sizes a daemon makes are 64 and 128 (with `music_art_sizes`) plus each `n` of a `music_art_size_<n>` flag. Without it, a daemon with `music_art_sizes` treats `size=256` as an unknown size (the full cover, cached for an hour): ask only for the sizes it advertises. |
 | `music_art_sizes` | 2026-12-02 | `GET /api/music/art/<art>` takes `?size=64` or `?size=128`: that thumbnail (longest edge at most that size, never upscaled), or the cover itself where its file is smaller, once the daemon has made it (see Music, Album art). Without it, a daemon ignores `size` and serves the full cover. |
@@ -1412,6 +1415,12 @@ A user row that asked about an attached email carries `email_ref` (an object:
 have no such field.  An assistant row the user stopped before it finished carries
 `stopped: true` (flag `stopped_replies_saved`); other rows have no such field.
 
+An assistant row with reasoning carries `reasoning`, its saved reasoning object (see Extended
+Thinking, Saved reasoning); other rows have no such field.
+
+An assistant row whose text links conversations its user may open carries `conversation_refs`
+(flag `conversation_refs`; see Conversation links); other rows have no such field.
+
 `context_items` (flag `context_items`): an array of item ids (`fact:8502`, in the
 vocabulary of `context_injection`'s `items[].item_id`), every memory item the restored
 history shows the model, each once; `[]` when it shows none (or the conversation is
@@ -1684,7 +1693,11 @@ Get memory system statistics (fact/preference/summary counts).
 ```json
 {"type": "get_memory_stats"}
 ```
-Response: `get_memory_stats_response`
+Response: `get_memory_stats_response` with `success`, the counts (`fact_count`, `pref_count`,
+`summary_count`, `entity_count`, `contact_count`), `oldest_fact` and `newest_fact`, and, while
+the user has the copy a Replace kept of what was there (see Replacing memory), `saved_copy`:
+`{"at": <epoch s, when it was saved>, "until": <epoch s, when it may be removed>}` (with the
+`memory_replace` flag; absent when there is none).
 
 #### `list_memory_facts`
 List stored memory facts for the current user.
@@ -1751,7 +1764,11 @@ Search through stored memories.
    }
 }
 ```
-Response: `search_memory_response`
+Response: `search_memory_response`, with `facts` (at most 50), `summaries` (10), `preferences` (50) and
+`entities` (50), their counts (`fact_count`, `summary_count`, `pref_count`, `entity_count`), and
+`truncated`: an object with a boolean per list (`facts`, `summaries`, `preferences`, `entities`),
+true when that list had more matches than were sent. A search has no paging: a narrower query
+reaches the rest.
 
 #### `list_memory_entities`
 List entities (the Graph tab), most mentioned first.
@@ -1961,15 +1978,34 @@ Delete a specific memory fact.
 {
    "type": "delete_memory_fact",
    "payload": {
-      "fact_id": 5
+      "fact_id": 5,
+      "no_near": false
    }
 }
 ```
+`no_near` (optional, default `false`): list no similar memories in the response. The client sends it
+for a forget made from the review of the similar memories an earlier forget kept, so one forget doesn't
+lead to the next.
+
 Response: `delete_memory_fact_response` with `success`, the `fact_id` asked for, and `error` on failure ("Memory is still being
-saved; try again in a moment" while an extraction for the user runs past the wait; "Memory is busy with
-another change; try again shortly" when the user already has several deletes running). The duplicates
-merged into it are deleted with it; the values it replaced are current again: `restored_count` says how
-many, `restored` lists the text of the first few. It runs on a worker.
+saved; try again in a moment" while an extraction or an import for the user runs past the wait; "Memory is busy with
+another change; try again shortly" when the user already has several deletes running). The fields below
+mean something only when `success` is true (a forget that failed changed nothing: counts are 0, lists
+empty):
+
+- The duplicates merged into it are deleted with it, and so is every other stored fact of the user in the
+  same words (case, spacing and a final full stop aside), current or an older value, with its own duplicates;
+  in turn, so is every fact in the words of any fact that goes. `copies` says how many facts went for
+  their words without being a duplicate of one that went; `copy_ids` lists the ids of the first few (up
+  to 8): when `copies` is larger, the client reloads what it shows.
+- The values they replaced are current again: `restored_count` says how many, `restored` lists the text
+  of the first few.
+- `near` lists the current memories similar to what went (embedding cosine 0.70 or more) that were kept,
+  nearest first, at most 12, as `{ "id", "text", "kind" }` (`kind`: how it was learned, as the Facts list shows
+  it, e.g. `"told, outside"`; absent when there is no word for it). `near_more` says about how many more
+  similar ones there were. Both are left out when `no_near` was sent.
+
+It runs on a worker.
 
 #### `list_memory_superseded`
 The caller's merged or replaced facts (recall no longer shows them), newest first, at most 50.
@@ -2418,53 +2454,59 @@ by a build that starts after it.
 A `remember` stored new facts (not a fact it already knew): the facts, and the version after
 them.  Sent instead of `memory_graph_changed` for that change.  The facts have no entity yet.
 
-#### `export_memories`
-The user's memories, for a backup or for another assistant.
-```json
-{ "type": "export_memories", "payload": { "format": "json" } }
+#### Exporting memories (`GET /api/memory/export`)
+The user's memories as a file, for a backup or for another assistant: an HTTP download, not a
+WebSocket request, so it works while the socket is down as long as the login is good.
 ```
-- `format`: optional, `"json"` (default) or `"text"`; anything else is refused with "Invalid
-  format (use 'json' or 'text')". The payload may be left out.
-
-`json` response (version 1: facts and preferences import back; entities and relations don't):
-```json
-{
-   "type": "export_memories_response",
-   "payload": {
-      "success": true, "format": "json", "fact_count": 1, "pref_count": 1, "entity_count": 1,
-      "data": {
-         "version": 1, "format": "dawn_memory", "exported_at": 1785000000,
-         "facts": [ { "fact_text": "Alice prefers window seats", "confidence": 0.9,
-                      "source": "explicit", "created_at": 1784000000, "origin": 0, "outside": 0 } ],
-         "preferences": [ { "category": "communication", "value": "brief answers", "confidence": 0.8,
-                            "source": "inferred", "created_at": 1784000000, "outside": 0 } ],
-         "entities": [ { "name": "Bob", "entity_type": "person", "mention_count": 4, "first_seen": 1783000000,
-                         "relations": [ { "relation": "works_at", "object_name": "Example Corp",
-                                          "confidence": 0.8, "mention_count": 2 } ] } ]
-      }
-   }
-}
+GET /api/memory/export?format=json
+Cookie: <the login cookie>
 ```
-- `outside`: where the item's text came from (`outside_kind_t`, as on documents). `origin`: how a
-  fact was learned.
-- Facts are the ones the store treats as current, each with its whole text (not cut at 511
-  bytes). The store's expiry setting decides: with `[memory] expire_enabled` off (the default) a
-  fact past its expiry is still current and is exported; with it on, it is left out. Note
-  glosses (a note's link into memory) are left out: the note makes them. `expires_at` (epoch
-  seconds) is on a fact that has an expiry, and absent otherwise; an import follows the same
-  setting. Both are additions to version 1: a reader that doesn't know them ignores them.
-- An entity's `relations` include its aliases' (an alias has no entry of its own).
+- `format`: `json` (default) or `text`; anything else is `400 {"success":false,"error":"Invalid
+  format (use 'json' or 'text')"}`.
+- Auth is the login cookie, as the import's; a browser's request must be same-origin (`403
+  {"success":false,"error":"forbidden"}`), one without a login gets `401`, and `503` when the
+  login couldn't be checked. Only the logged-in user's own memory is ever exported.
+- `200` with the file as an attachment: `Content-Disposition: attachment;
+  filename="dawn-memory-YYYY-MM-DD.json"` (`.txt` for text, the daemon's local date),
+  `Content-Type: application/json` or `text/plain; charset=utf-8`, `Cache-Control: no-store`.
+  Save the body as it comes: it is the file.
+- `json`: DAWN's complete memory file, version 2 (see The version 2 file below). Imported back
+  into the same store it adds nothing; imported into an empty one with `as_in_file` it gives the
+  same memory, but for what the import's own rules leave out (an entity nothing names).
+- `text`: a `# My Memories` heading, a `## Facts` list (`- <fact>`, the current facts, most
+  confident first, each on one line) and a `## Preferences` list (`- <category>: <value>`).
+  Imported back, its preferences are preferences (a category may hold spaces). No history,
+  entities, relations, summaries or contacts. The JSON file is the one to restore from: a
+  preference whose category contains `: ` doesn't survive the text form.
+- A store past what an import reads (32 MiB or 200,000 rows) still exports whole, with a warning
+  in the daemon's log, but this version can't import that file back.
+- `409 {"success":false,"error":"Memory is busy with another change; export when it has
+  finished."}` while another memory job of the user's runs (an import or a Replace, Delete All,
+  forgetting a conversation's memories), so a file is never read half way through one.
+- `500 {"success":false,"error":"Couldn't read your memory; try again."}` when the file can't be
+  made.
+- Each download is recorded in the audit log (`MEMORY_EXPORTED`, with the format), as is each
+  committed import (`MEMORY_IMPORTED`, with its outcome and the number of rows added).
+- The daemon builds the file from one read of the database, writes it to a private temporary
+  file under `<data_dir>/memory-exports/` and serves it from there; the file's name is removed
+  as soon as it is open, so nothing stays on disk.
 
-`text` response: `{success, format: "text", data, fact_count, pref_count}`, where `data` is one
-string: a `# My Memories` heading, a `## Facts` list (`- <fact>`) and a `## Preferences` list
-(`- <category>: <value>`). No entities. Imported back, its preferences are preferences.
+`GET /api/memory/export/saved` downloads the copy of the user's memory the last Replace saved
+(see Replacing memory): the same login and origin rules, `200` with the file as an attachment
+(`dawn-memory-before-replace-YYYY-MM-DD.json`, the date it was saved; `Cache-Control: no-store`),
+`404 {"success":false,"error":"There is no saved copy."}` when there is none. The copy stays (it
+can still be put back). Each download is audit-logged (`MEMORY_EXPORTED`, "saved copy").
 
-The whole export is one frame, however large. On failure `success: false` with "Failed to read
-memories", "Memory allocation failed" or "Memories changed during the export; try again".
+#### `export_memories` (retired)
+Retired without a protocol bump (see When to add what): it still answers in its own response
+type, and the feature flag `memory_restore` names its replacement, the download above. Any
+`export_memories` request is answered `export_memories_response {"success": false, "error":
+"This page is out of date. Reload it to export memories."}`.
 
 #### Importing memories (`POST /api/memory/import`)
-An import is an HTTP upload, not a WebSocket request: a DAWN JSON export (version 1) or pasted
-text (one memory per line, as another assistant lists them), as the raw request body. Preview
+An import is an HTTP upload, not a WebSocket request: a DAWN memory file (JSON, version 1 or 2;
+see The version 2 file below) or pasted text (one memory per line, as another assistant lists
+them), as the raw request body. Preview
 first, then import; the daemon keeps nothing in between, so the import posts the same body
 again.
 ```
@@ -2478,8 +2520,30 @@ Cookie: <the login cookie>
 - `format`: `json` or `text`; without it a body starting with `{` is read as JSON. Text whose
   first line (after blank lines and a byte order mark) is `# My Memories`, the title DAWN's text
   export writes, is read as DAWN's own file: the file rules below, not a pasted list's.
-- `forgotten`: `1` imports the rows the preview listed as forgotten too, and drops their forget
-  records.
+- `forgotten`: `1` imports the rows the user asked to forget after the file was made too (in a
+  version 2 file also the history under them, their relations, and the entities only those name),
+  and drops their forget records. A preview takes it too and counts what the import would then do,
+  so preview again when either switch changes and import with the values the shown preview echoed
+  (`include_forgotten`, `as_in_file`).
+- `as_in_file`: `1` says the file is the user's own DAWN backup: its `confidence` (clamped to
+  0–1), each fact's `origin` (0–2; a note's, 3, becomes an import's, 2, since notes aren't in the
+  file) and its `outside` tags are kept as written, and text the memory filter flags is listed
+  (`flagged`) but keeps the file's tag. Without it (the default), whatever the file's version,
+  confidence is capped at 0.8, origin is import, and flagged text is stored as outside text. A
+  row whose file tag is already outside text stays so either way. A version 2 file's `mention_count`
+  and `reinforcement_count` are kept only with it (else a new row starts at 1; with it an
+  entity's `mention_count` of 0 and an absent `last_seen` stay so, as on the user's own entity
+  DAWN seeds), and its "you" (`is_user_self`) is honoured only with it. It changes nothing for pasted text, which carries none
+  of these. It is applied only when every row the memory filter flags can be listed: a file with
+  more flagged rows than a list holds (100, counted before anything is matched, so whatever
+  `forgotten` is) is read without it, preview and import alike, and those rows are stored as
+  outside text. Send the import with the value its preview echoed. A daemon advertising
+  `memory_restore` takes it; one without the flag may not, and ignores it: send it only with the
+  flag (an older daemon's report has no `as_in_file`, which means not kept).
+- `replace`: `1` replaces the user's memory with the file instead of adding to it (see Replacing
+  memory below). A daemon advertising `memory_replace` takes it.
+- `from`: `saved` (no body; a Replace whether or not `replace=1` is sent) puts back the copy the
+  last Replace saved.
 - Auth is the login cookie, as the other uploads; a browser's request must be same-origin
   (`403 {"success":false,"error":"forbidden"}`), and one without a login gets `401`.
 
@@ -2489,7 +2553,8 @@ HTTP replies (JSON):
 |---|---|---|
 | 202 | `{"import_id": 7, "max_bytes": 33554432}` | Started; the result comes as the `memory_import` push with this `import_id` |
 | 400 | `{"success": false, "error": "Empty file", "max_bytes": …}` | An empty body |
-| 409 | `{"success": false, "error": "Memory is busy with another change; try again shortly.", "max_bytes": …}` | Another memory job of the user's is running (an import, a forget, Delete All) |
+| 404 | `{"success": false, "error": "There is no saved copy to put back."}` | `from=saved` and the user has no saved copy |
+| 409 | `{"success": false, "error": "Memory is busy with another change; try again shortly.", "max_bytes": …}` | Another memory job of the user's is running (an import or a Replace, a forget, Delete All) |
 | 413 | `{"success": false, "error": "File too large", "max_bytes": 33554432}` | Over `max_bytes` (32 MiB), by its Content-Length or as it arrives |
 | 503 | `{"error": "unavailable"}` | The login couldn't be checked |
 
@@ -2500,8 +2565,8 @@ twice changes nothing):
   here now, not added again. A file's fact equal to one of the user's note glosses is `known` (the
   gloss is not changed). A fact exactly 511 bytes long (what exports before whole texts cut a
   longer fact to) is also `known` when one of the user's longer facts starts with it. A new one
-  is added with the file's `confidence` (clamped to 0–1, and at most 0.8, the import default: a
-  file can lower a row's confidence, never raise it above that), `source` (`explicit` or
+  is added with the file's `confidence` (clamped to 0–1, and, unless `as_in_file`, at most 0.8,
+  the import default: such a file can lower a row's confidence, never raise it above that), `source` (`explicit` or
   `inferred`, else `explicit`), `created_at` (when it's a time before now), `outside`, and
   `expires_at` when the file gives one. One whose expiry has passed is `expired` and skipped only
   while `[memory] expire_enabled` is on; with it off, as the store treats its own facts, it is
@@ -2515,7 +2580,9 @@ twice changes nothing):
   without `exported_at`) is skipped as `forgotten` and listed, unless `forgotten=1`.
 - Text the memory filter flags is kept and stored as outside text (`marked_outside`, listed).
 - A file's fact is kept whole up to 2,047 bytes, a pasted line up to 511, a preference to a
-  31-byte category and 255-byte value; longer is cut and counted `shortened`.
+  31-byte category and 255-byte value; longer is cut and counted `shortened`. A JSON file read
+  with `as_in_file` applied is the user's own backup: its facts, preferences, entity names,
+  relation literals and summaries are kept whole, at whatever length the store held them.
 - Pasted text: a blank line is skipped; a leading `- ` or `* ` is dropped. A heading line
   (starting `#`) is skipped and sets what follows it: under `Preferences` (the text export's
   `## Preferences`) a `key: value` line whose key has no spaces is a preference; every other line,
@@ -2527,15 +2594,186 @@ twice changes nothing):
   lines ("Too many lines; a pasted list holds up to 2000. Split it and import the parts."). A
   line cut to 511 bytes is also matched as it was given.
 - DAWN's own text export (recognised by its `# My Memories` title) is read with the same line
-  and heading rules, but as a file: up to 200,000 rows, facts kept whole up to 2,047 bytes,
+  and heading rules, but as a file (and under `Preferences` every `category: value` line is a
+  preference, split at the first `: `, whatever spaces the category holds): up to 200,000 rows, facts kept whole up to 2,047 bytes,
   matched exactly only (no near-duplicates, and nothing stored is changed), and a fact exactly
   511 bytes long matched as an older export's cut one. It carries no `exported_at`, so, as for
   pasted text, every forget record applies. `format` is `dawn_text`.
 - A file holds at most 200,000 facts and preferences ("Too many rows; a memory file holds up to
   200000."). A UTF-8 byte order mark before the body is skipped.
 - A version 1 file's `entities` and their `relations` are not imported; `not_imported` counts
-  them. A file from a newer DAWN (`version` above 1), or a JSON object with neither `facts` nor
-  `preferences`, is refused.
+  them. A file from a newer DAWN (`version` above 2), a version 1 object with neither `facts` nor
+  `preferences`, or a version 2 object with none of its lists, is refused.
+- A version 2 file imports every kind it holds, with the same rule (add what's missing, never
+  change what's here):
+  - Entities are matched by canonical name (lower case, trailing spaces off, as extraction makes
+    it); nothing about one already here changes. An `entity_type` other than person, pet, place,
+    org or thing is stored as thing. With `as_in_file`, the file's "you" (`is_user_self`; the
+    first if several) maps to this store's own whatever its name (`attention.self` says so when
+    the names differ); with none here, an entity of its name becomes the user's own, else one is
+    added as the user's own (both listed). Without it the file's "you" is an entity like any
+    other (matched by name), and `attention.self` says it was not applied.
+    An entity the import adds with `alias_of` is linked as an alias, with an audit record, so the
+    memory panel can split it again; an alias of an alias goes to the one it names, a longer chain
+    or a cycle is not linked, and an entity already here is never re-linked. Entities the import
+    added that nothing it brought names are removed again (`unused`).
+  - A fact with `superseded_by` is history: it comes in under the fact that replaced it, never
+    alone. It is `detached` when that fact didn't come in (forgotten, expired, invalid, failed)
+    or is a note's gloss, and `known` when its text is current here, current in the file, or
+    already under it, except when that current fact heads its own chain: a value changed and
+    changed back (jazz, rock, jazz) keeps its earlier step. A `superseded_by` naming no fact of
+    the file, a cycle, or a chain deeper
+    than 256 facts is `invalid`. A fact's `subject` and `merged_from` come in when they resolve.
+  - A reference that is given but isn't a positive integer (`"1"`, `1.0`, `-3`) makes the row
+    `invalid` (a fact or entity) or `detached` (a relation or contact); one that is absent, null
+    or 0 names nothing.
+  - Preferences take `updated_at` and `reinforcement_count` from the file.
+  - Summaries are matched by `created_at` and text; one older than the store keeps
+    (`[memory] summary_retention_days`) is `too_old`; one without `created_at` is `invalid`. The
+    memory filter reads them as it does facts. Text is kept up to 4,095 bytes (whole with
+    `as_in_file`).
+  - Relations: an open one already open here is `known`. A one-at-a-time relation (married_to,
+    born_in, born_on, favorite_color, favorite_food, primary_language) with another value open
+    anywhere in the subject's alias class, or earlier in the same file, is `kept_current`
+    (listed with both values). Identical closed relations are counted: a file with n copies adds
+    only those the store lacks. A relation whose subject or object didn't come in is `detached`,
+    one whose fact was forgotten, or whose fact hangs from a forgotten one, is `forgotten`
+    (listed in `forgotten_links`; with `forgotten=1` they come in), one whose
+    fact failed is `detached`; a fact that expired or was invalid leaves the relation without
+    one (unless the user forgot that fact after the file was made: then the relation is
+    `forgotten` too). The memory filter reads a literal object as it does a fact; a relation it flags, or
+    whose fact it flagged, is stored as outside text (as `as_in_file` decides for other rows).
+    New relations on an entity that was already here are listed (`existing_links`).
+  - Contacts are matched by entity, field and value (case aside), the entity as it is here (two
+    entities of the file can be one here); one whose entity didn't come in is `detached`. The
+    label is not part of the match: the same value twice on one entity under two labels comes in
+    once, with the first label. A
+    `field_type` other than email, phone or address is `invalid`, except with `as_in_file`, where
+    any the store held (up to 31 bytes, as the memory tool's `save_contact` stores) is kept. Every
+    new contact is listed (`new_contacts`), those on an entity already here first: DAWN calls,
+    texts and emails them.
+  - Every new summary is listed (`new_summaries`): the latest open each conversation.
+  - Every id in the file is the file's own: it names rows of the file, never rows of the store.
+  - A file holds at most 200,000 rows of all kinds together.
+
+#### Replacing memory
+`POST /api/memory/import?replace=1&commit=0|1[&as_in_file=1][&forgotten=1]` with a version 2 file
+as the body replaces the user's memory with the file. The client sends `as_in_file=1` by default
+for it (the user's own backup) and lets the user turn it off.
+- Version 2 only: a version 1 file, DAWN's text export or pasted text is refused, preview and
+  import alike, with `error` "Replace needs a complete DAWN export: export again from this DAWN
+  (DAWN JSON) and use that file." A file that can't be read is refused as any import's is. Nothing is changed.
+- A preview writes nothing. Its counts are what the Replace brings in: each row is decided as if
+  the store were empty (only the file's own repeats, forget records, expiry and summary retention
+  apply), and `replace.removes` counts what is there now, as the copy of it holds it (summaries
+  past the store's retention, which its nightly prune removes, aren't counted or copied); the
+  Replace then reports the same.
+- The Replace is one step on the daemon: what is there is read into a copy and deleted, the
+  file's rows are written and the copy saved, all in one database transaction. Anything that
+  fails rolls all of it back, and the report says nothing changed (`success: false`, `error`):
+  "N rows couldn't be saved, so nothing was replaced.", "Couldn't save your current memory
+  first; nothing was replaced.", "Your memory is too large to keep a copy of, so nothing was
+  replaced." (a copy larger than an import reads, 32 MiB, could never be put back), "Couldn't
+  read your memory; nothing was replaced.", "Couldn't replace your memory; nothing was
+  changed." (also when the database itself ended the transaction), "DAWN is stopping; nothing
+  was replaced." It holds
+  the database for a second or more on a large store (about 1 s for 16,000 rows on a Jetson Orin):
+  other tabs and devices get no frames meanwhile, and a ping is answered late, not lost.
+- What goes: every fact (history and note glosses too), preference, entity (with its contacts
+  and merge proposals), relation, summary, alias record and consolidation batch of the user's.
+  What stays: the forget records (a file carries none; one made after the file's `exported_at`
+  still skips its rows unless `forgotten=1`) and which conversations have been learned from.
+- What it costs beyond the counts: search is by words only for some minutes while the memories
+  are embedded again; the Learned tab empties and its undo goes; from a file, the import's own
+  rules leave some of the file's rows out (entities nothing names, a row that repeats another of
+  the file, a second open value of a one-at-a-time relation: counted `unused`, `known` and
+  `kept_current` in the report); the rows brought in are not tied to conversations, so
+  forgetting a conversation won't remove them. DAWN's WebUI lists these under a preview (the
+  rows left out as one line, "N items in the file won't be brought in: …") and says the
+  search one after the Replace. Entities whose name comes back keep their photo; one whose name
+  isn't in the file loses it until the copy is put back. A put back's photos are the copy's
+  only: a photo given after the Replace to an entity that had none is dropped (its image stays). Note glosses are made again from the
+  notes. Open conversations get the new USER MEMORY block on their next turn.
+- The copy of what was there is kept for 7 days (`replace.saved_days`), one per user: a newer
+  Replace puts its copy in place of it only once it has committed; Delete All and deleting the
+  account remove it. `get_memory_stats_response` says when there is one (`saved_copy`).
+  `GET /api/memory/export/saved` downloads it; `POST
+  /api/memory/import?replace=1&from=saved&commit=1` (no body) puts it back, as a Replace like
+  any other: it keeps a copy of what it replaces, so putting back is undone the same way. The
+  daemon wrote that file itself, so it is kept as written (`as_in_file` applies whatever it
+  holds, even past the 100 flagged rows that withhold it from a file the user brings), it keeps
+  the facts past their expiry the store still held (put back as they were, hidden while expiry is
+  on), it alone carries each entity's photo id (`"photo"` on an entity row; ignored in any other import), and
+  putting it back restores the memory that was there row for row, as the store held it, photos
+  included where the image is still there: none of the import's rules for a file applies (no
+  repeats within the file, no one-at-a-time rule, no unused entities, alias links as written,
+  types and texts as stored, no retention verdict, no row cap past its 32 MiB), so its report
+  counts every row added. Entities nothing names come back too, until the nightly sweep removes
+  one first seen more than 7 days ago that no row names (the Replace removed the consolidation
+  records, merge proposals and alias history that may have named it). Summaries already past the
+  retention when the copy was written aren't in it; one that passed it since comes back as it
+  was. Only what the store itself can't hold twice decides a row (an
+  entity's name, the user's own entity, an open relation, a preference's category; the copy has
+  none of those twice), and one more rule: a forget record made since the Replace still skips
+  the facts it names, with their relations and the history under them, unless `forgotten=1`.
+  The downloaded copy is a file like any other: importing it (Add, or Replace from that file)
+  follows the import's rules, so it is not exact; "Put it back" (`from=saved`) is.
+- Each Replace is audit-logged (`MEMORY_REPLACED`: "complete, N rows removed, M rows added",
+  prefixed "saved copy put back, " for `from=saved`, or "failed (nothing changed), 0 rows
+  removed, 0 rows added").
+
+#### The version 2 file
+DAWN's complete memory file, as the export writes it (`GET /api/memory/export`) and an import
+reads it: a JSON object with `"format":"dawn_memory"`, `"version":2`, `exported_at` (epoch
+seconds) and six lists, in this order:
+```json
+{"format":"dawn_memory","version":2,"exported_at":1797000000,
+ "entities":[
+  {"id":7,"name":"Alice","entity_type":"person","first_seen":1780000000,"last_seen":1796000000,
+   "mention_count":12,"is_user_self":true},
+  {"id":9,"name":"Example Corp","entity_type":"org","mention_count":5},
+  {"id":10,"name":"ExampleCo","entity_type":"org","mention_count":1,"alias_of":9}],
+ "facts":[
+  {"id":101,"fact_text":"Alice works at Example Corp","confidence":0.95,"source":"explicit",
+   "origin":0,"outside":0,"created_at":1790000000,"subject":7},
+  {"id":88,"fact_text":"Alice works at Acme","confidence":0.9,"source":"explicit","origin":0,
+   "outside":0,"created_at":1780000000,"subject":7,"superseded_by":101,"superseded_kind":1,
+   "superseded_at":1790000000}],
+ "preferences":[{"category":"seat","value":"window","confidence":0.8,"source":"inferred",
+   "created_at":1785000000,"updated_at":1795000000,"reinforcement_count":3,"outside":0}],
+ "summaries":[{"summary":"Planned a trip to Lisbon.","topics":"travel","sentiment":"positive",
+   "created_at":1796000000,"message_count":14,"duration_seconds":600,"consolidated":false,
+   "outside":0}],
+ "relations":[
+  {"subject":7,"relation":"works_at","object":9,"fact":101,"confidence":0.95,"mention_count":2,
+   "created_at":1790000000,"valid_from":1790000000,"outside":0},
+  {"subject":7,"relation":"works_at","value":"Acme","fact":88,"confidence":0.9,"mention_count":1,
+   "created_at":1780000000,"valid_to":1790000000,"closed_by":101,"outside":0}],
+ "contacts":[{"entity":7,"field_type":"email","value":"alice@example.com","label":"work",
+   "created_at":1785000000}]}
+```
+- `id` is on entities and facts only: the row's id in the store that wrote the file, meaningful
+  inside the file only. Every reference (`subject`, `object`, `alias_of`, `superseded_by`,
+  `merged_from`, `fact`, `closed_by`, `merged_from_fact`, `entity`) names one of them.
+- An optional field is left out when it has no value (null or 0).
+- Facts keep version 1's fields (`fact_text`, `confidence`, `source`, `created_at`,
+  `expires_at`, `origin`, `outside`) and add `subject` (the entity it is about), history
+  (`superseded_by`, `superseded_kind`: 0 merged as a duplicate, 1 replaced by a newer value,
+  `superseded_at`) and `merged_from`. The rows may come in any order.
+- A relation's object is an entity (`object`) or a literal (`value`); `valid_to` closes it
+  (absent: open). `closed_by` and `merged_from_fact` name facts.
+- Entities and contacts have no `outside` tag. Not in the file: note glosses (their notes make
+  them), forget records, audit and consolidation records, and where a row was learned.
+- The export writes one row per line: entities by id; facts current first, then history, each
+  by id; preferences by category; summaries by `created_at`; relations and contacts by id.
+  Facts are the current ones the store lists (its expiry setting decides, as the Memory panel's
+  list) and their history, a history row only when it is not expired either (by the same
+  setting) and the fact that replaced it is in the file. An
+  entity is written row by row, an alias with its own counts and `alias_of`. A reference to a
+  row not in the file (a fact since deleted, an expired fact, a note gloss) is left out.
+  Summaries older than `[memory] summary_retention_days` are left out (the nightly prune removes
+  them, and an import skips them as `too_old`). Texts
+  are whole. Two exports of an unchanged store differ only in `exported_at`.
 
 #### `memory_import` (push)
 The result of an upload, sent to every browser tab of the user; match it by `import_id` (it can
@@ -2546,6 +2784,7 @@ arrive before the 202 reply is read).
    "payload": {
       "import_id": 7, "committed": false, "success": true, "max_bytes": 33554432,
       "format": "json", "version": 1, "exported_at": 1785000000, "include_forgotten": false,
+      "as_in_file": false,
       "facts": { "added": 2, "known": 1, "kept_current": 1, "forgotten": 1, "expired": 0,
                  "shortened": 0, "marked_outside": 0, "invalid": 0, "failed": 0 },
       "preferences": { "added": 1, "known": 0, "kept_current": 1, "forgotten": 0, "expired": 0,
@@ -2569,20 +2808,52 @@ arrive before the 202 reply is read).
 ```
 - `committed`: false for a preview (nothing written), true for an import.
 - `facts` / `preferences`: how many rows came to each outcome. `shortened` and `marked_outside`
-  count added rows only.
+  count added rows only. Each also has `detached`, `too_old` and `unused` (see the version 2
+  rules; always 0 for these two kinds but `detached` for history facts).
+- `entities`, `summaries`, `relations`, `contacts`: the same counts, for a version 2 file only.
+  `unused` counts entities the import added and removed again because nothing it brought names
+  them.
+- A preview's counts are what its import then does, the same file and switches.
 - `attention`: up to 100 items per list (`totals` has the full counts). `kept_current` items have
   `current`, the value kept; `near_duplicates` items (pasted text) have `matched`. `forgotten`
   lists them whether skipped or, with `forgotten=1`, imported. `new_preferences` lists every
   preference added (or, in a preview, to be added). A preference item has `category`.
+- Items have `kind`: `fact`, `preference`, `entity`, `summary`, `relation` (with `subject` and
+  `relation`; `text` is the object) or `contact` (with `entity`, `field_type` and `label`).
+  `kept_current` also lists relations (version 2). `new_contacts` lists every contact added.
+  `flagged` lists every added row the memory filter flagged, with `file_tag`, the file's own tag
+  in a word (`yours` for none or unknown, else `web`, `email`, `research`, `messaging`,
+  `document`, `mcp`, `other` or `calendar`), whatever `as_in_file`; `marked_outside` lists those
+  stored as outside text. `new_contacts` items have `entity_existing` (the entity was here
+  before). `new_summaries` and `existing_links` (relations added to an entity already here) list
+  added rows. `forgotten_links` lists the relations of forgotten facts, as `forgotten` lists the
+  facts. `self`, when present, says where the file's "you" went: `{"action": "mapped" |
+  "promoted" | "added" | "not_applied", "file_name", "name"}` (`name` is this store's;
+  `not_applied`: the import wasn't `as_in_file`). A `promoted` entity is a change to the store
+  even when nothing is added: importing the same file makes it, and the frame says so. `totals`
+  covers every list.
+- `replace` (a Replace or putting the copy back): `removes` (what was there: `facts`, the
+  current ones, `preferences`, `entities`, `relations`, `summaries`, `contacts`), `saved` (a
+  preview: a copy will be saved; a Replace: its copy is in place; false only when it waits for
+  the next start to be put in place), `saved_days` (7), `from_saved`, and `saved_copy` ({at,
+  until}, as in `get_memory_stats_response`): a preview's is the copy there now, which the
+  Replace would replace; a Replace's is its own. Present only when the run got as far as
+  counting (not with an `error`).
+- `as_in_file_offered` (a JSON file): false when the file has more flagged rows than a list
+  holds (100); `as_in_file` is then not applied, and a client says why and offers no switch.
+- `as_in_file`: the switch as the run applied it: the argument, unless the file has too many
+  flagged rows (above) or isn't JSON.
 - `sample`: up to 50 new facts, as they will be stored (`outside`: stored as outside text).
 - `version`, `exported_at` and `not_imported`: a JSON file only; `exported_at` only when the file
   has one before now; `not_imported` only when the file has entities or relations.
-- `include_forgotten`: the `forgotten` argument.
+- `include_forgotten`: the `forgotten` argument, for a preview as for an import.
 - `format`: `json`, `text` (a pasted list) or `dawn_text` (DAWN's own text export).
 - On failure `success: false` with `error`: "This isn't a DAWN memory file.", "This file is from
   a newer DAWN; update to import it.", "Empty file", the two row-count limits above, "Memory is still being saved; try again in a
   minute." (an import waited for a running memory extraction; nothing was written), "Couldn't
-  read your memory; nothing was imported." or "Out of memory". An import that stops part way
+  read your memory; nothing was imported.", "Out of memory", and a Replace's own (Replacing
+  memory above; for `from=saved` also "There is no saved copy to put back." and "The saved copy
+  couldn't be read; nothing was changed."). An import that stops part way
   (the daemon shutting down, or the database refusing a batch of rows) has `success: false`,
   `stopped: true`, `applied` and `total` (rows), the counts so far, and `error` "Stopped after
   N of M; import the file again to finish."
@@ -3889,7 +4160,7 @@ isn't a string is ignored (the reply carries none). Every reply is `<verb>_respo
 | `UNREACHABLE` / `TIMEOUT` / `RATE_LIMITED` | Network, server or provider trouble; try again |
 | `NOT_FOUND` | No such message (an undo: it's no longer where the move put it, e.g. Trash was emptied) |
 | `READ_ONLY` | The account is read-only in DAWN: it can't trash, archive or undo |
-| `NO_TRASH` / `FOLDER_MISSING` | The account has no Trash / the folder (an Archive, or the one an undo goes back to) doesn't exist |
+| `NO_TRASH` / `FOLDER_MISSING` | The account has no Trash / the folder (an Archive, the one an undo goes back to, or the one an `email_list` / `email_search` names) doesn't exist |
 | `IN_TRASH` | Archive of a message in Trash or Spam (Gmail): restore it first |
 | `NOT_REMOVED` | Copied to Trash or Archive, but the original couldn't be removed. Don't retry (it would copy again); the next list shows both |
 | `OUTCOME_UNKNOWN` | The server didn't say whether the move happened; the panel reloads on the `email_changed` that follows (`refresh`) |
@@ -4608,7 +4879,8 @@ attached) or the message batch on attach (already-finished job). `complete` carr
 
 `stream_id` (unsigned integer) is the stream the reply was delivered on; 0 = none (a user
 message, a research report). It counts per session, so two sessions of one user on the same
-conversation can both have a stream N. `reasoning` (string) carries the reply's reasoning, and is
+conversation can both have a stream N. `reasoning` (string) carries the reply's reasoning, the
+saved reasoning object as JSON text (see Extended Thinking, Saved reasoning), and is
 present only when there is some. `session_id` (unsigned integer, the value the `session`
 frame sends) names the session whose turn wrote the row. It is present if and only if a non-job
 session's turn wrote the row (a typed or spoken WebUI message and its reply, a job result
@@ -4630,6 +4902,95 @@ A reply the user stopped while it streamed (flag `stopped_replies_saved`) carrie
 `stopped: true`, and `text` is what was saved of it. The sender adopts it like any reply and
 replaces its bubble's text with `text`: the bubble may hold a little more (text drawn after the
 saved point) or tags the saved row doesn't.
+
+An assistant row whose saved text links conversations its user may open carries
+`conversation_refs` (flag `conversation_refs`; see Conversation links) in every copy, whatever
+wrote the row; only a WebUI reply shown as text keeps a link the model wrote. The client that streamed the reply
+adds its controls when this frame arrives: the list exists only once the reply is saved.
+
+#### Conversation links
+
+A reply can point the user to one of their past conversations with a Markdown link whose target
+is `conversation:ID`, or `conversation:ID#MSG` to open it at a message. The model is taught the
+form only on a WebUI turn whose reply is shown, not spoken.
+
+The daemon checks the links of every text a model writes before it is saved, on every surface: a
+reply, and what the model says before a tool call. A reply that isn't shown as text keeps none:
+one spoken (the local microphone, a satellite, a WebUI turn with speech on) or sent to a messaging
+channel is saved with every link as its words, and its speech, made from the stream, says only the
+words. So is a background job's reply, which may be posted to a messaging channel's conversation.
+A link refused to its words that leaves another link around it gets that one checked too, so the
+saved text holds only checked links. The grammar it reads
+is exact: `[WORDS](conversation:ID)` or `[WORDS](conversation:ID#MSG)`, the scheme in lowercase,
+`ID` and `MSG` 1 to 18 digits with no leading zero, `)` right after the last digit, `WORDS` 1 to
+200 bytes on one line (brackets inside balanced), not an image (`![`), not in a code span or a
+fenced block. For each such link:
+
+| The link | Saved as |
+|---|---|
+| Its conversation is the user's, exists and isn't private; `MSG`, if any, is one of its shown rows | written |
+| As above, but `MSG` is not a shown row of that conversation | `[WORDS](conversation:ID)` |
+| Its conversation is another user's, missing or private; or the turn has no user | `WORDS` |
+| A ninth or later distinct (`ID`, `MSG`) pair in the reply | `WORDS` |
+
+A `[` or `]` after an odd number of backslashes is escaped: it neither opens nor closes the words.
+Anything else (another case of the scheme, a sign, letters, a space or title or query after the
+id, percent-encoding, an autolink, a reference-style link, angle brackets) isn't read as a link
+and is saved as written.
+
+`conversation_refs` lists what an assistant row's saved text links, checked again whenever the row
+is sent (a load, and every `message_appended`), so a conversation since deleted, made private or
+given to another user is left out (its link stays in the text):
+
+```json
+"conversation_refs": [
+   { "conversation_id": 1234, "title": "Garden plans", "words": "the garden plans chat" },
+   { "conversation_id": 1234, "msg_id": 5012, "title": "Garden plans",
+     "words": "where we picked the tomatoes" },
+   { "conversation_id": 1300, "title": "" }
+]
+```
+
+- One entry per distinct (`conversation_id`, `msg_id`) pair, in the order the text first links
+  it; at most 8. Absent when there are none.
+- `msg_id` is present when the link names a message. It was checked when the reply was saved,
+  not when it is sent.
+- `title` is the conversation's title now, possibly `""`: control characters (C0, DEL, C1), bidi
+  embeddings, overrides and isolates, zero-width space, word joiner and BOM removed (a run of
+  white space becomes one space, none at either end), cut to 120 bytes on a character with `...`
+  after.
+- `words` is the link's words, what the reply wrote between the brackets, as plain text: cleaned
+  as `title` is, and with inline Markdown markers out (every `*` and backtick, and a `_` at either
+  end of a word; one inside a word stays), white space collapsed to one space and trimmed, at most
+  200 bytes. When two links name one target, the first link's words. Absent when nothing is left.
+
+What a client does with them:
+
+- Any link whose scheme is `conversation`, in any case and any Markdown form (inline, autolink,
+  reference-style, with a title, in angle brackets), shows as its words, never as a link the
+  browser or the system can follow. Copying the reply or exporting it yields the words, not the
+  link.
+- An "open conversation" control is offered only for an entry of that row's
+  `conversation_refs`, built from the list (and the client's own Markdown parse), never from
+  anything found in the rendered text, which a reply can fill with HTML that survives
+  sanitizing. The controls are a list under the reply, one item per entry, in the list's order
+  (the order of first appearance in the text).
+- An item's label is the entry's `words`, and its `title` (the client's own words when it is
+  `""`) is always shown beside them, with whether it opens the whole conversation or at a
+  message: never the words alone, so words that misdescribe their target show the mismatch.
+  Without `words`, the title is the label. All of it set as text and isolated for direction.
+- Two entries for one conversation differ by `msg_id` (one may have none); the "at a message"
+  of one and the words of each tell them apart.
+- Opening is `load_conversation` with `conversation_id`. `msg_id` is only a scroll anchor once
+  that conversation is shown, never a fetch or a request of its own; when that row isn't shown,
+  the client scrolls to the next shown one. An open the daemon refuses (the conversation gone or
+  made private since) leaves the current view as it was.
+- The list is as of when the row was sent: a later rename or deletion is not sent again for rows
+  already shown; a reload gets the current list.
+- Without the flag, or for a link with no entry: words only.
+
+`get_memory_fact_source_response` messages and exports carry no `conversation_refs`: their text
+keeps its links, shown as words.
 
 ### Background-Job List Frames (Phase 2)
 
@@ -5220,6 +5581,21 @@ End of thinking block.
    }
 }
 ```
+
+#### Saved reasoning
+A reply's reasoning is saved with its row, for a client that did not see it stream (a reload,
+another tab):
+```json
+{ "provider": "claude", "content": "Let me consider...", "tokens": 812, "duration_ms": 3250 }
+```
+- `provider`: which provider produced it (`claude`, `openai`, `gemini`, `openrouter`, `local`).
+- `content`: the reasoning text; absent when the provider sent none.
+- `tokens`: the reasoning token count; absent when the provider reported none.
+- `duration_ms` (integer, milliseconds): how long the model call reasoned, measured by the
+  daemon over the span a live client times from `thinking_start` to `thinking_end`; with several
+  reasoning blocks in one call, their lengths summed. Absent when there is no `content`, or no
+  reasoning block ended (a reply stopped mid-reasoning), and on rows saved before it existed.
+  Older rows a client saved itself may carry `duration` (seconds, as a string) instead.
 
 #### `reasoning_summary`
 OpenAI o-series reasoning token summary (content not available).
@@ -6043,7 +6419,7 @@ Satellites also receive the same streaming messages as WebUI clients:
 | `list_memory_batches` | `list_memory_batches_response` |
 | `undo_memory_batch` | `undo_memory_batch_response` (when the worker ends) |
 | `keep_memory_op` | `keep_memory_op_response` (when the worker ends) |
-| `export_memories` | `export_memories_response` |
+| `export_memories` (retired) | `export_memories_response` (an error: reload the page) |
 | `import_memories` (retired) | `import_memories_response` (an error: reload the page) |
 | `contacts_list` | `contacts_list_response` |
 | `contacts_search` | `contacts_search_response` |

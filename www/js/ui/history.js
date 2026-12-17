@@ -184,6 +184,7 @@
       if (typeof DawnJobsActivity !== 'undefined') {
          DawnJobsActivity.onConversationSwitch();
       }
+      if (window.DawnConversationChip) DawnConversationChip.activeChanged(id);
    }
 
    /**
@@ -676,6 +677,7 @@
 
    function handleLoadConversationResponse(payload) {
       if (!payload.success) {
+         if (window.DawnConversationChip && DawnConversationChip.loadFailed()) return;
          if (typeof DawnToast !== 'undefined') {
             DawnToast.show(payload.error || 'Failed to load conversation', 'error');
          }
@@ -854,6 +856,8 @@
                if (notes && typeof DawnToolPills !== 'undefined') {
                   if (notes.prose.trim()) {
                      await DawnTranscript.addEntry(msg.role, notes.prose, msg.reasoning);
+                     // The await yielded: the rows below may be another view's by now.
+                     if (renderToken !== historyState.loadRenderToken) return;
                   }
                   DawnToolPills.renderReloadGroup(notes.items);
                   tagEntries(entryStart, msg.created_at, msg.id);
@@ -869,6 +873,7 @@
                   // reasoning-only iteration has empty content but still has reasoning to show.
                   if ((msg.content && msg.content.trim()) || msg.reasoning) {
                      await DawnTranscript.addEntry(msg.role, msg.content || '', msg.reasoning);
+                     if (renderToken !== historyState.loadRenderToken) return;
                   }
                   // Living tool pills: one group per tool_calls message (per-iteration split,
                   // matching the live per-iteration groups). Pair each call to its result by
@@ -897,6 +902,9 @@
                      DawnToolPills.renderReloadGroup(items);
                   }
                   tagEntries(entryStart, msg.created_at, msg.id);
+                  if (window.DawnConversationChip) {
+                     DawnConversationChip.attachToRow(msg.id, msg.conversation_refs);
+                  }
                   continue;
                }
 
@@ -907,7 +915,11 @@
                   undefined,
                   msg.email_ref
                );
+               if (renderToken !== historyState.loadRenderToken) return;
                tagEntries(entryStart, msg.created_at, msg.id);
+               if (window.DawnConversationChip) {
+                  DawnConversationChip.attachToRow(msg.id, msg.conversation_refs);
+               }
                if (msg.stopped) {
                   DawnTranscript.markStopped(
                      transcript.querySelector(
@@ -935,6 +947,10 @@
 
             // Scroll to bottom after all messages loaded
             transcript.scrollTop = transcript.scrollHeight;
+            // A conversation link opened this load: its message, once rendered.
+            if (renderToken === historyState.loadRenderToken && window.DawnConversationChip) {
+               DawnConversationChip.rendered(payload.conversation_id);
+            }
          })();
 
          // If debug mode is on (persisted across refreshes), (re-)request the System Prompt
@@ -1012,6 +1028,7 @@
       if (deletedId) {
          historyState.generatingConvIds.delete(String(deletedId));
          historyState.unreadConvIds.delete(String(deletedId));
+         if (window.DawnConversationChip) DawnConversationChip.deleted(deletedId);
       }
 
       // If we deleted the active conversation, start fresh
@@ -2015,6 +2032,7 @@
     */
    function startNewChat() {
       setActiveConversationId(null);
+      historyState.loadRenderToken++; // a load still drawing stops: its rows aren't this chat's
       historyState.pendingMessages = [];
       historyState.creatingConversation = false;
       loadedContextGuard = null;

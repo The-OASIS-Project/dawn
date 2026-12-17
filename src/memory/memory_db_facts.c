@@ -127,9 +127,13 @@ int memory_db_internal_fact_insert_locked(int user_id,
    if (id_out)
       *id_out = 0;
 
-   /* The fact, its keyword-index entry and its source commit together (a
-    * savepoint nests inside a caller's transaction). */
-   const bool sp = sqlite3_exec(s_db.db, "SAVEPOINT fact_create", NULL, NULL, NULL) == SQLITE_OK;
+   /* The fact, its keyword-index entry and its source commit together.  In a
+    * caller's transaction a savepoint adds nothing (a failed insert is undone
+    * by its own statement, and the index and source writes that follow never
+    * undo the fact), and each one makes the keyword index flush a segment, so
+    * one is taken only when there is no transaction to commit them together. */
+   const bool sp = sqlite3_get_autocommit(s_db.db) &&
+                   sqlite3_exec(s_db.db, "SAVEPOINT fact_create", NULL, NULL, NULL) == SQLITE_OK;
 
    sqlite3_stmt *stmt = s_db.stmt_memory_fact_create;
    sqlite3_reset(stmt);
@@ -146,6 +150,23 @@ int memory_db_internal_fact_insert_locked(int user_id,
       sqlite3_bind_int64(stmt, 12, row->expires_at);
    } else {
       sqlite3_bind_null(stmt, 12);
+   }
+   if (row->subject_entity_id > 0) {
+      sqlite3_bind_int64(stmt, 13, row->subject_entity_id);
+   } else {
+      sqlite3_bind_null(stmt, 13);
+   }
+   if (row->superseded_by > 0) {
+      sqlite3_bind_int64(stmt, 14, row->superseded_by);
+      sqlite3_bind_int(stmt, 15, row->superseded_kind);
+   } else {
+      sqlite3_bind_null(stmt, 14);
+      sqlite3_bind_int(stmt, 15, 0);
+   }
+   if (row->superseded_by > 0 && row->superseded_at > 0) {
+      sqlite3_bind_int64(stmt, 16, row->superseded_at);
+   } else {
+      sqlite3_bind_null(stmt, 16);
    }
 
    int rc = sqlite3_step(stmt);
@@ -997,7 +1018,7 @@ static char *fact_delete_text(int64_t fact_id, int user_id) {
 /* The fact's relations and the entities they name, in the caller's
  * savepoint: noted (fact_delete_entities), then deleted or moved on.  The
  * sqlite3_step result. */
-static int fact_delete_relations_locked(int user_id, int64_t fact_id) {
+static int fact_delete_relations_locked(int user_id, int64_t fact_id, bool all_relations) {
    /* The relations the fact stated go with it: fact_id is ON DELETE SET NULL,
     * and an edge left with no fact behind it keeps bringing back what was
     * forgotten (graph retrieval, per-turn context).  So do the entities only
@@ -1019,7 +1040,8 @@ static int fact_delete_relations_locked(int user_id, int64_t fact_id) {
    /* A relation another conversation also taught stays: moved to the fact this
     * one was merged into, which says the same (a replaced value's newer fact
     * doesn't), or left with no fact.  "Another" is any conversation but this
-    * fact's and those of the facts it was merged into. */
+    * fact's and those of the facts it was merged into.  Unless the user is
+    * withdrawing what the fact said (@p all_relations): then every one goes. */
    if (rc == SQLITE_DONE) {
       rc = memory_db_internal_exec_locked(
           "WITH RECURSIVE up(id, depth) AS (SELECT ?2, 0 UNION SELECT f.superseded_by, "
@@ -1030,9 +1052,9 @@ static int fact_delete_relations_locked(int user_id, int64_t fact_id) {
           "id FROM up) UNION SELECT source_conversation_id FROM memory_facts WHERE id IN (SELECT "
           "id FROM up) AND source_conversation_id IS NOT NULL) "
           "DELETE FROM memory_relations WHERE user_id = ?1 AND fact_id = ?2 "
-          "AND " MEMORY_ROW_TAUGHT_ONLY_BY("memory_relations", "memory_relation_sources",
-                                           "relation_id", "(SELECT c FROM src)"),
-          user_id, fact_id, 0);
+          "AND (?3 OR " MEMORY_ROW_TAUGHT_ONLY_BY("memory_relations", "memory_relation_sources",
+                                                  "relation_id", "(SELECT c FROM src)") ")",
+          user_id, fact_id, all_relations);
    }
    if (rc == SQLITE_DONE) {
       rc = memory_db_internal_exec_locked(
@@ -1064,6 +1086,7 @@ static int fact_delete_entities_locked(int user_id, int64_t fact_id, int *gone_o
 int memory_db_internal_fact_delete_locked(int user_id,
                                           int64_t fact_id,
                                           const char *stems,
+                                          bool all_relations,
                                           int *entities_gone,
                                           bool *deleted) {
    *entities_gone = 0;
@@ -1073,7 +1096,7 @@ int memory_db_internal_fact_delete_locked(int user_id,
       return MEMORY_DB_FAILURE;
    }
    (void)memory_db_internal_fts5_delete_fact_locked(fact_id, stems);
-   int rc = fact_delete_relations_locked(user_id, fact_id);
+   int rc = fact_delete_relations_locked(user_id, fact_id, all_relations);
    if (rc == SQLITE_DONE) {
       sqlite3_stmt *stmt = s_db.stmt_memory_fact_delete;
       sqlite3_reset(stmt);
@@ -1117,8 +1140,8 @@ int memory_db_fact_delete(int64_t fact_id, int user_id) {
    AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
    int ents_gone = 0;
    bool deleted = false;
-   const int rc = memory_db_internal_fact_delete_locked(user_id, fact_id, fact_stems, &ents_gone,
-                                                        &deleted);
+   const int rc = memory_db_internal_fact_delete_locked(user_id, fact_id, fact_stems, false,
+                                                        &ents_gone, &deleted);
    AUTH_DB_UNLOCK();
 
    if (rc != MEMORY_DB_SUCCESS) {
@@ -1470,8 +1493,8 @@ static int prune_delete(int user_id,
       for (int i = pos; ok && i < end; i++) {
          int gone = 0;
          bool was = false;
-         ok = memory_db_internal_fact_delete_locked(user_id, ids[i], stems[i], &gone, &was) ==
-              MEMORY_DB_SUCCESS;
+         ok = memory_db_internal_fact_delete_locked(user_id, ids[i], stems[i], false, &gone,
+                                                    &was) == MEMORY_DB_SUCCESS;
          chunk_deleted += was;
          chunk_gone += gone;
       }
@@ -1559,8 +1582,9 @@ int memory_db_fact_prune_stale(int user_id, int stale_days, float min_confidence
 }
 
 /* v58 (C3): hard-delete facts whose expiry passed more than @p retention_days
- * ago — the "hard phase" of fact ephemerality.  The retrieval guard already
- * hides them (soft phase) the moment expires_at < now; this reclaims the row
+ * ago — the "hard phase" of fact ephemerality.  With [memory] expire_enabled on,
+ * the retrieval guard already hides them (soft phase) the moment expires_at <
+ * now, and the nightly pass calls this; it reclaims the row
  * after the recoverable window.  retention_days = 0 collapses to hard-expire on
  * the reference date (cutoff == now). */
 int memory_db_fact_prune_expired(int user_id, int retention_days, int *count_out) {
@@ -1996,9 +2020,13 @@ int memory_db_fact_users_needing_backfill(int expected_dims,
     * lifetime. */
    sqlite3_stmt *stmt = NULL;
    int rc = sqlite3_prepare_v2(s_db.db,
-                               "SELECT DISTINCT user_id FROM memory_facts "
+                               "SELECT user_id FROM memory_facts "
                                "WHERE superseded_by IS NULL AND fact_text != '' AND user_id > ?1 "
-                               "AND (embedding IS NULL OR length(embedding)/4 != ?2) "
+                               "AND (embedding IS NULL OR length(embedding)/4 != ?2) UNION "
+                               "SELECT user_id FROM memory_summaries WHERE user_id > ?1 AND "
+                               "summary != '' AND (embedding IS NULL OR length(embedding)/4 != ?2) "
+                               "UNION SELECT user_id FROM memory_entities WHERE user_id > ?1 AND "
+                               "name != '' AND (embedding IS NULL OR length(embedding)/4 != ?2) "
                                "ORDER BY 1 LIMIT ?3",
                                -1, &stmt, NULL);
    if (rc != SQLITE_OK) {

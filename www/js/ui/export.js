@@ -337,7 +337,13 @@
             const roleLabel = escapeHtml(isUser ? 'You' : aiName);
             const roleClass = isUser ? 'user' : 'assistant';
             const time = formatTime(msg.timestamp);
-            const content = markdownToHtml(msg.content);
+            // A link into another conversation means nothing outside DAWN: its
+            // words, by the same rule a copied message uses.
+            const content = markdownToHtml(
+               typeof DawnFormat !== 'undefined' && DawnFormat.conversationLinksAsWords
+                  ? DawnFormat.conversationLinksAsWords(msg.content)
+                  : msg.content
+            );
 
             return `      <div class="msg ${roleClass}">
          <div class="msg-header">

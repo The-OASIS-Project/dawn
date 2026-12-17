@@ -28,6 +28,7 @@
 
 #include "tools/mcp_bridge_schema.h"
 #include "tools/mcp_client.h"
+#include "tools/tool_registry.h" /* tool_action_kind_t */
 
 /*
  * Lifecycle FSM lives in mcp_client (see mcp_client.h). The bridge owns the
@@ -71,6 +72,7 @@ void mcp_bridge_shutdown(void);
  *
  * @param dangerous If true, register with TOOL_CAP_DANGEROUS and gate invocation
  *                  on admin (the cbm mutating-tool denylist, sec-M1).
+ * @param kind      The tool's kind of action (mcp_bridge_tool_kind).
  * @param max_result_chars The tool's own result size hint (its
  *                  `_meta["anthropic/maxResultSizeChars"]`, capped at
  *                  MCP_BRIDGE_MAX_RESULT_CHARS); 0 for none.
@@ -83,7 +85,16 @@ int mcp_bridge_register_tool(mcp_client_t *client,
                              const char *description,
                              mcp_param_set_t *params,
                              bool dangerous,
+                             tool_action_kind_t kind,
                              size_t max_result_chars);
+
+/**
+ * @brief An upstream tool's kind of action.  cbm's mutating tools act; on the
+ *        server under alias "cbm", its known lookups read and any other tool
+ *        acts; on another server, every tool fetches when the operator declared
+ *        it read_only ([[mcp.server]] capabilities) and acts otherwise.
+ */
+tool_action_kind_t mcp_bridge_tool_kind(const char *alias, const char *upstream, bool read_only);
 
 struct json_object;
 

@@ -16,8 +16,9 @@
  * under the GPLv3 (or any later version) or any future licenses chosen by
  * the project author(s).
  *
- * Embedding backfill: embeds facts that were stored without an embedding
- * (bulk imports, or an inline embed that failed), one per-user request queue
+ * Embedding backfill: embeds facts, summaries and entities that were stored
+ * without an embedding (bulk imports, or an inline embed that failed), one
+ * per-user request queue
  * drained by a single worker, an all-users sweep at startup / after a
  * model-change re-index / after an embed failure.
  */
@@ -36,6 +37,7 @@
 #include "logging.h"
 #include "memory/memory_db.h"
 #include "memory/memory_db_embeddings.h"
+#include "memory/memory_db_entities.h"
 #include "memory/memory_embeddings.h"
 #include "memory/memory_embeddings_internal.h"
 #include "memory/memory_types.h"
@@ -47,6 +49,7 @@
  * an embed or a DB call). */
 #define BACKFILL_QUEUE_MAX 32
 #define BACKFILL_BATCH 50                  /* facts listed per page */
+#define BACKFILL_SUMMARY_BATCH 16          /* summaries listed per page (2 KB each) */
 #define BACKFILL_MAX_CONSEC_FAIL 3         /* consecutive failures that trigger an engine probe */
 #define BACKFILL_RETRY_DELAY_SEC 300       /* first re-sweep after the engine failed */
 #define BACKFILL_RETRY_DELAY_MAX_SEC 3600  /* backoff ceiling while it stays down */
@@ -128,17 +131,126 @@ static bool backfill_engine_probe_ok(void) {
           dims > 0 && dims == embedding_engine_dims();
 }
 
+/* One pass's failures: after BACKFILL_MAX_CONSEC_FAIL in a row the engine is
+ * probed, as for facts. */
+typedef struct {
+   int consec_fail;
+   bool engine_down;
+   int embedded;
+   int failed;
+} backfill_pass_t;
+
+static void backfill_note(backfill_pass_t *p, bool ok) {
+   if (ok) {
+      p->embedded++;
+      p->consec_fail = 0;
+   } else {
+      p->failed++;
+      if (++p->consec_fail >= BACKFILL_MAX_CONSEC_FAIL) {
+         if (backfill_engine_probe_ok()) {
+            p->consec_fail = 0; /* the rows are bad, not the engine */
+         } else {
+            p->engine_down = true;
+         }
+      }
+   }
+   usleep(BACKFILL_EMBED_THROTTLE_USEC);
+}
+
+/* Summaries of @p user_id without an embedding, paged by id as facts are. */
+static void backfill_summaries(int user_id, int dims, backfill_pass_t *p) {
+   int64_t ids[BACKFILL_SUMMARY_BATCH];
+   char(*texts)[MEMORY_SUMMARY_MAX] = malloc(sizeof(*texts) * BACKFILL_SUMMARY_BATCH);
+   int64_t cursor = 0;
+   while (texts && !p->engine_down && !atomic_load(&s_backfill_shutdown)) {
+      int count = 0;
+      if (memory_db_summary_list_without_embedding(user_id, dims, cursor, ids, texts,
+                                                   BACKFILL_SUMMARY_BATCH,
+                                                   &count) != MEMORY_DB_SUCCESS ||
+          count <= 0) {
+         break;
+      }
+      for (int i = 0; i < count && !p->engine_down && !atomic_load(&s_backfill_shutdown); i++) {
+         cursor = ids[i];
+         backfill_note(p, memory_embeddings_embed_and_store_summary(user_id, ids[i], texts[i]) ==
+                              SUCCESS);
+      }
+   }
+   free(texts);
+}
+
+/* Entities of @p user_id without an embedding, paged by id. */
+static void backfill_entities(int user_id, int dims, backfill_pass_t *p) {
+   int64_t ids[BACKFILL_BATCH];
+   char names[BACKFILL_BATCH][MEMORY_ENTITY_NAME_MAX];
+   int64_t cursor = 0;
+   while (!p->engine_down && !atomic_load(&s_backfill_shutdown)) {
+      int count = 0;
+      if (memory_db_entity_list_without_embedding(user_id, dims, cursor, ids, names, BACKFILL_BATCH,
+                                                  &count) != MEMORY_DB_SUCCESS ||
+          count <= 0) {
+         break;
+      }
+      for (int i = 0; i < count && !p->engine_down && !atomic_load(&s_backfill_shutdown); i++) {
+         cursor = ids[i];
+         backfill_note(p, memory_embeddings_embed_and_store_entity(ids[i], user_id, names[i]) ==
+                              SUCCESS);
+      }
+   }
+}
+
+/* Facts of @p user_id without an embedding, paged by id.  Newly embedded facts
+ * reach semantic search when the fact cache reloads: done periodically, not
+ * per page, so a long pass doesn't keep a warm cache cold. */
+static void backfill_facts(int user_id, int dims, backfill_pass_t *p) {
+   int64_t cursor = 0;
+   bool cache_stale = false; /* facts embedded since the cache last refreshed */
+   time_t cache_refreshed = time(NULL);
+   while (!p->engine_down && !atomic_load(&s_backfill_shutdown)) {
+      int64_t ids[BACKFILL_BATCH];
+      char texts[BACKFILL_BATCH][512];
+      int count = 0;
+      if (memory_db_fact_list_without_embedding(user_id, cursor, dims, ids, texts, BACKFILL_BATCH,
+                                                &count) != MEMORY_DB_SUCCESS ||
+          count <= 0) {
+         break;
+      }
+      const int before = p->embedded;
+      for (int i = 0; i < count && !p->engine_down && !atomic_load(&s_backfill_shutdown); i++) {
+         cursor = ids[i];
+         backfill_note(p,
+                       memory_embeddings_embed_and_store_ex(user_id, ids[i], texts[i], true) == 0);
+      }
+      if (p->embedded > before) {
+         cache_stale = true;
+         atomic_store(&s_retry_delay_sec, BACKFILL_RETRY_DELAY_SEC);
+      }
+      if (cache_stale && time(NULL) - cache_refreshed >= BACKFILL_CACHE_REFRESH_SEC) {
+         memory_embeddings_invalidate_cache_for_user(user_id);
+         cache_stale = false;
+         cache_refreshed = time(NULL);
+      }
+   }
+   if (p->engine_down) {
+      OLOG_WARNING("memory_embeddings: backfill user=%d stopped: embedding engine not responding",
+                   user_id);
+   }
+   if (cache_stale) {
+      memory_embeddings_invalidate_cache_for_user(user_id);
+   }
+}
+
 /**
  * Embed every fact of @p user_id that has no embedding (or one of the wrong
- * dimension).
+ * dimension), then its summaries and entities.
  *
- * Pages by fact id, so a fact that can't be embedded is stepped over rather than
- * re-listed; the pass always terminates.  After BACKFILL_MAX_CONSEC_FAIL
+ * Each kind pages by id, so a row that can't be embedded is stepped over rather
+ * than re-listed; the pass always terminates.  After BACKFILL_MAX_CONSEC_FAIL
  * consecutive failures the engine is probed with a known-good string: if the
  * probe fails too the engine is down and the pass ends (the rest waits for the
- * next request); if it succeeds the failures belong to those facts, which are
- * skipped, and the pass continues.  So a handful of bad facts can never block
- * the facts after them.  The fact cache is marked stale once per page.
+ * next request); if it succeeds the failures belong to those rows, which are
+ * skipped, and the pass continues.  So a handful of bad rows can never block
+ * the rows after them.
  */
 static void backfill_user(int user_id) {
    pthread_mutex_lock(&s_backfill_mutex);
@@ -152,78 +264,26 @@ static void backfill_user(int user_id) {
    pthread_mutex_unlock(&s_backfill_mutex);
 
    const int dims = embedding_engine_dims();
-   int64_t cursor = 0;
-   int total_embedded = 0;
-   int total_failed = 0;
-   int consec_fail = 0;
-   bool engine_down = false;
-   bool cache_stale = false; /* facts embedded since the cache last refreshed */
-   time_t cache_refreshed = time(NULL);
-
-   while (!atomic_load(&s_backfill_shutdown)) {
-      int64_t ids[BACKFILL_BATCH];
-      char texts[BACKFILL_BATCH][512];
-
-      int count = 0;
-      if (memory_db_fact_list_without_embedding(user_id, cursor, dims, ids, texts, BACKFILL_BATCH,
-                                                &count) != MEMORY_DB_SUCCESS) {
-         break;
-      }
-      if (count <= 0)
-         break;
-
-      int page_embedded = 0;
-      for (int i = 0; i < count && !engine_down; i++) {
-         if (atomic_load(&s_backfill_shutdown))
-            break;
-         cursor = ids[i];
-
-         if (memory_embeddings_embed_and_store_ex(user_id, ids[i], texts[i], true) == 0) {
-            page_embedded++;
-            consec_fail = 0;
-         } else {
-            total_failed++;
-            if (++consec_fail >= BACKFILL_MAX_CONSEC_FAIL) {
-               if (backfill_engine_probe_ok()) {
-                  consec_fail = 0; /* the facts are bad, not the engine */
-               } else {
-                  engine_down = true;
-               }
-            }
-         }
-
-         usleep(BACKFILL_EMBED_THROTTLE_USEC);
-      }
-      if (page_embedded > 0) {
-         total_embedded += page_embedded;
-         cache_stale = true;
-         atomic_store(&s_retry_delay_sec, BACKFILL_RETRY_DELAY_SEC);
-      }
-      /* Newly embedded facts reach semantic search when the cache reloads; do
-       * that periodically, not per page, so a long pass doesn't keep a warm
-       * cache cold. */
-      if (cache_stale && time(NULL) - cache_refreshed >= BACKFILL_CACHE_REFRESH_SEC) {
-         memory_embeddings_invalidate_cache_for_user(user_id);
-         cache_stale = false;
-         cache_refreshed = time(NULL);
-      }
-      if (engine_down) {
-         OLOG_WARNING("memory_embeddings: backfill user=%d stopped: embedding engine not "
-                      "responding",
-                      user_id);
-         break;
-      }
+   backfill_pass_t facts = { 0 };
+   backfill_facts(user_id, dims, &facts);
+   backfill_pass_t others = { .engine_down = facts.engine_down };
+   backfill_summaries(user_id, dims, &others);
+   const int summaries = others.embedded;
+   backfill_entities(user_id, dims, &others);
+   if (others.embedded > 0) {
+      atomic_store(&s_retry_delay_sec, BACKFILL_RETRY_DELAY_SEC);
    }
-
-   if (cache_stale) {
-      memory_embeddings_invalidate_cache_for_user(user_id);
-   }
-   if (engine_down) {
+   if (others.engine_down) {
       memory_embed_backfill_schedule_retry(); /* the rest wait for the engine */
    }
-   if (total_embedded > 0 || total_failed > 0) {
+   if (facts.embedded > 0 || facts.failed > 0) {
       OLOG_INFO("memory_embeddings: backfill user=%d embedded %d facts, %d failed", user_id,
-                total_embedded, total_failed);
+                facts.embedded, facts.failed);
+   }
+   if (others.embedded > 0 || others.failed > 0) {
+      OLOG_INFO("memory_embeddings: backfill user=%d embedded %d summaries and %d entities, "
+                "%d failed",
+                user_id, summaries, others.embedded - summaries, others.failed);
    }
 }
 

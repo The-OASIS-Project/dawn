@@ -183,9 +183,9 @@ static int parse_relations(struct json_object *fact, int user_id, memory_candida
        * single-day event (a bare date resolves to UTC midnight), and the range
        * is inclusive downstream. */
       if (cr->valid_from != 0 && cr->valid_to != 0 && cr->valid_to < cr->valid_from) {
-         OLOG_WARNING("memory_extraction: dropping inverted validity range for "
-                      "(%s, %s, %s): [%ld..%ld]",
-                      subj, pred, obj, (long)cr->valid_from, (long)cr->valid_to);
+         OLOG_WARNING("memory_extraction: dropping a relation's inverted validity range "
+                      "[%ld..%ld]",
+                      (long)cr->valid_from, (long)cr->valid_to);
          cr->valid_from = 0;
          cr->valid_to = 0;
       }
@@ -194,13 +194,22 @@ static int parse_relations(struct json_object *fact, int user_id, memory_candida
    return SUCCESS;
 }
 
+const char *memory_candidates_entity_type(const char *type) {
+   static const char *const k_types[] = { "person", "pet", "place", "org", "thing", NULL };
+   for (int t = 0; type && k_types[t]; t++) {
+      if (strcmp(type, k_types[t]) == 0) {
+         return k_types[t];
+      }
+   }
+   return "thing";
+}
+
 static int parse_entities(struct json_object *root, memory_candidates_t *out) {
    struct json_object *arr = NULL;
    if (!json_object_object_get_ex(root, "entities", &arr) ||
        !json_object_is_type(arr, json_type_array)) {
       return SUCCESS;
    }
-   static const char *const k_types[] = { "person", "pet", "place", "org", "thing", NULL };
    const int count = (int)json_object_array_length(arr);
    for (int i = 0; i < count; i++) {
       struct json_object *entity = json_object_array_get_idx(arr, i);
@@ -209,16 +218,12 @@ static int parse_entities(struct json_object *root, memory_candidates_t *out) {
       if (!name || !type) {
          continue;
       }
-      bool valid = false;
-      for (int t = 0; k_types[t]; t++) {
-         valid = valid || strcmp(type, k_types[t]) == 0;
-      }
       if (grow((void **)&out->entities, &out->entity_cap, out->n_entities, 1,
                sizeof(*out->entities)) != SUCCESS) {
          return FAILURE;
       }
       out->entities[out->n_entities].name = name;
-      out->entities[out->n_entities].type = valid ? type : "thing";
+      out->entities[out->n_entities].type = memory_candidates_entity_type(type);
       out->n_entities++;
    }
    return SUCCESS;
@@ -435,12 +440,12 @@ static int64_t map_find(const memory_store_t *st, const char *canonical) {
    return 0;
 }
 
-static void fresh_add(memory_store_t *st, int64_t id, const char *name) {
+static void fresh_add(memory_store_t *st, int64_t id) {
    if (st->fresh_count < STORE_ENTITY_MAX) {
       st->fresh[st->fresh_count++] = id;
    } else {
-      OLOG_WARNING("memory_extraction: fresh-entity array full (max %d), '%s' not tracked",
-                   STORE_ENTITY_MAX, name);
+      OLOG_WARNING("memory_extraction: fresh-entity array full (max %d), entity %lld not tracked",
+                   STORE_ENTITY_MAX, (long long)id);
    }
 }
 
@@ -461,14 +466,14 @@ void memory_store_entities(memory_store_t *st, const memory_candidates_t *c) {
           eid == 0) {
          continue;
       }
-      OLOG_INFO("memory_extraction: entity: %s (%s) id=%ld %s", ent_name, ent_type, (long)eid,
+      OLOG_INFO("memory_extraction: entity %lld type=%s %s", (long long)eid, ent_type,
                 was_created ? "[new]" : "[updated]");
 
       if (was_created && memory_embeddings_available()) {
          memory_embeddings_embed_and_store_entity(eid, st->user_id, ent_name);
       }
       if (was_created) {
-         fresh_add(st, eid, ent_name);
+         fresh_add(st, eid);
       }
 
       /* The user's own entity: promoted when its name is the user's real name
@@ -500,8 +505,8 @@ void memory_store_entities(memory_store_t *st, const memory_candidates_t *c) {
       if (st->entity_count < STORE_ENTITY_MAX) {
          map_add(st, canonical, eid);
       } else {
-         OLOG_WARNING("memory_extraction: entity map full (max %d), skipping '%s'",
-                      STORE_ENTITY_MAX, ent_name);
+         OLOG_WARNING("memory_extraction: entity map full (max %d), skipping entity %lld",
+                      STORE_ENTITY_MAX, (long long)eid);
       }
    }
 }
@@ -559,7 +564,6 @@ static void store_relation(memory_store_t *st,
                            const memory_candidate_rel_t *r,
                            int64_t fact_id,
                            const char *fact_id_origin,
-                           const char *text,
                            const memory_provenance_t *prov,
                            memory_store_result_t *out) {
    const char *canon_pred = r->canon;
@@ -585,10 +589,8 @@ static void store_relation(memory_store_t *st,
    memory_fact_t fact_check;
    if (memory_db_fact_get(fact_id, st->user_id, &fact_check) != MEMORY_DB_SUCCESS) {
       OLOG_WARNING("memory_extraction: fact_id=%lld vanished before relation "
-                   "store (subj=%s pred=%s obj=%s) — relation not stored "
-                   "[diag origin=%s conv=%lld fact_text='%.80s']",
-                   (long long)fact_id, r->subject, canon_pred, r->object, fact_id_origin,
-                   prov ? (long long)prov->conv_id : -1L, text);
+                   "store — relation not stored [diag origin=%s conv=%lld]",
+                   (long long)fact_id, fact_id_origin, prov ? (long long)prov->conv_id : -1L);
       return;
    }
 
@@ -628,12 +630,33 @@ static void store_relation(memory_store_t *st,
          st->stated[st->stated_count++].value = copy;
       }
    }
-   if (r->valid_from || r->valid_to) {
-      OLOG_INFO("memory_extraction: relation: (%s, %s, %s) valid [%ld..%ld]", r->subject,
-                canon_pred, r->object, (long)r->valid_from, (long)r->valid_to);
+   /* A custom predicate is the model's words: its length only. */
+   char pred[48];
+   if (memory_predicate_is_standard(canon_pred)) {
+      snprintf(pred, sizeof(pred), "%s", canon_pred);
    } else {
-      OLOG_INFO("memory_extraction: relation: (%s, %s, %s)", r->subject, canon_pred, r->object);
+      snprintf(pred, sizeof(pred), "custom (%zu bytes)", strlen(canon_pred));
    }
+   char obj[48];
+   if (r_obj_id > 0) {
+      snprintf(obj, sizeof(obj), "#%lld", (long long)r_obj_id);
+   } else {
+      snprintf(obj, sizeof(obj), "value (%zu bytes)", r->object ? strlen(r->object) : 0);
+   }
+   OLOG_INFO("memory_extraction: relation %lld: #%lld %s %s valid [%ld..%ld] [%s]",
+             (long long)rel_id, (long long)r_subj_id, pred, obj, (long)r->valid_from,
+             (long)r->valid_to, rel_id > 0 ? (created ? "new" : "known") : "failed");
+   OLOG_DEBUG("memory_extraction: relation %lld: (%s, %s, %s)", (long long)rel_id, r->subject,
+              canon_pred, r->object);
+}
+
+/* A new fact by id and size; its words only in a build that defines DEBUG. */
+static void log_stored(int64_t fact_id, const char *text) {
+   if (fact_id <= 0) {
+      return; /* the failed insert logged its own error */
+   }
+   OLOG_INFO("memory_extraction: stored fact %lld (%zu bytes)", (long long)fact_id, strlen(text));
+   OLOG_DEBUG("memory_extraction: fact %lld: %s", (long long)fact_id, text);
 }
 
 /* Store @p text as a new fact, or find the stored fact it says again (opts->same_as,
@@ -671,7 +694,7 @@ static const char *store_fact_row(memory_store_t *st,
          return "hash_match";
       }
       memory_store_reinforce(st, repeat_id, c->told, prov);
-      OLOG_INFO("memory_extraction: repeat of fact_id=%lld: %s", (long long)repeat_id, text);
+      OLOG_INFO("memory_extraction: repeat of fact %lld", (long long)repeat_id);
       return "hash_match";
    }
    float own[MAX_EMBEDDING_DIMS];
@@ -698,16 +721,16 @@ static const char *store_fact_row(memory_store_t *st,
          if (!(opts && opts->keep_exact)) {
             memory_store_reinforce(st, matched_id, false, prov);
          }
-         OLOG_INFO("memory_extraction: paraphrase merged into fact_id=%lld "
-                   "score=%.3f: %s",
-                   (long long)matched_id, (double)score, text);
+         OLOG_INFO("memory_extraction: paraphrase merged into fact %lld score=%.3f",
+                   (long long)matched_id, (double)score);
+         OLOG_DEBUG("memory_extraction: paraphrase of fact %lld: %s", (long long)matched_id, text);
          out->fact_id = matched_id;
          out->reused = true;
          return "paraphrase_match";
       }
       memory_db_fact_create_at(st->user_id, text, c->confidence, source, prov, st->created_at,
                                &out->fact_id);
-      OLOG_INFO("memory_extraction: stored fact: %s", text);
+      log_stored(out->fact_id, text);
       if (out->fact_id > 0) {
          memory_embeddings_store_precomputed(st->user_id, out->fact_id, vec, dims);
       }
@@ -717,7 +740,7 @@ static const char *store_fact_row(memory_store_t *st,
     * covered by the embedding backfill. */
    memory_db_fact_create_at(st->user_id, text, c->confidence, source, prov, st->created_at,
                             &out->fact_id);
-   OLOG_INFO("memory_extraction: stored fact: %s", text);
+   log_stored(out->fact_id, text);
    if (out->fact_id > 0 && vec) {
       memory_embeddings_store_precomputed(st->user_id, out->fact_id, vec, dims);
    } else if (out->fact_id > 0 && memory_embeddings_available()) {
@@ -762,8 +785,9 @@ int memory_store_candidate(memory_store_t *st,
                            !outside_is_tainted(seen.outside);
    /* Expiry the extraction model attached, for a new fact and a stored one
     * said again alike (a transient fact is often stored first by `remember`
-    * and then restated): only ever set, never cleared. */
-   if (g_config.memory.expire_enabled && !onto_clean) {
+    * and then restated): only ever set, never cleared, and kept whether or not
+    * [memory] expire_enabled hides it. */
+   if (!onto_clean) {
       const int64_t ref = (cand->expires_at && *cand->expires_at)
                               ? iso8601_parse_date_utc(cand->expires_at)
                               : 0;
@@ -771,9 +795,9 @@ int memory_store_candidate(memory_store_t *st,
          const int64_t cutoff = ref + (int64_t)g_config.memory.expire_grace_days * 86400;
          memory_db_fact_set_expires_at(out->fact_id, st->user_id, cutoff);
          OLOG_INFO("memory_extraction: fact %lld set expires_at=%ld "
-                   "(ref=%s + grace=%dd, origin=%s): %s",
-                   (long long)out->fact_id, (long)cutoff, cand->expires_at,
-                   g_config.memory.expire_grace_days, origin, text);
+                   "(grace=%dd, origin=%s)",
+                   (long long)out->fact_id, (long)cutoff, g_config.memory.expire_grace_days,
+                   origin);
       }
    }
 
@@ -793,15 +817,15 @@ int memory_store_candidate(memory_store_t *st,
    } else if (!keeps_subject) {
       st->facts_null_subject++;
       OLOG_WARNING("memory_extraction: fact %lld stored with NULL subject_entity_id "
-                   "(subject_text='%s')",
-                   (long long)out->fact_id, cand->subject ? cand->subject : "(missing)");
+                   "(subject %s)",
+                   (long long)out->fact_id,
+                   cand->subject && *cand->subject ? "unresolved" : "missing");
    }
 
    if (!(opts && opts->no_relations)) {
       for (int r = 0; r < cand->n_rels; r++) {
          if (!c->rels[cand->first_rel + r].dropped) {
-            store_relation(st, &c->rels[cand->first_rel + r], out->fact_id, origin, text, prov,
-                           out);
+            store_relation(st, &c->rels[cand->first_rel + r], out->fact_id, origin, prov, out);
          }
       }
    }
@@ -903,8 +927,8 @@ int64_t memory_extraction_store_summary(int user_id,
 #ifdef ENABLE_WEBUI
             webui_broadcast_conversation_renamed(user_id, conversation_id, safe_title);
 #endif
-            OLOG_INFO("memory_extraction: auto-titled conversation %lld: %s",
-                      (long long)conversation_id, safe_title);
+            OLOG_INFO("memory_extraction: auto-titled conversation %lld",
+                      (long long)conversation_id);
          }
       }
    }

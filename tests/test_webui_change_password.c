@@ -75,6 +75,10 @@ int music_queue_db_delete_user(int user_id) {
    return 0;
 }
 
+void memory_export_saved_remove(int user_id) {
+   (void)user_id;
+}
+
 void session_withdraw_forgotten_async(int user_id, bool memory_bodies) {
    (void)user_id;
    (void)memory_bodies;

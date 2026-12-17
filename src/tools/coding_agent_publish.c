@@ -774,8 +774,9 @@ char *coding_publish_propose(struct json_object *details,
    } else if (pr) {
       strbuf_appendf(&sb,
                      " The pull request is titled \"%s\" (the job's name); its description is "
-                     "the agent's summary, shown below: read it to the user too, since it will "
-                     "be public.",
+                     "the agent's report to the user, not one written for the pull request, "
+                     "shown below: read it to the user too, since it will be public, and offer "
+                     "to write a proper title and description before publishing.",
                      title);
    }
    strbuf_appendf(

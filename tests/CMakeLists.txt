@@ -172,6 +172,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v110.c
     ${SRC_ROOT}/src/auth/auth_db_messages.c
     ${SRC_ROOT}/src/auth/auth_db_conv_prefix.c
+    ${SRC_ROOT}/src/auth/auth_db_conv_refs.c
     ${SRC_ROOT}/src/auth/auth_db_focus_handles.c
     ${SRC_ROOT}/src/auth/auth_db_tool_results.c
     ${SRC_ROOT}/src/auth/auth_db_storage.c
@@ -646,6 +647,8 @@ if(DAWN_ENABLE_EMAIL_TOOL)
       SOURCES  test_email_mime.c
                ${SRC_ROOT}/src/tools/email_mime.c
                ${SRC_ROOT}/src/tools/email_display.c
+               ${SRC_ROOT}/src/tools/email_parse.c
+               ${SRC_ROOT}/src/tools/email_reply.c
                ${SRC_ROOT}/src/tools/gmail_parts.c
                ${SRC_ROOT}/src/tools/html_parser.c
                ${SRC_ROOT}/src/tools/html_hidden.c
@@ -663,6 +666,7 @@ if(DAWN_ENABLE_EMAIL_TOOL)
                ${SRC_ROOT}/src/tools/gmail_batch.c
                ${SRC_ROOT}/src/tools/email_mime.c
                ${SRC_ROOT}/src/tools/email_display.c
+               ${SRC_ROOT}/src/tools/email_parse.c
                ${SRC_ROOT}/src/tools/gmail_parts.c
                ${SRC_ROOT}/src/tools/html_parser.c
                ${SRC_ROOT}/src/tools/html_hidden.c
@@ -725,6 +729,14 @@ dawn_add_unit_test(test_pending_slots
 
 dawn_add_unit_test(test_email_parse
    SOURCES test_email_parse.c
+           ${SRC_ROOT}/src/tools/email_parse.c
+   LIBS    unity
+   LABEL   ci)
+
+# Replies that thread: msg-ids, the References chain, "Re:", the quote, headers.
+dawn_add_unit_test(test_email_reply
+   SOURCES test_email_reply.c
+           ${SRC_ROOT}/src/tools/email_reply.c
            ${SRC_ROOT}/src/tools/email_parse.c
    LIBS    unity
    LABEL   ci)
@@ -1535,8 +1547,38 @@ dawn_add_unit_test(test_focus_dominant_token
 dawn_add_unit_test(test_recall_format
    SOURCES test_recall_format.c
            ${SRC_ROOT}/src/tools/recall_format.c
+           ${SRC_ROOT}/src/memory/memory_summary_pointer.c
            ${SRC_ROOT}/src/core/strbuf.c
    LIBS    dawn_common unity pthread
+   LABEL   ci)
+
+# Conversation links in a reply: the parse, the rewrite, the title clean.
+dawn_add_unit_test(test_conv_refs
+   SOURCES test_conv_refs.c
+           ${SRC_ROOT}/src/core/conv_refs.c
+   LIBS    dawn_common unity
+   LABEL   ci)
+
+# Conversation links on a real auth_db: checked at save (through the
+# finaliser), listed at send.
+dawn_add_unit_test(test_conv_refs_check
+   SOURCES test_conv_refs_check.c
+           ${SRC_ROOT}/src/core/conv_refs.c
+           ${SRC_ROOT}/src/core/conv_refs_check.c
+           ${SRC_ROOT}/src/core/llm_response_finalize.c
+           ${SRC_ROOT}/src/core/text_filter.c
+           ${SRC_ROOT}/src/llm/llm_context_text.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# context_expand on a real auth_db: rows capped, not the span of ids; framed
+# when the conversation read outside text.
+dawn_add_unit_test(test_context_expand
+   SOURCES test_context_expand.c
+           ${SRC_ROOT}/src/tools/context_expand_tool.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
 
 # Memory-citation <cited> tokenizer + two-set validation (Option B).  Links the
@@ -2071,7 +2113,29 @@ dawn_add_unit_test(test_strbuf
    LABEL   ci)
 
 dawn_add_unit_test(test_memory_provenance
-   SOURCES test_memory_provenance.c test_memory_provenance_stub.c
+   SOURCES test_memory_provenance.c test_memory_provenance_fixture.c test_memory_provenance_stub.c
+           ${SRC_ROOT}/src/auth/auth_db_migrations_v110.c
+           ${SRC_ROOT}/src/memory/memory_forgotten.c
+           ${SRC_ROOT}/src/memory/memory_db.c
+           ${SRC_ROOT}/src/memory/memory_db_forget.c
+           ${SRC_ROOT}/src/memory/memory_db_consolidation.c
+           ${SRC_ROOT}/src/memory/memory_db_facts.c
+           ${SRC_ROOT}/src/memory/memory_db_facts_restore.c
+           ${SRC_ROOT}/src/memory/memory_db_fact_settle.c
+           ${SRC_ROOT}/src/memory/memory_db_summaries.c
+           ${SRC_ROOT}/src/memory/memory_db_prefs.c
+           ${SRC_ROOT}/src/memory/memory_db_entities.c
+           ${SRC_ROOT}/src/auth/auth_db_ids.c
+           ${SRC_ROOT}/src/memory/memory_db_relations.c
+           ${SRC_ROOT}/src/memory/memory_db_provenance.c
+           ${SRC_ROOT}/src/memory/memory_similarity.c
+           ${SRC_ROOT}/src/memory/memory_bm25.c
+           ${SRC_ROOT}/src/memory/memory_stem.c
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+dawn_add_unit_test(test_memory_forget
+   SOURCES test_memory_forget.c test_memory_provenance_fixture.c test_memory_provenance_stub.c
            ${SRC_ROOT}/src/auth/auth_db_migrations_v110.c
            ${SRC_ROOT}/src/memory/memory_forgotten.c
            ${SRC_ROOT}/src/memory/memory_db.c
@@ -3024,6 +3088,7 @@ dawn_add_unit_test(bench_retrieval
            # Memory-pipeline mode TUs (dormant unless --memory-pipeline is passed)
            ${AUTH_DB_SOURCES}
            ${SRC_ROOT}/src/memory/memory_callback.c
+           ${SRC_ROOT}/src/memory/memory_summary_pointer.c
            ${SRC_ROOT}/src/memory/memory_callback_restore.c
            ${SRC_ROOT}/src/memory/memory_callback_forget.c
            ${SRC_ROOT}/src/memory/memory_db_facts_restore.c
@@ -3168,6 +3233,7 @@ dawn_add_unit_test(test_memory_remember
            # Memory-pipeline mode TUs (dormant unless --memory-pipeline is passed)
            ${AUTH_DB_SOURCES}
            ${SRC_ROOT}/src/memory/memory_callback.c
+           ${SRC_ROOT}/src/memory/memory_summary_pointer.c
            ${SRC_ROOT}/src/memory/memory_callback_restore.c
            ${SRC_ROOT}/src/memory/memory_callback_forget.c
            ${SRC_ROOT}/src/memory/memory_db_facts_restore.c
@@ -3298,6 +3364,7 @@ dawn_add_unit_test(test_memory_supersede_kinds
            # Memory-pipeline mode TUs (dormant unless --memory-pipeline is passed)
            ${AUTH_DB_SOURCES}
            ${SRC_ROOT}/src/memory/memory_callback.c
+           ${SRC_ROOT}/src/memory/memory_summary_pointer.c
            ${SRC_ROOT}/src/memory/memory_callback_restore.c
            ${SRC_ROOT}/src/memory/memory_callback_forget.c
            ${SRC_ROOT}/src/memory/memory_db_facts_restore.c
@@ -3432,6 +3499,7 @@ set(MEMORY_CONSOLIDATE_TEST_SOURCES
     ${SRC_ROOT}/src/memory/memory_embed_openai.c
     ${AUTH_DB_SOURCES}
     ${SRC_ROOT}/src/memory/memory_callback.c
+    ${SRC_ROOT}/src/memory/memory_summary_pointer.c
     ${SRC_ROOT}/src/memory/memory_callback_restore.c
     ${SRC_ROOT}/src/memory/memory_callback_forget.c
     ${SRC_ROOT}/src/memory/memory_db_facts_restore.c
@@ -3550,14 +3618,107 @@ dawn_add_unit_test(test_memory_consolidate
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# The memory store's insert helpers on a real schema: every column each writes,
+# insert-if-missing conflicts, the public creates unchanged, the alias-link core.
+dawn_add_unit_test(test_memory_db_insert
+   SOURCES test_memory_db_insert.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES}
+   LABEL   ci)
+
+# Memory lists that stop at a cap: an entity's relations best attested first,
+# and the memory tool's 'recent' saying when its window holds more.
+dawn_add_unit_test(test_memory_list_limits
+   SOURCES test_memory_list_limits.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES}
+   LABEL   ci)
+
 # The memory import on a real schema: the merge rule, forget records, the
 # filter's tag, field bounds, pasted text, and rows as the create path writes them.
 dawn_add_unit_test(test_memory_import
    SOURCES test_memory_import.c test_memory_consolidate_stub.c
            ${MEMORY_CONSOLIDATE_TEST_SOURCES}
            ${SRC_ROOT}/src/memory/memory_import.c
+           ${SRC_ROOT}/src/memory/memory_import_parse.c
+           ${SRC_ROOT}/src/memory/memory_import_parse_v2.c
+           ${SRC_ROOT}/src/memory/memory_import_plan.c
+           ${SRC_ROOT}/src/memory/memory_import_report.c
            ${SRC_ROOT}/src/memory/memory_db_import.c
+           ${SRC_ROOT}/src/memory/memory_db_import_graph.c
+           ${SRC_ROOT}/src/memory/memory_db_export.c
+           ${SRC_ROOT}/src/memory/memory_db_replace.c
            ${SRC_ROOT}/src/memory/memory_export.c
+           ${SRC_ROOT}/src/memory/memory_export_saved.c
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# A complete (version 2) memory file imported: every kind of row, the same file
+# twice adding nothing, preview equal to commit, history, aliases, the user's
+# own entity, relations, summaries, contacts, the trust switch, foreign ids;
+# the embedding backfill's summary and entity listers; note glosses made again.
+dawn_add_unit_test(test_memory_import_v2
+   SOURCES test_memory_import_v2.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+           ${SRC_ROOT}/src/memory/memory_import.c
+           ${SRC_ROOT}/src/memory/memory_import_parse.c
+           ${SRC_ROOT}/src/memory/memory_import_parse_v2.c
+           ${SRC_ROOT}/src/memory/memory_import_plan.c
+           ${SRC_ROOT}/src/memory/memory_import_report.c
+           ${SRC_ROOT}/src/memory/memory_db_import.c
+           ${SRC_ROOT}/src/memory/memory_db_import_graph.c
+           ${SRC_ROOT}/src/memory/memory_db_export.c
+           ${SRC_ROOT}/src/memory/memory_db_replace.c
+           ${SRC_ROOT}/src/memory/memory_export.c
+           ${SRC_ROOT}/src/memory/memory_export_saved.c
+           ${SRC_ROOT}/src/memory/memory_note_bridge.c
+           ${SRC_ROOT}/src/tools/document_note_glosses.c
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# The complete memory export: a store with every kind of row round-trips
+# through an empty user; the same file into its store adds nothing and a second
+# export is the same bytes; every column of the memory tables classified.
+dawn_add_unit_test(test_memory_export_v2
+   SOURCES test_memory_export_v2.c memory_export_fixture.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+           ${SRC_ROOT}/src/memory/memory_import.c
+           ${SRC_ROOT}/src/memory/memory_import_parse.c
+           ${SRC_ROOT}/src/memory/memory_import_parse_v2.c
+           ${SRC_ROOT}/src/memory/memory_import_plan.c
+           ${SRC_ROOT}/src/memory/memory_import_report.c
+           ${SRC_ROOT}/src/memory/memory_db_import.c
+           ${SRC_ROOT}/src/memory/memory_db_import_graph.c
+           ${SRC_ROOT}/src/memory/memory_db_export.c
+           ${SRC_ROOT}/src/memory/memory_db_replace.c
+           ${SRC_ROOT}/src/memory/memory_export.c
+           ${SRC_ROOT}/src/memory/memory_export_saved.c
+   LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
+           unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# Replace: a version 2 file in place of the user's memory in one transaction,
+# the copy of what was there it saves and puts back, what the delete keeps and
+# removes, the copies' sweep.
+dawn_add_unit_test(test_memory_replace
+   SOURCES test_memory_replace.c memory_export_fixture.c test_memory_consolidate_stub.c
+           ${MEMORY_CONSOLIDATE_TEST_SOURCES}
+           ${SRC_ROOT}/src/memory/memory_import.c
+           ${SRC_ROOT}/src/memory/memory_import_parse.c
+           ${SRC_ROOT}/src/memory/memory_import_parse_v2.c
+           ${SRC_ROOT}/src/memory/memory_import_plan.c
+           ${SRC_ROOT}/src/memory/memory_import_report.c
+           ${SRC_ROOT}/src/memory/memory_db_import.c
+           ${SRC_ROOT}/src/memory/memory_db_import_graph.c
+           ${SRC_ROOT}/src/memory/memory_db_export.c
+           ${SRC_ROOT}/src/memory/memory_db_replace.c
+           ${SRC_ROOT}/src/memory/memory_export.c
+           ${SRC_ROOT}/src/memory/memory_export_saved.c
+           ${SRC_ROOT}/src/memory/memory_forget.c
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}
    LABEL   ci)
@@ -3766,6 +3927,11 @@ add_dependencies(test_memory_supersede_kinds models_toml_builtin)
 add_dependencies(test_memory_consolidate models_toml_builtin)
 add_dependencies(test_memory_consolidation_db models_toml_builtin)
 add_dependencies(test_memory_import models_toml_builtin)
+add_dependencies(test_memory_import_v2 models_toml_builtin)
+add_dependencies(test_memory_export_v2 models_toml_builtin)
+add_dependencies(test_memory_replace models_toml_builtin)
+add_dependencies(test_memory_db_insert models_toml_builtin)
+add_dependencies(test_memory_list_limits models_toml_builtin)
 add_dependencies(test_memory_extraction_run models_toml_builtin)
 if(ENABLE_WEBUI)
    add_dependencies(test_webui_memory_batches models_toml_builtin)

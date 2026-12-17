@@ -12,6 +12,87 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-15 — MCP servers: `capabilities = "read_only"` now takes effect
+
+**What changed.** A `[[mcp.server]]` entry's `capabilities` setting was read but did nothing:
+every MCP tool counted as one that acts, so background jobs could call none of them. Now the
+tools of a server set to `"read_only"` count as lookups, which background jobs may call.
+`"dangerous"`, the default, is unchanged. The cbm code-graph server is not affected by the
+setting: DAWN knows its tools, so its lookups are open to jobs whatever it says.
+
+**What you need to do.** If you set `capabilities = "read_only"` on a server other than cbm
+whose tools can change something, set it to `"dangerous"` and restart: background jobs can
+now call that server's tools.
+
+---
+
+## 2026-12-11 — Memory export: make a new backup
+
+**What changed.** The memory panel's Export now downloads a complete file: entities, facts with
+their history, preferences, conversation summaries, relations (past ones too) and contacts. Files
+exported before this version hold only current facts, preferences and entities with their
+current relations; importing one can't bring back entity links, relation history, summaries or
+contacts, because they aren't in it.
+
+**What you need to do.** After upgrading, export your memory again (Memory panel, Export, DAWN
+JSON) and keep that file as your backup in place of any older one. Reload any open DAWN tabs
+first: a tab opened before the upgrade answers Export with "This page is out of date. Reload it
+to export memories." The file now comes as an ordinary browser download
+(`dawn-memory-YYYY-MM-DD.json`), and it works while the live connection is down as long as you
+are logged in.
+
+---
+
+## 2026-12-10 — Agent gateway: Copilot reviews the pull requests it opens
+
+**What changed.** The agent gateway can ask GitHub's Copilot to review each pull request it opens,
+per repo.
+
+**What you need to do.** Re-run the gateway's installer
+(`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`), then add
+`copilot_review = true` to the `dawn` `[[repos]]` entry in
+`/usr/local/etc/agent-gateway/agent-gateway.toml` (the installer keeps your copy) and restart the
+gateway. Leave it out for a repo without Copilot code review.
+
+---
+
+## 2026-12-10 — Agent gateway: coding agents run the repo's review
+
+**What changed.** A coding agent now runs the repo's own review procedure
+(`.claude/skills/review/SKILL.md`) before it reports, with the review agents from a repo you name.
+
+**What you need to do.** Re-run the gateway's installer:
+`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`. Then, for the review agents,
+add to `/usr/local/etc/agent-gateway/agent-gateway.toml` (the installer keeps your copy; skip
+the `[[repos]]` block if atlas is already listed) and restart the gateway:
+
+```toml
+[[repos]]
+name = "atlas"
+url = "https://github.com/The-OASIS-Project/atlas.git"
+base = "main"
+
+[reviewers]
+agents = { repo = "atlas", path = "claude-agents" }
+```
+
+Without `[reviewers]` the procedure still runs, but its review agents aren't there. A review adds
+several agent runs to a task: a task budget that was tight may need raising.
+
+---
+
+## 2026-12-10 — Agent gateway: pull requests follow the repo's template
+
+**What changed.** The agent gateway now writes a task's pull request to the repo's own
+`.github/pull_request_template.md` when it has one (DAWN does now), and the turn that writes it
+tells the agent it has no tools, with a second turn if it tries one anyway.
+
+**What you need to do.** Re-run the gateway's installer so it runs the new code:
+`cd services/agent-gateway && sudo UV=$(command -v uv) ./install.sh`. The daily update timer
+updates Claude Code only, not the gateway.
+
+---
+
 ## 2026-12-01 — Music library re-scans once to find album art
 
 **What changed.** The music scanner now finds each local track's album art: the picture

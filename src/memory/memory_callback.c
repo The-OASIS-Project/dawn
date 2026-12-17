@@ -58,6 +58,7 @@
 #include "memory/memory_fact_search.h"
 #include "memory/memory_forget.h" /* MEMORY_FORGET_WAIT_SEC */
 #include "memory/memory_graph.h"
+#include "memory/memory_summary_pointer.h"
 #include "utils/string_utils.h"
 /* SOURCE_DEDUP_CAP / source_dedup_set_t / source_dedup_{seen,add} live in
  * memory_callback_internal.h so the unit tests can exercise them directly. */
@@ -541,9 +542,7 @@ static void append_tool_citation_hint(strbuf_t *sb) {
                   " (comma-separated, no spaces).\n");
 }
 
-/* One fact as search and recent list it: "- [ID:12] (told) text", the word
- * saying how it was learned when there is one. */
-static void append_fact_line(strbuf_t *sb, const memory_fact_t *fact) {
+void memory_append_fact_line(strbuf_t *sb, const memory_fact_t *fact) {
    const char *kind = memory_fact_kind_word(fact);
    if (kind) {
       strbuf_appendf(sb, "- " SURFACED_ID_FMT " (%s) %s\n", (long long)fact->id, kind,
@@ -551,6 +550,13 @@ static void append_fact_line(strbuf_t *sb, const memory_fact_t *fact) {
    } else {
       strbuf_appendf(sb, "- " SURFACED_ID_FMT " %s\n", (long long)fact->id, fact->fact_text);
    }
+}
+
+/* The conversation the calling tool's turn belongs to, 0 outside a turn: a
+ * summary of it says so beside its pointer. */
+static int64_t tool_turn_conversation(void) {
+   session_t *session = session_get_command_context();
+   return session ? session_turn_conversation(session) : 0;
 }
 
 /* as_of_ts (v33): timestamp for relation validity in entity recall (0 = now).
@@ -684,7 +690,7 @@ char *memory_action_search(int user_id,
 
       for (int i = 0; i < fact_count; i++) {
          /* The date stays in fact_text when extraction included it. */
-         append_fact_line(&sb, &facts[i]);
+         memory_append_fact_line(&sb, &facts[i]);
          memory_citation_record_tool_fact_current(facts[i].id);
          if (with_source && fact_conv[i] > 0 && src_count < SOURCE_TOP_FACTS) {
             src_conv[src_count] = fact_conv[i];
@@ -758,9 +764,7 @@ char *memory_action_search(int user_id,
       strbuf_append(&sb, "Conversation summaries:\n");
       /* Topics inline, no time prefix: extraction leads a summary with its
        * date. */
-      for (int i = 0; i < summary_count; i++)
-         strbuf_appendf(&sb, "- %s (Topics: %s)%s\n", summaries[i].summary, summaries[i].topics,
-                        outside_is_tainted(summaries[i].outside) ? MEMORY_OUTSIDE_MARK : "");
+      memory_summary_lines_append(&sb, user_id, summaries, summary_count, tool_turn_conversation());
    }
 
    /* The top facts' evidence first, so relation excerpts below get what is
@@ -823,9 +827,10 @@ char *memory_action_search(int user_id,
  * (memory_action_remember) calls this once per fact; single-fact callers reach it
  * through that dispatcher's non-array fall-through, so behavior is unchanged. */
 /* expires_ref: AI-decided expiry reference date (unix sec) for a transient dated
- * fact, or 0 for durable.  When set and [memory] expire_enabled is on, a fresh
- * fact gets expires_at = expires_ref + grace (v58/C3).  The AI is the judge — we
- * never derive this; it only fires when the model attaches a date. */
+ * fact, or 0 for durable.  When set, a fresh fact gets expires_at = expires_ref
+ * + grace (v58/C3), kept whether or not [memory] expire_enabled hides it.  The
+ * AI is the judge — we never derive this; it only fires when the model attaches
+ * a date. */
 /* Record where a fact a "remember" created (@p created) or restated was learned:
  * the running turn's conversation, so forgetting that conversation forgets what
  * was saved in it too.  A turn whose conversation doesn't exist yet (a voice
@@ -965,9 +970,9 @@ static char *memory_action_remember_single(int user_id,
       /* Failure (cache load / dim mismatch) degrades to no advisory — neighbor_count
        * stays 0, so the cast-away return is intentional, not an unchecked call. */
       (void)memory_embeddings_band_neighbors(user_id, query_vec, query_dims,
-                                             MEMORY_REMEMBER_BAND_LOW, high, neighbor_ids,
+                                             MEMORY_REMEMBER_BAND_LOW, high, NULL, 0, neighbor_ids,
                                              neighbor_scores, MEMORY_BAND_NEIGHBORS_MAX,
-                                             &neighbor_count);
+                                             &neighbor_count, NULL);
    }
 
    /* No duplicates found - store the new fact, then record the conversation it
@@ -991,11 +996,12 @@ static char *memory_action_remember_single(int user_id,
                     "next reply.");
    }
 
-   /* AI-decided expiry (v58/C3): if the model attached a reference date and
-    * expiry is enabled, set expires_at = ref + grace so this transient fact
-    * leaves retrieval after its date.  Durable facts (expires_ref == 0) are
-    * untouched. */
-   if (g_config.memory.expire_enabled && expires_ref > 0) {
+   /* AI-decided expiry (v58/C3): if the model attached a reference date, keep
+    * expires_at = ref + grace.  [memory] expire_enabled decides whether a fact
+    * past it leaves retrieval; the date is kept either way, so turning expiry
+    * on later applies to facts saved meanwhile.  Durable facts (expires_ref ==
+    * 0) are untouched. */
+   if (expires_ref > 0) {
       int64_t cutoff = expires_ref + (int64_t)g_config.memory.expire_grace_days * 86400;
       memory_db_fact_set_expires_at(fact_id, user_id, cutoff);
       OLOG_INFO("memory_callback: remember set expires_at=%ld (ref+grace=%dd) on fact %lld",
@@ -1197,7 +1203,7 @@ static char *memory_action_get(int user_id, const char *value) {
       /* memory_db_fact_get is user-scoped at the SQL layer, so a foreign or
        * absent ID simply misses — no cross-user leak. */
       if (memory_db_fact_get(ids[i], user_id, &fact) == MEMORY_DB_SUCCESS) {
-         append_fact_line(&sb, &fact);
+         memory_append_fact_line(&sb, &fact);
          memory_citation_record_tool_fact_current(ids[i]);
          found++;
       } else if (nf_len < sizeof(nf_ids) - 1) {
@@ -1248,10 +1254,11 @@ static char *memory_action_find_duplicates(int user_id, const char *value) {
          threshold = t;
    }
 
-   memory_dup_cluster_t clusters[MEMORY_DUP_MAX_CLUSTERS];
+   /* One past the cap: whether more clusters exist than are listed. */
+   memory_dup_cluster_t clusters[MEMORY_DUP_MAX_CLUSTERS + 1];
    int cluster_count = 0;
    if (memory_embeddings_find_duplicate_clusters(user_id, threshold, clusters,
-                                                 MEMORY_DUP_MAX_CLUSTERS,
+                                                 MEMORY_DUP_MAX_CLUSTERS + 1,
                                                  &cluster_count) != MEMORY_DB_SUCCESS) {
       return strdup(TOOL_RESULT_ERROR_MARK
                     "Couldn't scan memories for duplicates (embeddings may be unavailable).");
@@ -1264,6 +1271,11 @@ static char *memory_action_find_duplicates(int user_id, const char *value) {
                   "No near-duplicate fact clusters found (similarity >= %.2f). Memory looks clean.",
                   (double)threshold);
       return msg ? msg : strdup("No near-duplicate fact clusters found.");
+   }
+
+   const bool more = cluster_count > MEMORY_DUP_MAX_CLUSTERS;
+   if (more) {
+      cluster_count = MEMORY_DUP_MAX_CLUSTERS;
    }
 
    strbuf_t sb;
@@ -1292,6 +1304,12 @@ static char *memory_action_find_duplicates(int user_id, const char *value) {
             memory_citation_record_tool_fact_current(clusters[c].ids[k]);
          }
       }
+   }
+
+   if (more) {
+      strbuf_append(&sb, "\nMore clusters exist than are listed. Merged facts drop out of the "
+                         "next scan, so run find_duplicates again after merging these; a higher "
+                         "threshold lists only the closest.\n");
    }
 
    if (strbuf_oom(&sb)) {
@@ -1372,9 +1390,13 @@ char *memory_action_recent(int user_id,
     * Total fact-side stack ≈ 31 KB.  Safe on glibc's 8 MB default pthread
     * stack; if MEMORY_RECENT_LIMIT_MAX ever bumps past ~256 (≈150 KB), move
     * these to the heap. */
-   memory_fact_t facts[MEMORY_RECENT_LIMIT_MAX];
+   memory_fact_t facts[MEMORY_RECENT_LIMIT_MAX + 1]; /* one past the limit: whether more exist */
    int fact_count = 0;
-   memory_db_fact_list_window(user_id, since, until, sort_asc, facts, fact_limit, &fact_count);
+   memory_db_fact_list_window(user_id, since, until, sort_asc, facts, fact_limit + 1, &fact_count);
+   const bool more_facts = fact_count > fact_limit;
+   if (more_facts) {
+      fact_count = fact_limit;
+   }
 
    /* See memory_action_search for source_budget clamp rationale. */
    if (source_budget <= 0)
@@ -1412,7 +1434,7 @@ char *memory_action_recent(int user_id,
       }
 
       for (int i = 0; i < fact_count; i++) {
-         append_fact_line(&sb, &facts[i]);
+         memory_append_fact_line(&sb, &facts[i]);
          memory_citation_record_tool_fact_current(facts[i].id);
          if (with_source && fact_conv[i] > 0 && src_count < SOURCE_TOP_FACTS) {
             src_conv[src_count] = fact_conv[i];
@@ -1433,21 +1455,20 @@ char *memory_action_recent(int user_id,
     * fact arrays above the total reaches ~154 KB.  Safe on glibc's 8 MB
     * default pthread stack but bumping MEMORY_RECENT_LIMIT_MAX past ~256
     * would push past 600 KB — move these to the heap if that bump lands. */
-   memory_summary_t summaries[MEMORY_RECENT_LIMIT_MAX];
+   memory_summary_t summaries[MEMORY_RECENT_LIMIT_MAX + 1];
    int summary_count = 0;
-   memory_db_summary_list_window(user_id, since, until, sort_asc, summaries, summary_limit,
+   memory_db_summary_list_window(user_id, since, until, sort_asc, summaries, summary_limit + 1,
                                  &summary_count);
+   const bool more_summaries = summary_count > summary_limit;
+   if (more_summaries) {
+      summary_count = summary_limit;
+   }
 
    if (summary_count > 0) {
       if (strbuf_len(&sb) > 0)
          strbuf_append(&sb, "\n");
       strbuf_append(&sb, sort_asc ? "Oldest conversations:\n" : "Recent conversations:\n");
-      for (int i = 0; i < summary_count; i++) {
-         if (strbuf_appendf(&sb, "- %s (Topics: %s)%s\n", summaries[i].summary, summaries[i].topics,
-                            outside_is_tainted(summaries[i].outside) ? MEMORY_OUTSIDE_MARK : "") <
-             0)
-            break;
-      }
+      memory_summary_lines_append(&sb, user_id, summaries, summary_count, tool_turn_conversation());
    }
 
    /* Time-windowed: no query, so fact_text alone ranks each excerpt. */
@@ -1459,6 +1480,20 @@ char *memory_action_recent(int user_id,
       strbuf_appendf(&sb, "No memories found in the past %s.", period_resolved);
    } else {
       strbuf_appendf(&sb, "\nTotal: %d facts, %d conversations", fact_count, summary_count);
+      if (more_facts || more_summaries) {
+         /* The window holds more than the list shows: how to reach the rest. */
+         strbuf_appendf(&sb, "\nMore %s are in this window than shown. To see them: ",
+                        more_facts && more_summaries ? "facts and conversations"
+                        : more_facts                 ? "facts"
+                                                     : "conversations");
+         if (limit < MEMORY_RECENT_LIMIT_MAX) {
+            strbuf_appendf(&sb, "raise 'limit' (up to %d), ", MEMORY_RECENT_LIMIT_MAX);
+         }
+         strbuf_appendf(&sb,
+                        "narrow the window ('before' to skip the newest, a shorter period to "
+                        "skip the oldest), or sort '%s' to start from the other end.",
+                        sort_asc ? "newest" : "oldest");
+      }
       if (fact_count > 0)
          append_tool_citation_hint(&sb); /* adjacency cite hint, only when [ID:x] facts shown */
    }
@@ -1711,8 +1746,8 @@ static char *memory_action_merge_entities(int user_id, const char *value) {
    } else if (rc == MEMORY_DB_NOT_FOUND) {
       /* Race: entity deleted between lookup and link */
       OLOG_WARNING("memory_callback: merge_entities race — entity vanished between lookup and "
-                   "link (source='%s', target='%s')",
-                   source_name, target_name);
+                   "link (source %lld, target %lld)",
+                   (long long)src_entity.id, (long long)tgt_entity.id);
       return strdup(TOOL_RESULT_ERROR_MARK
                     "Error: one or both entities no longer exist (may have been deleted)");
    } else {
@@ -1840,8 +1875,8 @@ char *memoryCallback(const char *actionName, char *value, int *should_respond) {
       return strdup(TOOL_RESULT_ERROR_MARK "Invalid memory action.");
    }
 
-   OLOG_INFO("memory_callback: action='%s', value='%s', user_id=%d", actionName,
-             value ? value : "(null)", user_id);
+   OLOG_INFO("memory_callback: action='%s' (%zu bytes) user_id=%d", actionName,
+             value ? strlen(value) : 0, user_id);
 
    if (strcmp(actionName, "search") == 0) {
       /* Extract base keywords and optional time_range / as_of /

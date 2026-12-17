@@ -74,7 +74,20 @@
          .replace(/</g, '&lt;')
          .replace(/>/g, '&gt;');
    }
-   function renderLink({ href, title, text }) {
+   // A link into another conversation ("conversation:5", any case) is shown as
+   // its words: the list under the reply opens it, from entries the server
+   // checked.  The browser drops whitespace and controls inside a scheme, so
+   // the test does too.
+   const CONVERSATION_HREF_RE = /^conversation:/i;
+   function isConversationHref(href) {
+      return CONVERSATION_HREF_RE.test(String(href || '').replace(/[\u0000-\u0020]/g, ''));
+   }
+
+   function renderLink(token) {
+      const { href, title, text, tokens } = token;
+      if (isConversationHref(href)) {
+         return tokens ? this.parser.parseInline(tokens) : escapeAttr(text);
+      }
       const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
       return `<a href="${escapeAttr(href)}"${titleAttr} target="_blank" rel="noopener noreferrer">${text}</a>`;
    }
@@ -169,6 +182,102 @@
       return text.replace(CITED_TAG_RE, '').replace(CITED_TAG_CUT_RE, '');
    }
 
+   // Markdown links into a conversation, reduced to their words for a copy:
+   // inline ([words](conversation:5 "t"), [words](<conversation:5>)), autolink
+   // (<conversation:5>), and reference-style ([words][r] with [r]: conversation:5).
+   const CONV_INLINE_RE =
+      /\[((?:[^[\]\\]|\\.|\[[^[\]]*\])*)\]\(\s*<?\s*conversation:[^\s)>]*>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/gi;
+   const CONV_AUTOLINK_RE = /<(conversation:[^\s<>]*)>/gi;
+   const CONV_REF_DEF_RE = /^ {0,3}\[([^\]]+)\]:[ \t]*<?conversation:[^\s>]*>?.*(?:\n|$)/gim;
+   const REF_USE_RE = /\[([^\]]+)\](?:\[([^\]]*)\])?(?![(:[])/g;
+
+   // Code is left as written, as the server leaves it: a fenced block (up to 3
+   // spaces, then 3+ backticks or tildes, closed by a line of the same
+   // character at least as long, or the end) and an inline span (a backtick
+   // run closed by a run of the same length within its paragraph; an
+   // unclosed run is plain text).
+   const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;
+   const BLANK_LINE_RE = /\n[ \t]*\n/;
+   // Private-use characters stand in for code while the links are rewritten.
+   const CODE_MARK_OPEN = '';
+   const CODE_MARK_CLOSE = '';
+   const CODE_MARK_RE = /(\d+)/g;
+
+   function hideInlineCode(prose, codes) {
+      let out = '';
+      let i = 0;
+      while (i < prose.length) {
+         const tick = prose.indexOf('`', i);
+         if (tick === -1) break;
+         let end = tick;
+         while (prose[end] === '`') end++;
+         const run = prose.slice(tick, end);
+         let close = -1;
+         for (let j = prose.indexOf(run, end); j !== -1; j = prose.indexOf(run, j + 1)) {
+            if (prose[j - 1] !== '`' && prose[j + run.length] !== '`') {
+               close = j;
+               break;
+            }
+            while (prose[j + 1] === '`') j++;
+         }
+         if (close === -1 || BLANK_LINE_RE.test(prose.slice(end, close))) {
+            out += prose.slice(i, end);
+            i = end;
+            continue;
+         }
+         out += prose.slice(i, tick) + CODE_MARK_OPEN + codes.length + CODE_MARK_CLOSE;
+         codes.push(prose.slice(tick, close + run.length));
+         i = close + run.length;
+      }
+      return out + prose.slice(i);
+   }
+
+   function hideCode(text, codes) {
+      const lines = text.split(/(?<=\n)/);
+      let out = '';
+      let prose = '';
+      for (let k = 0; k < lines.length; k++) {
+         const open = FENCE_OPEN_RE.exec(lines[k]);
+         if (!open) {
+            prose += lines[k];
+            continue;
+         }
+         const ch = open[1][0];
+         const closeRe = new RegExp('^ {0,3}\\' + ch + '{' + open[1].length + ',}[ \\t\\r]*\\n?$');
+         let block = lines[k];
+         while (++k < lines.length) {
+            block += lines[k];
+            if (closeRe.test(lines[k])) break;
+         }
+         out += hideInlineCode(prose, codes) + CODE_MARK_OPEN + codes.length + CODE_MARK_CLOSE;
+         codes.push(block);
+         prose = '';
+      }
+      return out + hideInlineCode(prose, codes);
+   }
+
+   function conversationLinksAsWords(text) {
+      if (typeof text !== 'string' || !/conversation:/i.test(text)) return text;
+      const codes = [];
+      const hidden = hideCode(text, codes);
+      return linksAsWords(hidden).replace(CODE_MARK_RE, (m, n) =>
+         n < codes.length ? codes[n] : m
+      );
+   }
+
+   function linksAsWords(text) {
+      const labels = new Set();
+      let out = text.replace(CONV_REF_DEF_RE, (m, label) => {
+         labels.add(label.trim().toLowerCase());
+         return '';
+      });
+      out = out.replace(CONV_INLINE_RE, '$1').replace(CONV_AUTOLINK_RE, '$1');
+      if (labels.size === 0) return out;
+      return out.replace(REF_USE_RE, (m, words, label) =>
+         labels.has((label || words).trim().toLowerCase()) ? words : m
+      );
+   }
+
    /**
     * Add a copy-message button to a transcript entry's .text element
     * Copies the raw text (markdown or plain) stored in data-raw-text
@@ -187,7 +296,7 @@
          e.stopPropagation();
          const raw = textEl.getAttribute('data-raw-text') || textEl.textContent;
          try {
-            await copyToClipboard(raw);
+            await copyToClipboard(conversationLinksAsWords(raw));
             btn.innerHTML = ICON_CHECK;
             setTimeout(() => (btn.innerHTML = ICON_CLIPBOARD), 2000);
          } catch (err) {
@@ -272,6 +381,7 @@
       relativeTime: formatRelativeTime,
       addCopyButtons: addCopyButtons,
       addMessageCopyButton: addMessageCopyButton,
+      conversationLinksAsWords: conversationLinksAsWords,
       assistantName: assistantName,
    };
 })(window);

@@ -124,6 +124,16 @@ int memory_db_internal_prune_with_history(int user_id,
    return 0;
 }
 
+/* The user-wide delete removes keyword-index rows through memory_db_facts.c,
+ * which this test doesn't link; it deletes no memories. */
+int memory_db_internal_fts5_delete_fact_locked(int64_t fact_id, const char *fact_stems) {
+   (void)fact_id;
+   (void)fact_stems;
+   fprintf(stderr, "FATAL: memory_db_internal_fts5_delete_fact_locked stub called — admin tests "
+                   "shouldn't delete facts\n");
+   abort();
+}
+
 /* llm_models_toml.c (linked with llm_pricing.c) reads the config search path;
  * the test loads models.toml by name. */
 int config_file_readable(const char *path) {

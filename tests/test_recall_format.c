@@ -22,10 +22,13 @@
  */
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/focus/focus_source.h"
+#include "memory/memory_db_provenance.h"
+#include "memory/memory_summary_pointer.h"
 #include "tools/recall_format.h"
 #include "unity.h"
 
@@ -38,6 +41,23 @@ void memory_citation_record_tool_fact_current(int64_t fact_id) {
 }
 bool memory_citation_enabled(void) {
    return false;
+}
+
+/* The provenance the summaries' read returns: summary id N comes from
+ * conversation N * 10, messages N * 100 to N * 100 + 5; id 0 has none. */
+int memory_db_summaries_get_sources(int user_id,
+                                    const int64_t *ids,
+                                    int n,
+                                    int64_t *conv,
+                                    int64_t *start,
+                                    int64_t *end) {
+   (void)user_id;
+   for (int i = 0; i < n; i++) {
+      conv[i] = ids[i] * 10;
+      start[i] = ids[i] * 100;
+      end[i] = ids[i] * 100 + 5;
+   }
+   return MEMORY_DB_SUCCESS;
 }
 
 void setUp(void) {
@@ -66,7 +86,7 @@ static void free_candidates(focus_candidate_t *arr, int n) {
 static void test_zero_results_is_explicit(void) {
    focus_compose_result_t res;
    memset(&res, 0, sizeof(res));
-   char *out = recall_format_result("project zephyr", &res, NULL, 0);
+   char *out = recall_format_result("project zephyr", &res, NULL, 0, 0);
    TEST_ASSERT_NOT_NULL(out);
    TEST_ASSERT_NOT_NULL(strstr(out, "nothing on file"));
    TEST_ASSERT_NOT_NULL(strstr(out, "project zephyr"));
@@ -85,7 +105,7 @@ static void test_grouping_and_pointers(void) {
    res.candidates = cands;
    res.candidate_count = 4;
 
-   char *out = recall_format_result("open sauce status", &res, NULL, 0);
+   char *out = recall_format_result("open sauce status", &res, NULL, 0, 0);
    TEST_ASSERT_NOT_NULL(out);
 
    /* Section headers present. */
@@ -98,10 +118,11 @@ static void test_grouping_and_pointers(void) {
    TEST_ASSERT_NOT_NULL(strstr(out, "[ID:7858]"));
    TEST_ASSERT_NOT_NULL(strstr(out, "document_read \"spec_v3.pdf\""));
    TEST_ASSERT_NOT_NULL(strstr(out, "calendar"));
-   /* Summary text is shown but gets NO fetch pointer — `memory get` can't
-    * resolve a summary id, so `[ID:42]` must NOT appear. */
+   /* A summary with no source gets no pointer, and never an [ID:x] marker
+    * (`memory get` can't resolve a summary id). */
    TEST_ASSERT_NOT_NULL(strstr(out, "slipping the beta"));
    TEST_ASSERT_NULL(strstr(out, "[ID:42]"));
+   TEST_ASSERT_NULL(strstr(out, "context_expand"));
 
    free(out);
    free_candidates(cands, 4);
@@ -126,7 +147,7 @@ static void test_item_bytes_match_the_printed_line(void) {
       memset(&res, 0, sizeof(res));
       res.candidates = &cands[i];
       res.candidate_count = 1;
-      char *out = recall_format_result("q", &res, NULL, 0);
+      char *out = recall_format_result("q", &res, NULL, 0, 0);
       TEST_ASSERT_NOT_NULL(out);
       const char *line = strstr(out, "  \xE2\x80\xA2 ");
       TEST_ASSERT_NOT_NULL(line);
@@ -138,6 +159,86 @@ static void test_item_bytes_match_the_printed_line(void) {
    free_candidates(cands, 5);
 }
 
+static focus_candidate_t mk_summary(int64_t conv, int64_t start, int64_t end) {
+   focus_candidate_t c = mk("memory_summary", "summary:9", "Talked about the reactor.");
+   c.provenance.conv_id = conv;
+   c.provenance.msg_id_start = start;
+   c.provenance.msg_id_end = end;
+   return c;
+}
+
+/* A summary with a whole source range points to the conversation; the footer
+ * names context_expand only then. */
+static void test_summary_pointer(void) {
+   focus_candidate_t c = mk_summary(1234, 5012, 5240);
+   focus_compose_result_t res = { .candidates = &c, .candidate_count = 1 };
+   char *out = recall_format_result("q", &res, NULL, 0, 0);
+   TEST_ASSERT_NOT_NULL(strstr(out, "Talked about the reactor.   -> context_expand "
+                                    "conversation_id=1234 start_id=5012 end_id=5240\n"));
+   TEST_ASSERT_NOT_NULL(strstr(out, "or context_expand for a past conversation"));
+   TEST_ASSERT_NULL(strstr(out, "this conversation"));
+   free(out);
+   free_candidates(&c, 1);
+}
+
+/* No conversation, or a range missing or half missing: no pointer at all. */
+static void test_summary_pointer_absent(void) {
+   const int64_t cases[][3] = {
+      { 0, 5, 9 }, { 7, 0, 9 }, { 7, 5, 0 }, { 7, 9, 5 }, { -1, 5, 9 },
+   };
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+      focus_candidate_t c = mk_summary(cases[i][0], cases[i][1], cases[i][2]);
+      focus_compose_result_t res = { .candidates = &c, .candidate_count = 1 };
+      char *out = recall_format_result("q", &res, NULL, 0, 0);
+      TEST_ASSERT_NULL(strstr(out, "context_expand"));
+      free(out);
+      free_candidates(&c, 1);
+   }
+}
+
+/* The turn's own conversation says so.  Its bytes are counted exactly, and a
+ * summary of another conversation is counted at that longest form. */
+static void test_summary_pointer_this_conversation(void) {
+   focus_candidate_t c = mk_summary(1234, 5012, 5240);
+   focus_compose_result_t res = { .candidates = &c, .candidate_count = 1 };
+   char *out = recall_format_result("q", &res, NULL, 0, 1234);
+   const char *line = strstr(out, "  \xE2\x80\xA2 ");
+   TEST_ASSERT_NOT_NULL(strstr(line, "end_id=5240 (this conversation)\n"));
+   const int longest = (int)(strchr(line, '\n') + 1 - line);
+   TEST_ASSERT_EQUAL_INT(longest, recall_format_item_bytes(&c));
+   free(out);
+
+   out = recall_format_result("q", &res, NULL, 0, 77);
+   line = strstr(out, "  \xE2\x80\xA2 ");
+   TEST_ASSERT_EQUAL_INT(longest - (int)strlen(" (this conversation)"),
+                         (int)(strchr(line, '\n') + 1 - line));
+   free(out);
+   free_candidates(&c, 1);
+}
+
+/* The memory tool's search and recent print their summaries through this:
+ * each line with its pointer, one provenance read for all of them. */
+static void test_summary_lines_append(void) {
+   memory_summary_t s[2];
+   memset(s, 0, sizeof(s));
+   s[0].id = 3;
+   snprintf(s[0].summary, sizeof(s[0].summary), "Garden plans.");
+   snprintf(s[0].topics, sizeof(s[0].topics), "garden");
+   s[1].id = 0; /* no source */
+   snprintf(s[1].summary, sizeof(s[1].summary), "Old talk.");
+   snprintf(s[1].topics, sizeof(s[1].topics), "misc");
+   s[1].outside = 2;
+   strbuf_t sb;
+   strbuf_init(&sb, 64);
+   memory_summary_lines_append(&sb, 1, s, 2, 30);
+   TEST_ASSERT_EQUAL_STRING(
+       "- Garden plans. (Topics: garden)   -> context_expand conversation_id=30 "
+       "start_id=300 end_id=305 (this conversation)\n"
+       "- Old talk. (Topics: misc) (outside)\n",
+       strbuf_str(&sb));
+   strbuf_free(&sb);
+}
+
 static void test_empty_families_listed(void) {
    focus_candidate_t cands[1];
    cands[0] = mk("memory_fact", "fact:1", "Only a memory fact here.");
@@ -147,7 +248,7 @@ static void test_empty_families_listed(void) {
    res.candidates = cands;
    res.candidate_count = 1;
 
-   char *out = recall_format_result("q", &res, NULL, 0);
+   char *out = recall_format_result("q", &res, NULL, 0, 0);
    TEST_ASSERT_NOT_NULL(out);
    /* Families with no hits are named so absence is legible to the LLM. */
    TEST_ASSERT_NOT_NULL(strstr(out, "Nothing found in:"));
@@ -165,7 +266,7 @@ static void test_null_injected_emits_overlap_note(void) {
    res.candidates = cands;
    res.candidate_count = 1;
 
-   char *out = recall_format_result("q", &res, NULL, 0);
+   char *out = recall_format_result("q", &res, NULL, 0, 0);
    TEST_ASSERT_NOT_NULL(out);
    TEST_ASSERT_NOT_NULL(strstr(out, "in this turn's injected context"));
    free(out);
@@ -182,7 +283,7 @@ static void test_injected_id_is_marked(void) {
    res.candidate_count = 2;
 
    const char *injected[] = { "fact:100" };
-   char *out = recall_format_result("q", &res, injected, 1);
+   char *out = recall_format_result("q", &res, injected, 1, 0);
    TEST_ASSERT_NOT_NULL(out);
    /* The injected one is marked; the count footer reflects it. */
    TEST_ASSERT_NOT_NULL(strstr(out, "already in current context"));
@@ -197,6 +298,10 @@ int main(void) {
    RUN_TEST(test_zero_results_is_explicit);
    RUN_TEST(test_grouping_and_pointers);
    RUN_TEST(test_item_bytes_match_the_printed_line);
+   RUN_TEST(test_summary_pointer);
+   RUN_TEST(test_summary_pointer_absent);
+   RUN_TEST(test_summary_pointer_this_conversation);
+   RUN_TEST(test_summary_lines_append);
    RUN_TEST(test_empty_families_listed);
    RUN_TEST(test_null_injected_emits_overlap_note);
    RUN_TEST(test_injected_id_is_marked);

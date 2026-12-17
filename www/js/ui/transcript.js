@@ -59,14 +59,19 @@
    }
 
    /**
-    * Coerce a persisted reasoning duration to a clean positive numeric string, or '0'.
+    * Coerce a persisted reasoning duration to a clean positive numeric string, or null
+    * when there is none (so no "0s" is shown for a reply whose reasoning wasn't timed).
     * Guards against a malformed/corrupted server-delivered value rendering verbatim.
     * @param {*} d - raw duration from the reasoning field
-    * @returns {string}
+    * @returns {string|null}
     */
    function coerceReasoningDuration(d) {
       const n = parseFloat(d);
-      return Number.isFinite(n) && n > 0 ? String(n) : '0';
+      if (!Number.isFinite(n) || n <= 0) return null;
+      /* One decimal, as the live block shows it; a time that rounds to 0.0
+       * is no time to show. */
+      const shown = n.toFixed(1);
+      return shown === '0.0' ? null : shown;
    }
 
    /**
@@ -706,11 +711,13 @@
          let thinkingData = null;
          let reasoningData = null;
          if (reasoning && typeof reasoning === 'object') {
-            // E3: server-provided structured reasoning ({provider, duration?, content?, tokens?}).
+            // E3: server-provided structured reasoning ({provider, duration_ms?, content?,
+            // tokens?}; older client-saved rows carry duration in seconds instead).
             // Prefer this over inline-marker parsing; markers are the legacy fallback below.
             if (reasoning.content) {
+               const ms = Number(reasoning.duration_ms);
                thinkingData = {
-                  duration: coerceReasoningDuration(reasoning.duration),
+                  duration: coerceReasoningDuration(ms > 0 ? ms / 1000 : reasoning.duration),
                   content: reasoning.content,
                   tokens: reasoning.tokens || 0,
                };

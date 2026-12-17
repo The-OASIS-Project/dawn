@@ -85,7 +85,12 @@ From most to least load-bearing:
    One frame covers the whole result, so a result mixing the user's notes with an upload frames
    the notes too. Another user's shared document is never own. The calendar's reads (`today`,
    `range`, `next`, `search`) go in a `CALENDAR CONTENT` frame, since anyone who shares a calendar
-   or sends an invitation writes event text; its confirmations stay unframed.
+   or sends an invitation writes event text; its confirmations stay unframed. A past
+   conversation read again (`context_expand`) goes in a `CONVERSATION CONTENT` frame when that
+   conversation read outside text, can't be judged (stored before that was recorded), or one of
+   its rows carries DAWN's outside markers (an attached document, a job's result, a device's
+   data): its messages can quote or paraphrase what it read. A conversation known to have read
+   none is the user's and DAWN's words, unframed.
 4. **The neutralizer** (`llm_context_neutralize`): defuses imitations of DAWN's own framing, tags and
    item lines in any text DAWN didn't write; the conversation's secret is masked wherever outside text
    could echo it.
@@ -114,6 +119,46 @@ Layers 1 and 2 hold whatever the model does. Layers 3 to 5 lower the odds that i
   results and the MQTT device-data relay are neutralized but not framed.
 - **Attached documents.** An uploaded document's text goes into the user's message
   (`[ATTACHED DOCUMENT: ...]`, neutralized), not a tool result, and the turn is an ordinary one.
+- **Reading another conversation.** `context_expand` reads any conversation of the user's
+  (ownership checked; a private one only into its own lineage), and a recall or memory result
+  names the source conversation of a summary so the model can. The read is framed when that
+  conversation read outside text, so the turn's memory treats it as outside text, but the turn
+  stays an ordinary one: an action later in it isn't limited, as with "Outside text the user asked
+  for". It reaches nothing the user's own ids didn't already reach (ids are sequential, and
+  `with_source` printed them before). A conversation stored before the kind of outside text was
+  recorded can't be judged, so its read is framed too. A steered turn can read up to 500 rows of
+  any of the user's non-private conversations in one call, where the old limit on the span of ids
+  refused most ranges; sending what it read onward is the gap "Sending data out in a live turn"
+  above, unchanged.
+
+## Conversation links in replies
+
+A reply may link one of the user's conversations, `[words](conversation:ID)`, which the WebUI
+offers as an "open conversation" control. The model writes the link, so steered text could write
+one. What a link can do is decided in code:
+
+- Every text a model writes is checked where it is cleaned for saving (`llm_response_finalize.c`,
+  `conv_refs.c`): a reply, and what the model says before a tool call. A link stays only when its
+  conversation is the turn's user's, exists and isn't private; any other becomes its words, and a
+  turn with no user keeps none. Nothing else about the link is trusted.
+- A reply that isn't shown as text keeps no link at all, checked or not: a spoken one (the local
+  microphone, a satellite, a WebUI turn with speech on) or one sent to a messaging channel is
+  saved with each link as its words. Speech is made from the stream before that, so the text to
+  speech step speaks a `[words](conversation:...)` link as its words; its target is never spoken.
+  A background job's reply keeps none either: its report can be posted to a messaging channel's
+  conversation, and the job's model is never taught the form.
+- Whenever a row is sent (a conversation's load, and every `message_appended`), its links are
+  checked again and the client gets the list it may offer, with each link's words and its
+  conversation's title read from the database. A control shows the words, which are already in
+  the reply, as its description and the title beside them, always: where it goes is DAWN's
+  word, not the model's, so a link whose words misdescribe its target shows the mismatch.
+- A `conversation:` target is no URL: clients never navigate it or hand it to the system. Opening
+  it shows the user their own conversation in their own client; nothing leaves, nothing changes.
+- The form is taught only to a WebUI turn whose reply is shown (`prompt_reply_shown`, the same
+  test the check uses), never to a spoken one, a job or a messaging channel.
+
+Not covered: a model-written `https:` link carrying data out (any reply can hold one today; the
+capability mask's job).
 
 ## The decision rule
 

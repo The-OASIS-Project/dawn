@@ -51,6 +51,7 @@
 #include "logging.h"
 #include "memory/memory_db_internal.h"
 #include "memory/memory_embeddings.h"
+#include "memory/memory_stem.h"
 
 /* =============================================================================
  * Cross-domain helpers exposed to sibling memory_db_*.c TUs.
@@ -146,38 +147,97 @@ void memory_db_internal_build_like_pattern(const char *keywords,
  * Utility Operations
  * ============================================================================= */
 
-int memory_db_delete_user_memories(int user_id) {
+/* Each of the user's facts' keyword-index (FTS5) rows removed, before the
+ * facts go.  The index is contentless: a row can only be removed with the
+ * stems it was made from, made here, under the lock, from the stored text, as
+ * the per-pattern delete does (the stemmer's mutex is a leaf).  The index is
+ * derived (search joins back to the facts, whose ids are never reused), so a
+ * row that isn't there is skipped and one that won't go (stems made by an
+ * older stemmer) is left behind and logged, not a reason to keep the user's
+ * memory.  false only when the database ends the transaction.  Caller holds
+ * the lock and the transaction. */
+static bool delete_user_fact_fts_locked(int user_id) {
+   if (!s_db.stmt_memory_facts_fts_delete) {
+      return true; /* no keyword index on this database */
+   }
+   sqlite3_stmt *st = NULL;
+   sqlite3_stmt *has = NULL;
+   bool ok = sqlite3_prepare_v2(s_db.db,
+                                "SELECT id, fact_text FROM memory_facts WHERE user_id = ?1", -1,
+                                &st, NULL) == SQLITE_OK &&
+             sqlite3_prepare_v2(s_db.db, "SELECT 1 FROM memory_facts_fts WHERE rowid = ?1", -1,
+                                &has, NULL) == SQLITE_OK;
+   if (ok) {
+      sqlite3_bind_int(st, 1, user_id);
+   }
+   char stems[MEMORY_FACT_STEMS_MAX];
+   int left = 0;
+   int rc = SQLITE_DONE;
+   while (ok && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+      const int64_t id = sqlite3_column_int64(st, 0);
+      sqlite3_reset(has);
+      sqlite3_bind_int64(has, 1, id);
+      const bool indexed = sqlite3_step(has) == SQLITE_ROW;
+      sqlite3_reset(has);
+      if (!indexed) {
+         continue;
+      }
+      const unsigned char *text = sqlite3_column_text(st, 1);
+      stems[0] = '\0';
+      (void)memory_stem_string(text ? (const char *)text : "", stems, sizeof(stems));
+      if (memory_db_internal_fts5_delete_fact_locked(id, stems) != 0) {
+         left++;
+         ok = !sqlite3_get_autocommit(s_db.db); /* the transaction is still there */
+      }
+   }
+   sqlite3_finalize(st);
+   sqlite3_finalize(has);
+   if (left > 0) {
+      OLOG_WARNING("memory_db: user %d: %d keyword-index rows left behind", user_id, left);
+   }
+   return ok && rc == SQLITE_DONE;
+}
+
+int memory_db_internal_delete_user_memories_locked(int user_id, unsigned flags) {
    if (user_id <= 0) {
       return MEMORY_DB_FAILURE;
    }
-
-   /* FK-safe order: relations -> entities -> facts -> prefs -> summaries.
-    * Last, "delete all" forgets what was learned so far: every conversation
-    * counts as extracted, so memory recovery doesn't learn it all again (what
-    * is said from now on is extracted as usual), not even by a reextract; the
-    * forgotten-fact records go with the rest.  One transaction: all of it, or
-    * none (a delete whose marks failed would come back). */
-   static const char *const k_steps[] = {
-      "DELETE FROM memory_consolidation_batches WHERE user_id = ?",
-      "DELETE FROM memory_consolidation_ops WHERE user_id = ?",
-      "DELETE FROM memory_relations WHERE user_id = ?",
+   /* FK-safe order.  Facts before entities: each entity's delete looks up the
+    * facts naming it (the foreign key's SET NULL) through
+    * idx_memory_facts_subject_fk; with the user's facts gone first, it finds
+    * none to null out.  Only a database created at schema v47 or later has
+    * this foreign key (an older one got the column without it, and the index
+    * goes unused there). */
+   static const struct {
+      const char *sql;
+      unsigned skip; /* the flag that keeps this step's rows */
+   } k_steps[] = {
+      { "DELETE FROM memory_consolidation_batches WHERE user_id = ?", 0 },
+      { "DELETE FROM memory_consolidation_ops WHERE user_id = ?", 0 },
+      { "DELETE FROM memory_relations WHERE user_id = ?", 0 },
       /* Before the entities: an alias record's target can't be NULL, which is
        * what deleting its entity would set it to. */
-      "DELETE FROM memory_entity_aliases WHERE user_id = ?",
-      "DELETE FROM memory_entities WHERE user_id = ?",
-      "DELETE FROM memory_facts WHERE user_id = ?",
-      "DELETE FROM memory_preferences WHERE user_id = ?",
-      "DELETE FROM memory_summaries WHERE user_id = ?",
-      "DELETE FROM memory_forgotten WHERE user_id = ?",
+      { "DELETE FROM memory_entity_aliases WHERE user_id = ?", 0 },
+      { "DELETE FROM memory_facts WHERE user_id = ?", 0 },
+      /* Contacts and merge proposals go with their entities. */
+      { "DELETE FROM memory_entities WHERE user_id = ?", 0 },
+      { "DELETE FROM memory_preferences WHERE user_id = ?", 0 },
+      { "DELETE FROM memory_summaries WHERE user_id = ?", 0 },
+      { "DELETE FROM memory_forgotten WHERE user_id = ?", MEMORY_DELETE_KEEP_FORGOTTEN },
       // NOLINTNEXTLINE(bugprone-suspicious-missing-comma): one statement split across lines
-      "UPDATE conversations SET " CONV_MARK_EXTRACTED_SET_SQL " WHERE user_id = ?",
+      { "UPDATE conversations SET " CONV_MARK_EXTRACTED_SET_SQL " WHERE user_id = ?",
+        MEMORY_DELETE_KEEP_MARKS },
    };
-
-   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
-   bool ok = auth_db_txn_begin_locked("memory_db: delete_user_memories") == AUTH_DB_SUCCESS;
+   bool ok = delete_user_fact_fts_locked(user_id);
+   if (!ok) {
+      OLOG_ERROR("memory_db: removing user %d's keyword index failed", user_id);
+   }
    for (size_t i = 0; ok && i < sizeof(k_steps) / sizeof(k_steps[0]); i++) {
+      if (flags & k_steps[i].skip) {
+         continue;
+      }
       sqlite3_stmt *stmt = NULL;
-      ok = sqlite3_prepare_v2(s_db.db, k_steps[i], -1, &stmt, NULL) == SQLITE_OK;
+      ok = sqlite3_prepare_v2(s_db.db, k_steps[i].sql, -1, &stmt, NULL) == SQLITE_OK;
       if (ok) {
          sqlite3_bind_int(stmt, 1, user_id);
          ok = sqlite3_step(stmt) == SQLITE_DONE;
@@ -188,6 +248,16 @@ int memory_db_delete_user_memories(int user_id) {
       }
       sqlite3_finalize(stmt);
    }
+   return ok ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
+}
+
+int memory_db_delete_user_memories_ex(int user_id, unsigned flags) {
+   if (user_id <= 0) {
+      return MEMORY_DB_FAILURE;
+   }
+   AUTH_DB_LOCK_OR_RETURN(MEMORY_DB_FAILURE);
+   bool ok = auth_db_txn_begin_locked("memory_db: delete_user_memories") == AUTH_DB_SUCCESS;
+   ok = ok && memory_db_internal_delete_user_memories_locked(user_id, flags) == MEMORY_DB_SUCCESS;
    const bool committed = auth_db_txn_end_locked(ok ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE,
                                                  "memory_db: delete_user_memories") ==
                           AUTH_DB_SUCCESS;
@@ -204,6 +274,15 @@ int memory_db_delete_user_memories(int user_id) {
 
    OLOG_INFO("memory_db: deleted all memories for user %d", user_id);
    return MEMORY_DB_SUCCESS;
+}
+
+int memory_db_delete_user_memories(int user_id) {
+   /* "Delete all" forgets what was learned so far: every conversation counts
+    * as extracted, so memory recovery doesn't learn it all again (what is said
+    * from now on is extracted as usual), not even by a reextract; the
+    * forgotten-fact records go with the rest.  One transaction: all of it, or
+    * none (a delete whose marks failed would come back). */
+   return memory_db_delete_user_memories_ex(user_id, 0);
 }
 
 int memory_db_get_stats(int user_id, memory_stats_t *out_stats) {
@@ -459,16 +538,15 @@ int memory_db_prune_low_confidence(int user_id, float threshold, int *count_out)
    AUTH_DB_LOCK_OR_FAIL();
    sqlite3_stmt *log_stmt = NULL;
    if (sqlite3_prepare_v2(s_db.db,
-                          "SELECT id, fact_text, confidence, source FROM memory_facts "
+                          "SELECT id, confidence, source FROM memory_facts "
                           "WHERE user_id = ? AND confidence < ? AND superseded_by IS NULL",
                           -1, &log_stmt, NULL) == SQLITE_OK) {
       sqlite3_bind_int(log_stmt, 1, user_id);
       sqlite3_bind_double(log_stmt, 2, (double)threshold);
       while (sqlite3_step(log_stmt) == SQLITE_ROW) {
-         OLOG_INFO("memory_decay: pruning fact %ld (%.2f, %s): %.60s",
-                   (long)sqlite3_column_int64(log_stmt, 0), sqlite3_column_double(log_stmt, 2),
-                   (const char *)sqlite3_column_text(log_stmt, 3),
-                   (const char *)sqlite3_column_text(log_stmt, 1));
+         OLOG_INFO("memory_decay: pruning fact %lld (%.2f, %s)",
+                   (long long)sqlite3_column_int64(log_stmt, 0), sqlite3_column_double(log_stmt, 1),
+                   (const char *)sqlite3_column_text(log_stmt, 2));
       }
    }
    sqlite3_finalize(log_stmt);

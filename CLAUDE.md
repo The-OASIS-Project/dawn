@@ -234,7 +234,14 @@ still in `dawn.toml`.
 Trigger phrases: "code review", "review my changes", "run the agents", "run the big three", "run all four", "run all five", "run all six", "full review", "what do the agents think?". The `/review` skill (`.claude/skills/review/SKILL.md`) implements this workflow.
 
 1. Capture diff via `git status` + `git diff`.
-2. Launch review agents in **parallel** (these are user-level agents in `~/.claude/agents/`, not in the repo — a fresh clone won't have them):
+2. Launch review agents in **parallel**. Their source is [atlas `claude-agents/`](https://github.com/The-OASIS-Project/atlas/tree/main/claude-agents), installed as user-level agents in `~/.claude/agents/` (a fresh clone of this repo won't have them); the agent gateway reads them from atlas for coding agents.
+
+   **Size the round to the change** (one round per commit, step 5):
+   - **Full set** (architecture, security, correctness, efficiency, standards, plus UI when present): a new module or subsystem, a schema change, anything touching auth, memory writes, outside-text framing, tool-call policy or the config writer.
+   - **Big three plus correctness**: everything else of substance.
+   - **One targeted reviewer on the delta**: fix rounds, review-bot follow-ups, doc commits with code examples. Never a full set for polish.
+
+   The sets by name:
    - **Big three** (code review / run the big three): `architecture-reviewer`, `embedded-efficiency-reviewer`, `security-auditor` — **plus `correctness-reviewer` in every set** (the general-logic lens; it also checks non-literal format strings such as prompt templates, which `-Wformat` can't).
    - **All four** (run all four): above + `ui-design-architect` (when UI changes present).
    - **All five / all six** (full review / run all five / run all six): above + `coding-standards-auditor` — mandatory for large refactors, new modules, or pre-release audits.

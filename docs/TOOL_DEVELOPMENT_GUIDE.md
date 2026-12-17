@@ -678,9 +678,10 @@ static void mytool_write_config(void *fp, const void *config) {
 static char *mytool_callback(const char *action, char *value, int *should_respond) {
    *should_respond = 1;  /* Default: return result to LLM */
 
+   /* The value is the user's words: log its size, never its text (OLOG_DEBUG at most). */
    if (s_config.verbose_logging) {
-      OLOG_INFO("mytool: action='%s', value='%s'", action ? action : "(null)",
-                value ? value : "(null)");
+      OLOG_INFO("mytool: action='%s' (%zu bytes)", action ? action : "(null)",
+                value ? strlen(value) : 0);
    }
 
    /* Validate input */

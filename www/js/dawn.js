@@ -18,6 +18,9 @@
    // 'session' messages per (re)connect (reconnect + capability-update), and each would
    // otherwise re-issue a full load_conversation. Reset on disconnect (updateConnectionStatus).
    let restoredConvIdThisConnection = null;
+   // Whether this connection has told the Import dialog it is (re)connected:
+   // once per connection, not per 'session' message. Reset with the above.
+   let importToldThisConnection = false;
    // Page-load-lifetime latch — NOT reset per socket (a HARD REFRESH is a fresh JS context where
    // this starts false again; a transient in-context socket reconnect keeps it true). A true
    // reconnect normally skips the reload because the transcript DOM is already current — but a
@@ -427,6 +430,16 @@
                if (window.DawnMemoryBatches) {
                   DawnMemoryBatches.handleReconnect();
                }
+               // A Forget sent from the review dialog may have lost its answer.
+               if (window.DawnMemoryForgetReview) {
+                  DawnMemoryForgetReview.handleReconnect();
+               }
+               // An open Import dialog asks for the saved copy's line again (a
+               // Replace may have ended while the socket was down).
+               if (msg.payload.authenticated && !importToldThisConnection) {
+                  importToldThisConnection = true;
+                  if (window.DawnMemoryImport) DawnMemoryImport.onReconnect();
+               }
                // Recover conversation-list changes missed while the socket was
                // down (the list-changed frame is never replayed). Diffs into the
                // consent pill rather than reordering under the user; on first
@@ -516,11 +529,25 @@
                         msg.payload.features.includes('memory_batches')
                   );
                }
+               // A complete memory export can replace the user's memory.
+               if (window.DawnMemoryImportReplace) {
+                  DawnMemoryImportReplace.setEnabled(
+                     Array.isArray(msg.payload.features) &&
+                        msg.payload.features.includes('memory_replace')
+                  );
+               }
                // A turn may wait for another on its conversation, and say so.
                if (window.DawnTurnWait) {
                   DawnTurnWait.setEnabled(
                      Array.isArray(msg.payload.features) &&
                         msg.payload.features.includes('turn_wait')
+                  );
+               }
+               // Chips under a reply that links another conversation.
+               if (window.DawnConversationChip) {
+                  DawnConversationChip.setEnabled(
+                     Array.isArray(msg.payload.features) &&
+                        msg.payload.features.includes('conversation_refs')
                   );
                }
                if (msg.payload.audio_chunk_ms) {
@@ -991,9 +1018,6 @@
                break;
             case 'delete_all_memories_response':
                DawnMemory.handleDeleteAllResponse(msg.payload);
-               break;
-            case 'export_memories_response':
-               DawnMemory.handleExportResponse(msg.payload);
                break;
             case 'import_memories_response':
                DawnMemory.handleImportResponse(msg.payload);
@@ -1726,6 +1750,7 @@
       // generating dots.
       if (status !== 'connected' && status !== 'stale') {
          restoredConvIdThisConnection = null;
+         importToldThisConnection = false;
          // Background turns are aborted server-side on disconnect — drop stale dots.
          if (typeof DawnHistory !== 'undefined' && DawnHistory.clearGenerating) {
             DawnHistory.clearGenerating();
@@ -1738,6 +1763,9 @@
          if (window.DawnTurnWait) DawnTurnWait.reset();
          // Nor a memory import's result.
          if (window.DawnMemoryImport) DawnMemoryImport.onDisconnect();
+         // Nor a conversation a chip asked to open: forget it, so a later load
+         // of that conversation isn't taken for it.
+         if (window.DawnConversationChip) DawnConversationChip.reset();
       }
       DawnElements.connectionStatus.className = status;
       DawnElements.connectionStatus.title = ''; // Clear any previous tooltip

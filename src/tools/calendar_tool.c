@@ -524,9 +524,10 @@ static char *write_error(int rc, const char *verb) {
                "before retrying.";
          break;
       case CALENDAR_RC_BAD_RULE:
-         why = "the repeat rule is invalid, never occurs, uses COUNT with UNTIL, or is more "
-               "frequent than hourly; or the change moves a series to other days without its "
-               "new rule (an all-day series' dates, or a start under a rule pinned to "
+         why = "the repeat rule is invalid, never occurs, uses COUNT with UNTIL, is more "
+               "frequent than hourly, or is too complex for DAWN to expand; or the change moves a "
+               "series to other days without its new rule (an all-day series' dates, or a start "
+               "under a rule pinned to "
                "weekdays or dates), or past its own end ('rrule' applies to the whole series, "
                "not one occurrence).";
          break;

@@ -25,7 +25,9 @@
  * reads out of a reply (`[emote:…]` on the local voice surface, `<end_of_turn>`
  * from a model that writes it, a trailing `<cited>…</cited>`), defuses text imitating DAWN's
  * framing and masks the conversation's tag, and trims trailing whitespace (Claude rejects assistant
- * turns ending in whitespace).  Finalize also audits which surfaced `[M#]` items the answer cited
+ * turns ending in whitespace).  A `[words](conversation:ID)` link stays only when the turn's user
+ * may open it and the reply is shown as text (conv_refs.h); any other becomes its words.  Finalize
+ * also audits which surfaced `[M#]` items the answer cited
  * (`memory_citation_capture`, self-gating on `g_config.memory.citation_enabled`).
  *
  * It does NOT execute anything and does NOT touch TTS-specific cleaning

@@ -44,6 +44,8 @@ static const struct {
    { TOOL_FRAME_CALENDAR, THIRD_PARTY_WHAT_CALENDAR, OUTSIDE_CALENDAR },
    /* A coding agent's words, from the agent gateway over MCP. */
    { TOOL_FRAME_AGENT, THIRD_PARTY_WHAT_AGENT, OUTSIDE_MCP },
+   /* What a conversation quotes or paraphrased can be any outside kind. */
+   { TOOL_FRAME_CONVERSATION, THIRD_PARTY_WHAT_CONVERSATION, OUTSIDE_OTHER },
 };
 
 char *llm_third_party_frame(const char *name, const char *tag, const char *body) {

@@ -228,6 +228,60 @@ int memory_db_relation_create_ex(int user_id,
    return ok ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
 }
 
+/* Bind @p v to @p stmt's parameter @p idx, NULL when 0 (none). */
+static void bind_positive_or_null(sqlite3_stmt *stmt, int idx, int64_t v) {
+   if (v > 0) {
+      sqlite3_bind_int64(stmt, idx, v);
+   } else {
+      sqlite3_bind_null(stmt, idx);
+   }
+}
+
+int memory_db_internal_relation_insert_locked(int user_id,
+                                              const memory_db_relation_insert_t *row,
+                                              int64_t *id_out,
+                                              bool *conflict_out) {
+   if (id_out)
+      *id_out = 0;
+   *conflict_out = false;
+   if (!row->relation)
+      return MEMORY_DB_FAILURE;
+
+   sqlite3_stmt *stmt = s_db.stmt_memory_relation_insert_new;
+   sqlite3_reset(stmt);
+   sqlite3_bind_int(stmt, 1, user_id);
+   sqlite3_bind_int64(stmt, 2, row->subject_entity_id);
+   sqlite3_bind_text(stmt, 3, row->relation, -1, SQLITE_STATIC);
+   bind_positive_or_null(stmt, 4, row->object_entity_id);
+   if (row->object_value) {
+      sqlite3_bind_text(stmt, 5, row->object_value, -1, SQLITE_STATIC);
+   } else {
+      sqlite3_bind_null(stmt, 5);
+   }
+   bind_positive_or_null(stmt, 6, row->fact_id);
+   sqlite3_bind_double(stmt, 7, (double)row->confidence);
+   sqlite3_bind_int64(stmt, 8, row->created_at);
+   bind_positive_or_null(stmt, 9, row->valid_from);
+   bind_positive_or_null(stmt, 10, row->valid_to);
+   sqlite3_bind_int(stmt, 11, row->mention_count);
+   bind_positive_or_null(stmt, 12, row->closed_by_fact_id);
+   bind_positive_or_null(stmt, 13, row->merged_from_fact_id);
+   sqlite3_bind_int(stmt, 14, row->outside);
+   const int rc = sqlite3_step(stmt);
+   sqlite3_reset(stmt);
+   if (rc != SQLITE_DONE) {
+      OLOG_WARNING("memory_db: relation insert failed: %s", sqlite3_errmsg(s_db.db));
+      return MEMORY_DB_FAILURE;
+   }
+   if (sqlite3_changes(s_db.db) == 0) {
+      *conflict_out = true;
+      return MEMORY_DB_SUCCESS;
+   }
+   if (id_out)
+      *id_out = sqlite3_last_insert_rowid(s_db.db);
+   return MEMORY_DB_SUCCESS;
+}
+
 /* Reads SELECTs ordered:
  *   0:id, 1:subject_entity_id, 2:relation, 3:object_entity_id,
  *   4:object_name, 5:confidence, 6:valid_from, 7:valid_to, 8:mention_count,

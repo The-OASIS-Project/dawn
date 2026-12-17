@@ -260,8 +260,8 @@ bool llm_tools_is_duplicate_call(struct json_object *history,
    }
 
    if (is_dup) {
-      OLOG_INFO("Duplicate tool call detected: %s with args %s", tool_name,
-                tool_args ? tool_args : "(none)");
+      OLOG_INFO("Duplicate tool call detected: %s with args %zu bytes", tool_name,
+                tool_args ? strlen(tool_args) : 0);
    }
    return is_dup;
 }

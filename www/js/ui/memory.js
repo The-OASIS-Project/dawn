@@ -10,9 +10,6 @@
     * ============================================================================= */
 
    const PAGE_SIZE = 20;
-   /* A delete toast that names facts brought back stays long enough to read. */
-   const RESTORED_TOAST_MS = 8000;
-   const TOAST_MS_PER_CHAR = 60; /* reading time for a long one */
 
    /* Per-tab sort options for the Facts/Summaries sort control. `value` is sent
     * to the server as the `sort` field (see webui_memory.c parse_memory_sort).
@@ -45,6 +42,7 @@
       activeTab: 'facts',
       sortByTab: { facts: 'confidence', summaries: 'created_desc' },
       searchQuery: '',
+      searchTruncated: {}, // per list: the last search had more matches than it sent
       searchTimeout: null,
       tabOffset: { facts: 0, preferences: 0, summaries: 0, entities: 0, contacts: 0 },
       tabHasMore: {
@@ -102,8 +100,8 @@
 
    /* Import/Export surface (modals + their private state) lives in
     * www/js/ui/memory_import.js — see DawnMemoryImport.  The
-    * DawnMemory.handleExportResponse / handleImportResponse thin-
-    * forwarders below preserve the surface dawn.js dispatches against. */
+    * DawnMemory.handleImportResponse thin forwarder below preserves the
+    * surface dawn.js dispatches against. */
 
    /* =============================================================================
     * API Requests
@@ -216,6 +214,10 @@
 
       memoryState.stats = payload;
       updateStatsDisplay();
+      /* A Replace's copy of what was there, while one is kept. */
+      if (window.DawnMemoryImportReplace) {
+         DawnMemoryImportReplace.setSavedCopy(payload.saved_copy || null);
+      }
    }
 
    function handleEntitiesResponse(payload) {
@@ -286,12 +288,9 @@
       if (window.DawnMemoryAliases) DawnMemoryAliases.handleProposalResolveResponse(payload);
    }
 
-   /* Import/Export response handlers — thin forwarders that preserve the
-    * DawnMemory.handle*Response surface dawn.js dispatches against, while
-    * the real work lives in www/js/ui/memory_import.js. */
-   function handleExportResponse(payload) {
-      if (window.DawnMemoryImport) DawnMemoryImport.handleExportResponse(payload);
-   }
+   /* The retired import_memories' answer — a thin forwarder that preserves
+    * the DawnMemory.handleImportResponse surface dawn.js dispatches against,
+    * while the real work lives in www/js/ui/memory_import.js. */
    function handleImportResponse(payload) {
       if (window.DawnMemoryImport) DawnMemoryImport.handleImportResponse(payload);
    }
@@ -453,6 +452,7 @@
       memoryState.summaries = sortMemoryArray(payload.summaries || [], 'summaries');
       memoryState.preferences = payload.preferences || [];
       memoryState.entities = payload.entities || [];
+      memoryState.searchTruncated = payload.truncated || {};
 
       // Render search results based on active tab
       if (memoryState.activeTab === 'facts') {
@@ -472,33 +472,15 @@
    }
 
    function handleDeleteFactResponse(payload) {
+      /* Its toast, and the review of the similar memories it kept
+       * (memory_forget_review.js). */
+      if (window.DawnMemoryForgetReview) DawnMemoryForgetReview.handleResponse(payload);
       if (!payload.success) {
          if (typeof DawnToast !== 'undefined') {
             DawnToast.show(payload.error || 'Failed to delete fact', 'error');
          }
          focusAfter = null;
          return;
-      }
-
-      if (typeof DawnToast !== 'undefined') {
-         /* Forgetting a value brings back the one it had replaced: say which,
-          * long enough to read. */
-         const back = Array.isArray(payload.restored) ? payload.restored : [];
-         const count = Math.max(back.length, payload.restored_count || 0);
-         const short = (t) => (t.length > 80 ? t.slice(0, 80) + '…' : t);
-         const quoted = back.map((t) => `"${short(t)}"`).join(', ');
-         const more = count > back.length ? ` and ${count - back.length} more` : '';
-         const text =
-            back.length === 0
-               ? 'Fact deleted'
-               : count === 1
-                 ? `Deleted. ${quoted} is current again.`
-                 : `Deleted. These are current again: ${quoted}${more}`;
-         DawnToast.show(
-            text,
-            'success',
-            back.length ? Math.max(RESTORED_TOAST_MS, TOAST_MS_PER_CHAR * text.length) : undefined
-         );
       }
 
       // Refresh data
@@ -556,6 +538,9 @@
       if (typeof DawnToast !== 'undefined') {
          DawnToast.show('All memories deleted', 'success');
       }
+      if (window.DawnMemoryImportReplace) {
+         DawnMemoryImportReplace.setSavedCopy(null); /* the copy goes with it */
+      }
 
       // Clear local state and refresh
       memoryState.facts = [];
@@ -612,6 +597,14 @@
       memoryElements.list.innerHTML = '<div class="memory-loading">Loading...</div>';
    }
 
+   /* After a search's list when the server had more matches than it sent. */
+   function searchCutNote(tab) {
+      const cut = memoryState.searchQuery && memoryState.searchTruncated[tab];
+      return cut
+         ? '<div class="memory-empty">More results than shown: refine the search</div>'
+         : '';
+   }
+
    function renderFactsList() {
       if (!memoryElements.list) return;
 
@@ -621,7 +614,7 @@
       }
 
       const html = memoryState.facts.map((fact) => renderFactItem(fact)).join('');
-      memoryElements.list.innerHTML = html;
+      memoryElements.list.innerHTML = html + searchCutNote('facts');
 
       // Update load more button - enable if more available
       if (memoryElements.loadMoreBtn) {
@@ -688,7 +681,7 @@
       }
 
       const html = memoryState.preferences.map((pref) => renderPreferenceItem(pref)).join('');
-      memoryElements.list.innerHTML = html;
+      memoryElements.list.innerHTML = html + searchCutNote('preferences');
 
       if (memoryElements.loadMoreBtn) {
          memoryElements.loadMoreBtn.classList.remove('hidden');
@@ -756,7 +749,7 @@
       }
 
       const html = memoryState.summaries.map((summary) => renderSummaryItem(summary)).join('');
-      memoryElements.list.innerHTML = html;
+      memoryElements.list.innerHTML = html + searchCutNote('summaries');
 
       if (memoryElements.loadMoreBtn) {
          memoryElements.loadMoreBtn.classList.remove('hidden');
@@ -822,7 +815,7 @@
       }
 
       const html = memoryState.entities.map((entity) => renderEntityItem(entity)).join('');
-      memoryElements.list.innerHTML = html;
+      memoryElements.list.innerHTML = html + searchCutNote('entities');
       /* Prepend the Phase 1 Suggested-Merges panel (no-op if there are no
        * pending proposals).  Lives in www/js/ui/memory_aliases.js. */
       if (window.DawnMemoryAliases) DawnMemoryAliases.renderProposalsPanel();
@@ -1595,8 +1588,8 @@
 
    /* =============================================================================
     * Export / Import — moved to www/js/ui/memory_import.js (DawnMemoryImport).
-    * The DawnMemory.handleExportResponse / handleImportResponse thin-forwarders
-    * (in the public surface below) keep dawn.js's dispatch unchanged.
+    * The DawnMemory.handleImportResponse thin forwarder (in the public surface
+    * below) keeps dawn.js's dispatch unchanged.
     * ============================================================================= */
 
    /* =============================================================================
@@ -1704,6 +1697,7 @@
       if (window.DawnMemoryImport) {
          DawnMemoryImport.init({
             escapeHtml: escapeHtml,
+            requestStats,
             onMemoriesChanged: () => {
                requestStats();
                switchTab(memoryState.activeTab);
@@ -1808,7 +1802,6 @@
       handleEntityUnlinkResponse,
       handleEntityProposalResolveResponse,
       handleDeleteAllResponse,
-      handleExportResponse,
       handleImportResponse,
       // Forwards to the extracted source viewer (memory_source.js) so the
       // dawn.js WS dispatch (DawnMemory.handleFactSourceResponse) is unchanged.

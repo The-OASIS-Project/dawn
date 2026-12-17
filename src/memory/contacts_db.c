@@ -32,6 +32,7 @@
 
 #include "auth/auth_db_internal.h"
 #include "logging.h"
+#include "memory/memory_db_internal.h"
 
 /* =============================================================================
  * LIKE Escaping
@@ -224,6 +225,41 @@ int contacts_find_by_value(int user_id,
    return 0;
 }
 
+int contacts_add_locked(int user_id,
+                        int64_t entity_id,
+                        const char *field_type,
+                        const char *value,
+                        const char *label,
+                        int64_t created_at) {
+   if (!field_type || !value || !value[0])
+      return MEMORY_DB_FAILURE;
+
+   sqlite3_stmt *st = s_db.stmt_contacts_add;
+   sqlite3_reset(st);
+   sqlite3_bind_int(st, 1, user_id);
+   sqlite3_bind_int64(st, 2, entity_id);
+   sqlite3_bind_text(st, 3, field_type, -1, SQLITE_TRANSIENT);
+   sqlite3_bind_text(st, 4, value, -1, SQLITE_TRANSIENT);
+   sqlite3_bind_text(st, 5, label ? label : "", -1, SQLITE_TRANSIENT);
+   sqlite3_bind_int64(st, 6, created_at);
+   /* Entity ownership check parameters */
+   sqlite3_bind_int64(st, 7, entity_id);
+   sqlite3_bind_int(st, 8, user_id);
+
+   int rc = sqlite3_step(st);
+   sqlite3_reset(st);
+
+   if (rc != SQLITE_DONE) {
+      OLOG_ERROR("contacts_add: insert failed: %s", sqlite3_errmsg(s_db.db));
+      return MEMORY_DB_FAILURE;
+   }
+   if (sqlite3_changes(s_db.db) == 0) {
+      OLOG_ERROR("contacts_add: entity %lld not owned by user %d", (long long)entity_id, user_id);
+      return MEMORY_DB_NOT_FOUND;
+   }
+   return MEMORY_DB_SUCCESS;
+}
+
 int contacts_add(int user_id,
                  int64_t entity_id,
                  const char *field_type,
@@ -233,34 +269,10 @@ int contacts_add(int user_id,
       return 1;
 
    AUTH_DB_LOCK_OR_FAIL();
-
-   sqlite3_stmt *st = s_db.stmt_contacts_add;
-   sqlite3_reset(st);
-   sqlite3_bind_int(st, 1, user_id);
-   sqlite3_bind_int64(st, 2, entity_id);
-   sqlite3_bind_text(st, 3, field_type, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(st, 4, value, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(st, 5, label ? label : "", -1, SQLITE_TRANSIENT);
-   sqlite3_bind_int64(st, 6, (int64_t)time(NULL));
-   /* Entity ownership check parameters */
-   sqlite3_bind_int64(st, 7, entity_id);
-   sqlite3_bind_int(st, 8, user_id);
-
-   int rc = sqlite3_step(st);
-   sqlite3_reset(st);
-
-   int changes = sqlite3_changes(s_db.db);
+   const int rc = contacts_add_locked(user_id, entity_id, field_type, value, label,
+                                      (int64_t)time(NULL));
    AUTH_DB_UNLOCK();
-
-   if (rc != SQLITE_DONE) {
-      OLOG_ERROR("contacts_add: insert failed: %s", sqlite3_errmsg(s_db.db));
-      return 1;
-   }
-   if (changes == 0) {
-      OLOG_ERROR("contacts_add: entity %lld not owned by user %d", (long long)entity_id, user_id);
-      return 1;
-   }
-   return 0;
+   return rc == MEMORY_DB_SUCCESS ? 0 : 1;
 }
 
 int contacts_delete(int user_id, int64_t contact_id) {

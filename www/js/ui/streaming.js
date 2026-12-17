@@ -510,6 +510,9 @@
                if (payload.stopped && typeof DawnTranscript !== 'undefined') {
                   DawnTranscript.markStopped(e.el, payload.text);
                }
+               if (window.DawnConversationChip) {
+                  DawnConversationChip.attach(e.el, payload.conversation_refs);
+               }
                return;
             }
          }
@@ -579,6 +582,9 @@
          DawnTranscript.markStopped(
             transcript.querySelector('.transcript-entry[data-message-id="' + String(msgId) + '"]')
          );
+      }
+      if (window.DawnConversationChip) {
+         DawnConversationChip.attachToRow(msgId, payload.conversation_refs);
       }
    }
 
@@ -955,10 +961,13 @@
       const entry = DawnState.thinkingState.entryElement;
 
       // Calculate duration for saving
-      let durationSec = '0';
+      // No start seen (a tab that attached mid-reasoning), or a time that
+      // rounds to 0.0: no time to show, as a reload shows none.
+      let durationSec = null;
       if (DawnState.thinkingState.startTime) {
          const durationMs = performance.now() - DawnState.thinkingState.startTime;
-         durationSec = (durationMs / 1000).toFixed(1);
+         const shown = (durationMs / 1000).toFixed(1);
+         durationSec = shown === '0.0' ? null : shown;
       }
 
       // Store finalized data for saving with the assistant message

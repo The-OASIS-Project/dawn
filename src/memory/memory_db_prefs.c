@@ -112,7 +112,8 @@ int memory_db_pref_upsert(int user_id,
          sqlite3_exec(s_db.db, "RELEASE pref_upsert", NULL, NULL, NULL);
       }
       AUTH_DB_UNLOCK();
-      OLOG_INFO("memory_db: preference '%s' kept (the new value came with outside text)", category);
+      OLOG_INFO("memory_db: user %d preference %lld kept (the new value came with outside text)",
+                user_id, (long long)pref_id);
       return MEMORY_DB_SUCCESS;
    }
 
@@ -160,28 +161,26 @@ int memory_db_pref_upsert(int user_id,
       return MEMORY_DB_FAILURE;
    }
 
-   OLOG_INFO("memory_db: upserted preference %s=%s for user %d", category, value, user_id);
+   OLOG_INFO("memory_db: user %d preference %lld upserted (category %zu bytes, value %zu bytes)",
+             user_id, (long long)pref_id, strlen(category), strlen(value));
    return MEMORY_DB_SUCCESS;
 }
 
 int memory_db_internal_pref_insert_locked(int user_id,
-                                          const char *category,
-                                          const char *value,
-                                          float confidence,
-                                          const char *source,
-                                          int64_t created_at,
-                                          int outside,
+                                          const memory_db_pref_insert_t *row,
                                           bool *conflict_out) {
    *conflict_out = false;
    sqlite3_stmt *stmt = s_db.stmt_memory_pref_insert_new;
    sqlite3_reset(stmt);
    sqlite3_bind_int(stmt, 1, user_id);
-   sqlite3_bind_text(stmt, 2, category, -1, SQLITE_STATIC);
-   sqlite3_bind_text(stmt, 3, value, -1, SQLITE_STATIC);
-   sqlite3_bind_double(stmt, 4, confidence);
-   sqlite3_bind_text(stmt, 5, source, -1, SQLITE_STATIC);
-   sqlite3_bind_int64(stmt, 6, created_at);
-   sqlite3_bind_int(stmt, 7, outside);
+   sqlite3_bind_text(stmt, 2, row->category, -1, SQLITE_STATIC);
+   sqlite3_bind_text(stmt, 3, row->value, -1, SQLITE_STATIC);
+   sqlite3_bind_double(stmt, 4, row->confidence);
+   sqlite3_bind_text(stmt, 5, row->source, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 6, row->created_at);
+   sqlite3_bind_int64(stmt, 7, row->updated_at);
+   sqlite3_bind_int(stmt, 8, row->reinforcement_count);
+   sqlite3_bind_int(stmt, 9, row->outside);
    const int rc = sqlite3_step(stmt);
    sqlite3_reset(stmt);
    if (rc != SQLITE_DONE) {
