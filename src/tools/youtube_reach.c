@@ -89,6 +89,27 @@ static yt_rc_t ensure_job(const yt_auth_t *a,
    return rc;
 }
 
+/* Whether YouTube offers report type @p type to this channel (reportTypes
+ * lists only what the channel can retrieve; creating a job for anything else
+ * is refused with a 404).  An unreadable list counts as offered. */
+static bool report_type_offered(const yt_auth_t *a, const char *type) {
+   json_object *root = NULL, *list = NULL;
+   if (yt_get_json(a, YT_REPORTING_BASE "/reportTypes?pageSize=100", YT_TTL_CLOSED, &root, NULL,
+                   0) != YT_OK) {
+      return true;
+   }
+   bool offered = false;
+   if (json_object_object_get_ex(root, "reportTypes", &list)) {
+      for (size_t i = 0; i < json_object_array_length(list) && !offered; i++) {
+         json_object *id = NULL;
+         offered = json_object_object_get_ex(json_object_array_get_idx(list, i), "id", &id) &&
+                   strcmp(json_object_get_string(id), type) == 0;
+      }
+   }
+   json_object_put(root);
+   return offered;
+}
+
 /* Reports of a job starting at or after @p since, one per day (the newest
  * version of a day YouTube re-posted).  A later page that fails sets
  * @p list_short: the reports listed are then only some of the posted ones. */
@@ -303,7 +324,8 @@ char *youtube_reach(int user_id, const char *ref, int days) {
       rc = ensure_job(&a, jobs, REACH_REPORT, reach_id, sizeof(reach_id), &new_reach, err,
                       sizeof(err));
    }
-   if (rc == YT_OK) {
+   bool ends_offered = rc == YT_OK && report_type_offered(&a, END_SCREEN_REPORT);
+   if (ends_offered) {
       ensure_job(&a, jobs, END_SCREEN_REPORT, ends_id, sizeof(ends_id), &new_ends, NULL, 0);
    }
    if (jobs) {
@@ -370,6 +392,8 @@ char *youtube_reach(int user_id, const char *ref, int days) {
    }
    if (new_ends) {
       strbuf_append(&sb, "\nEnd-screen reports were just scheduled; they appear in about 2 days.");
+   } else if (!ends_offered) {
+      strbuf_append(&sb, "\nYouTube doesn't offer end-screen reports for this channel.");
    }
    free(t);
    yt_auth_clear(&a);

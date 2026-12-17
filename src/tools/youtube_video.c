@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "logging.h"
 #include "tools/tool_registry.h"
 #include "tools/youtube_internal.h"
 #include "tools/youtube_service.h"
@@ -89,7 +90,11 @@ static void first_days(const yt_auth_t *a, const yt_video_t *v, int days, yt_win
          pct_weighted += views * yt_row_num(row, c_p);
          if (views > best) {
             best = views;
-            snprintf(w->type, sizeof(w->type), "%s", yt_content_type_label(yt_row_str(row, c_t)));
+            const char *raw = yt_row_str(row, c_t);
+            snprintf(w->type, sizeof(w->type), "%s", yt_content_type_label(raw));
+            if (strcmp(w->type, "unknown") == 0) {
+               OLOG_WARNING("youtube: content type '%s' not recognised", raw);
+            }
          }
       }
       w->avg_pct = w->views > 0 ? pct_weighted / w->views : 0;

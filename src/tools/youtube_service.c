@@ -33,8 +33,12 @@
 
 #include "core/tz.h"
 #include "core/user_tz.h"
+#include "logging.h"
 #include "tools/tool_registry.h"
 #include "tools/youtube_internal.h"
+
+/* First day YouTube Analytics has creatorContentType data */
+#define YT_CONTENT_TYPE_SINCE "2019-01-01"
 
 /* =============================================================================
  * Shared helpers
@@ -304,13 +308,32 @@ void yt_label_types(const yt_auth_t *a, yt_video_t *v, int n, const char *since)
    }
    char today[YT_DATE_LEN];
    yt_today(today);
+   /* creatorContentType has data only from 2019-01-01; an earlier start
+    * makes Analytics refuse the whole query */
+   if (strcmp(since, YT_CONTENT_TYPE_SINCE) < 0) {
+      since = YT_CONTENT_TYPE_SINCE;
+   }
+   /* The listed videos as a video filter (Analytics takes a multi-value video
+    * filter alongside the video dimension).  The channel's top-videos report
+    * (no filter, sorted by views) is refused with creatorContentType. */
+   char filter[8 + YT_MAX_VIDEOS * (YT_VIDEO_ID_LEN + 1)] = "video==";
+   size_t off = strlen(filter);
+   for (int i = 0; i < n && i < YT_MAX_VIDEOS; i++) {
+      int w = snprintf(filter + off, sizeof(filter) - off, "%s%s", i ? "," : "", v[i].id);
+      if (w < 0 || (size_t)w >= sizeof(filter) - off) {
+         break;
+      }
+      off += (size_t)w;
+   }
    json_object *res = NULL;
-   if (yt_analytics(a, since, today, "views", "video,creatorContentType", NULL, "-views", 200,
+   if (yt_analytics(a, since, today, "views", "video,creatorContentType", filter, NULL, 0,
                     YT_TTL_SHORT, &res, NULL, 0) != YT_OK) {
       return; /* the guesses stand */
    }
    int c_vid, c_type;
    json_object *rows = yt_report_rows(res);
+   OLOG_DEBUG("youtube: content types: %d row(s) for %d upload(s)",
+              rows ? (int)json_object_array_length(rows) : 0, n);
    if (rows && yt_report_col(res, "video", &c_vid) &&
        yt_report_col(res, "creatorContentType", &c_type)) {
       for (int i = 0; i < n; i++) {
@@ -786,10 +809,15 @@ char *youtube_comments(int user_id, const char *ref, int count, const char *orde
    bool by_time = order && strcmp(order, "time") == 0;
    yt_auth_t a;
    char err[256] = "";
-   /* The owner's token also reads their unlisted videos' comments. */
-   yt_rc_t rc = yt_auth_owner(user_id, &a);
-   if (rc != YT_OK) {
-      rc = yt_auth_public(user_id, &a);
+   /* The API key only: through OAuth, commentThreads.list needs the
+    * read-write youtube.force-ssl scope, which DAWN never asks for */
+   yt_rc_t rc = yt_auth_public(user_id, &a);
+   if (rc == YT_OK && a.owner) {
+      yt_auth_clear(&a);
+      return strdup(TOOL_RESULT_ERROR_MARK
+                    "Reading comments needs a YouTube Data API key (Google lets a read-only "
+                    "login list comments only through a key). The user can add youtube_api_key "
+                    "in Settings > API Keys (docs/YOUTUBE_SETUP.md).");
    }
    json_object *root = NULL;
    if (rc == YT_OK) {

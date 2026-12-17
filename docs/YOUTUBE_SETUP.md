@@ -9,7 +9,7 @@ Two independent parts, set up either or both:
 | Part | What it gives | Needs |
 |---|---|---|
 | **Your channel** | overview, uploads, per-video analytics, first-7/30-day comparison, audience, media kit, impressions/CTR | Google OAuth client + `dawn-admin youtube auth` |
-| **Public lookups** | any channel's subscribers, recent videos and view counts; comments | a YouTube Data API key (or the linked channel's token) |
+| **Public lookups** | any channel's subscribers, recent videos and view counts; comments | a YouTube Data API key (or, except for comments, the linked channel's token) |
 
 ---
 
@@ -84,7 +84,9 @@ youtube_api_key = "AIza..."
 ```
 
 or the environment: `YOUTUBE_API_KEY=AIza...`. Without a key, public lookups use
-the linked channel's token instead, which works for public data too.
+the linked channel's token instead, which works for public data too, except
+**comments**: Google lists comments to a read-only login only through an API key
+(through OAuth it requires a read-write scope DAWN doesn't ask for).
 
 ---
 
@@ -100,7 +102,7 @@ the linked channel's token instead, which works for public data too.
 | `media_kit` | average and median 30-day views of the last `count` long-form videos, US %, top countries, age and gender, average view, subscriber growth over 28 and 90 days |
 | `reach` | thumbnail impressions, impressions CTR and end-screen clicks over `days` (default 28, max 60), for the channel or one video |
 | `channel` | any channel by @handle, URL, `UC...` ID or name: subscribers, views, its newest videos with counts, uploads per week, average/median views by type |
-| `comments` | a video's top or newest comments |
+| `comments` | a video's top or newest comments (needs the API key, step 4) |
 
 Notes on the numbers:
 

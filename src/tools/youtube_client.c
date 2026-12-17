@@ -225,7 +225,13 @@ void yt_url_encode(const char *in, char *out, size_t out_len) {
 }
 
 /* Google's error body: {"error":{"code":403,"message":"...","errors":[{"reason":"..."}]}} */
-static yt_rc_t decode_error(long http, const char *body, char *err, size_t err_len) {
+/* @p url names the endpoint in the log: its path only, never the query (the
+ * API key rides there) */
+static yt_rc_t decode_error(long http,
+                            const char *url,
+                            const char *body,
+                            char *err,
+                            size_t err_len) {
    char reason[64] = "";
    char message[256] = "";
    json_object *root = body ? json_tokener_parse(body) : NULL;
@@ -248,7 +254,13 @@ static yt_rc_t decode_error(long http, const char *body, char *err, size_t err_l
    if (err && err_len) {
       snprintf(err, err_len, "HTTP %ld%s%s", http, message[0] ? ": " : "", message);
    }
-   OLOG_WARNING("youtube: HTTP %ld%s%s", http, reason[0] ? " " : "", reason);
+   const char *path = strstr(url, "googleapis.com");
+   path = path ? path + strlen("googleapis.com") : url;
+   size_t path_len = strcspn(path, "?");
+   /* Google's own message says what it refused (a dimension, a report type):
+    * logged, since many callers here don't pass it on */
+   OLOG_WARNING("youtube: HTTP %ld%s%s on %.*s%s%s", http, reason[0] ? " " : "", reason,
+                (int)path_len, path, message[0] ? ": " : "", message);
 
    if (http == 401) {
       return YT_AUTH;
@@ -358,7 +370,7 @@ static yt_rc_t perform(const yt_auth_t *a,
       }
       rc = YT_HTTP;
    } else if (http != 200) {
-      rc = decode_error(http, resp.data, err, err_len);
+      rc = decode_error(http, url, resp.data, err, err_len);
    } else if (resp.truncated || !resp.data) {
       if (err && err_len) {
          snprintf(err, err_len, "%s", resp.truncated ? "response too large" : "empty response");

@@ -341,20 +341,41 @@ int yt_channel_ref(const char *in, yt_channel_ref_kind_t *kind, char *out, size_
  * Content type
  * ============================================================================= */
 
+/* True when @p t is @p name ignoring case and underscores (the API's
+ * documented SHORTS / VIDEO_ON_DEMAND and a camelCase videoOnDemand alike). */
+static bool type_is(const char *t, const char *name) {
+   while (*t || *name) {
+      if (*t == '_') {
+         t++;
+         continue;
+      }
+      if (*name == '_') {
+         name++;
+         continue;
+      }
+      if (tolower((unsigned char)*t) != tolower((unsigned char)*name)) {
+         return false;
+      }
+      t++;
+      name++;
+   }
+   return true;
+}
+
 const char *yt_content_type_label(const char *t) {
    if (!t) {
       return "unknown";
    }
-   if (strcmp(t, "SHORTS") == 0) {
+   if (type_is(t, "SHORTS")) {
       return "short";
    }
-   if (strcmp(t, "VIDEO_ON_DEMAND") == 0) {
+   if (type_is(t, "VIDEO_ON_DEMAND")) {
       return "long";
    }
-   if (strcmp(t, "LIVE_STREAM") == 0) {
+   if (type_is(t, "LIVE_STREAM")) {
       return "live";
    }
-   if (strcmp(t, "STORY") == 0) {
+   if (type_is(t, "STORY")) {
       return "story";
    }
    return "unknown";

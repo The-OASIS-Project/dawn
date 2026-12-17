@@ -169,6 +169,10 @@ static void test_content_types(void) {
    TEST_ASSERT_EQUAL_STRING("long", yt_content_type_label("VIDEO_ON_DEMAND"));
    TEST_ASSERT_EQUAL_STRING("live", yt_content_type_label("LIVE_STREAM"));
    TEST_ASSERT_EQUAL_STRING("unknown", yt_content_type_label("UNSPECIFIED"));
+   TEST_ASSERT_EQUAL_STRING("long", yt_content_type_label("videoOnDemand"));
+   TEST_ASSERT_EQUAL_STRING("short", yt_content_type_label("shorts"));
+   TEST_ASSERT_EQUAL_STRING("live", yt_content_type_label("liveStream"));
+   TEST_ASSERT_EQUAL_STRING("unknown", yt_content_type_label(""));
    TEST_ASSERT_EQUAL_STRING("live", yt_guess_content_type(30, true));
    TEST_ASSERT_EQUAL_STRING("short?", yt_guess_content_type(180, false));
    TEST_ASSERT_EQUAL_STRING("long", yt_guess_content_type(181, false));
