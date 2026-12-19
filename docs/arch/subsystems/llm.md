@@ -27,7 +27,7 @@ Part of the [D.A.W.N. architecture](../../../ARCHITECTURE.md) — see the main d
      the Responses API)
    - Supports llama.cpp local server (OpenAI-compatible endpoint)
    - Supports Ollama with runtime model switching
-   - Supports Google Gemini 4, 3 and 2.5 (via OpenAI-compatible endpoint, whose
+   - Supports Google Gemini Helium, Gemini 4, 3 and 2.5 (via OpenAI-compatible endpoint, whose
      `reasoning_effort` Google maps to each model's thinking level)
    - Both blocking and streaming modes
    - Conversation history management

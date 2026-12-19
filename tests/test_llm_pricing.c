@@ -54,11 +54,14 @@ void test_shipped_models_toml_parses(void) {
     * model is listed by name. */
    toml_table_t *openai = toml_table_in(s_root, "openai");
    TEST_ASSERT_EQUAL_INT64(400000, toml_int_in(openai, "gpt-5.6-cyber").u.i);
-   const char *gpt6[] = { "gpt-6-astra",   "gpt-6-sol",  "gpt-6.1-sol",
-                          "gpt-6.1-terra", "gpt-6-luna", "gpt-6-cyber" };
+   const char *gpt6[] = { "gpt-6-astra", "gpt-6-sol",   "gpt-6.1-sol",  "gpt-6.1-terra",
+                          "gpt-6-luna",  "gpt-6-cyber", "gpt-6.3-astra" };
    for (size_t i = 0; i < sizeof(gpt6) / sizeof(gpt6[0]); i++) {
       TEST_ASSERT_EQUAL_INT64_MESSAGE(1050000, toml_int_in(openai, gpt6[i]).u.i, gpt6[i]);
    }
+   /* Gemini Helium's id has no "gemini-4", so it carries its own row. */
+   TEST_ASSERT_EQUAL_INT64(1048576,
+                           toml_int_in(toml_table_in(s_root, "gemini"), "gemini-helium").u.i);
 }
 
 void test_anthropic_prices_per_model(void) {
@@ -120,6 +123,38 @@ void test_gpt6_astra_and_gemini_4_prices(void) {
                             price(CLOUD_PROVIDER_OPENROUTER, "google/gemini-4-carbon").read);
    /* Gemini 3 keeps the family row. */
    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.10f, price(CLOUD_PROVIDER_GEMINI, "gemini-3.7-flash").read);
+}
+
+static void assert_rate(cloud_provider_t provider, const char *model, double in, double out) {
+   double got_in = -1.0, got_out = -1.0;
+   TEST_ASSERT_TRUE_MESSAGE(llm_pricing_rate(LLM_CLOUD, provider, model, &got_in, &got_out), model);
+   TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-9, in, got_in, model);
+   TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-9, out, got_out, model);
+}
+
+/* GPT-6.3 Astra: $8 / $40, $0.40 cached (0.05x), writes $10 for 30 minutes and
+ * $20 for 12 hours.  Gemini Helium $1.50 / $7.50 and Neon $3 / $15, both
+ * reading at 0.05x with no write premium; their rows don't price the rest of
+ * Gemini 4. */
+void test_gpt63_astra_and_gemini_helium_and_neon_prices(void) {
+   assert_rate(CLOUD_PROVIDER_OPENAI, "gpt-6.3-astra", 8.00, 40.00);
+   assert_rate(CLOUD_PROVIDER_OPENROUTER, "openai/gpt-6.3-astra", 8.00, 40.00);
+   const llm_cache_pricing_t astra = price(CLOUD_PROVIDER_OPENAI, "gpt-6.3-astra");
+   TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.05f, astra.read);
+   TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1.25f, astra.write_5m);
+   TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2.50f, astra.write_1h);
+
+   assert_rate(CLOUD_PROVIDER_GEMINI, "gemini-helium", 1.50, 7.50);
+   assert_rate(CLOUD_PROVIDER_OPENROUTER, "google/gemini-helium", 1.50, 7.50);
+   assert_rate(CLOUD_PROVIDER_GEMINI, "gemini-4-neon", 3.00, 15.00);
+   assert_rate(CLOUD_PROVIDER_OPENROUTER, "google/gemini-4-neon", 3.00, 15.00);
+   const llm_cache_pricing_t helium = price(CLOUD_PROVIDER_GEMINI, "gemini-helium");
+   TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.05f, helium.read);
+   TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1.00f, helium.write_5m);
+   TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.05f, price(CLOUD_PROVIDER_GEMINI, "gemini-4-neon").read);
+   double in, out;
+   TEST_ASSERT_FALSE(
+       llm_pricing_rate(LLM_CLOUD, CLOUD_PROVIDER_GEMINI, "gemini-4-hydrogen", &in, &out));
 }
 
 void test_openrouter_prices_by_vendor(void) {
@@ -335,6 +370,7 @@ int main(void) {
    RUN_TEST(test_anthropic_prices_per_model);
    RUN_TEST(test_openai_and_gemini_prices_per_model);
    RUN_TEST(test_gpt6_astra_and_gemini_4_prices);
+   RUN_TEST(test_gpt63_astra_and_gemini_helium_and_neon_prices);
    RUN_TEST(test_openrouter_prices_by_vendor);
    RUN_TEST(test_saved_tokens);
    RUN_TEST(test_base_rates_match_the_old_table);

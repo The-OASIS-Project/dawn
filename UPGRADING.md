@@ -12,6 +12,27 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-19 — GPT-6.3 Astra, Gemini Helium and Gemini Neon
+
+**What changed.** DAWN now knows OpenAI `gpt-6.3-astra` and Google `gemini-helium` and
+`gemini-4-neon`: their context windows, prices and reasoning levels. When `dawn.toml` has no
+model lists, the built-in OpenAI list offers `gpt-6.3-astra` in place of `gpt-6.2-astra`, and the
+Gemini list adds `gemini-helium` and `gemini-4-neon` (OpenRouter the same). The default models
+are unchanged.
+
+**What you need to do.** If you keep your own `models.toml`, copy the new rows: without them GPT-6.3
+Astra gets a 128K context window instead of 1,050,000 (long conversations are compacted early)
+and no reasoning control, Gemini Helium gets no reasoning control, Gemini Neon can't use
+`xhigh`, and none of the three gets a cost estimate. A service install reads
+`/usr/local/etc/dawn/models.toml`, which the installer doesn't overwrite: it saves the shipped
+copy beside it as `models.toml.new`. Copy the `gpt-6.3-astra` rows from its `[openai]`,
+`[pricing.openai]` and `[thinking.openai]` tables, and the `gemini-helium` and `gemini-4-neon`
+rows from `[gemini]`, `[pricing.gemini]` and `[thinking.gemini]`, into yours, then restart DAWN.
+To keep `gpt-6.2-astra` in a built-in list, add it to `openai_models` (Settings → Language
+Model).
+
+---
+
 ## 2026-12-15 — MCP servers: `capabilities = "read_only"` now takes effect
 
 **What changed.** A `[[mcp.server]]` entry's `capabilities` setting was read but did nothing:

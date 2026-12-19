@@ -139,6 +139,7 @@ OpenAI (developers.openai.com + model reference):
 | prefix | context | note |
 |---|---|---|
 | gpt-6-astra / gpt-6-sol / gpt-6.1-sol / gpt-6.1-terra / gpt-6-luna / gpt-6-cyber | 1050000 | added Nov 2026, each by name (no gpt-6 catch-all) |
+| gpt-6.2-astra / gpt-6.2-sol / gpt-6.3-astra | 1050000 | gpt-6.3-astra added Dec 2026 (922,000 max input) |
 | gpt-5.6-cyber | 400000 | under the gpt-5.6 row it read as 1050000 |
 | gpt-5.6 | 1050000 | luna/sol etc. |
 | gpt-5.5 | 1050000 | API window (Codex surface caps at 400K) |
@@ -160,7 +161,8 @@ Anthropic (**1M is GA at standard pricing since March 2026 — no beta header**)
 | claude-3* | 200000 | |
 
 Gemini (unchanged): all current families 1048576. Gemini 4 (added Nov 2026)
-shares its 1048576 between input and output.
+and gemini-helium (Dec 2026, its own row: the id has no "gemini-4") share
+their 1048576 between input, thinking and output.
 
 ## Max output per request (`max_output` on the `[thinking.*]` rows, Nov 2026)
 
@@ -186,17 +188,20 @@ bare completion collects the stream), so there they are sized by effort too.
 | o3 | 100000 | |
 | claude-mythos-5 | 128000 | each the same model as its Fable (5, 5.1, 5.2) |
 | gemini-3 / gemini-2.5 | 65536 | ai.google.dev model pages |
-| gemini-4 (carbon, argon) / gemini-4-hydrogen | 65536 | synchronous limit; long decode (up to 1M) isn't used |
-| gpt-6-astra / gpt-6-sol / gpt-6.1-sol / gpt-6.1-terra / gpt-6-luna | 128000 | |
+| gemini-4 (carbon, argon) / gemini-4-hydrogen / gemini-4-neon / gemini-helium | 65536 | synchronous limit; long decode (up to 1M) isn't used |
+| gpt-6-astra / gpt-6-sol / gpt-6.1-sol / gpt-6.1-terra / gpt-6-luna / gpt-6.2-astra / gpt-6.2-sol / gpt-6.3-astra | 128000 | |
 
 Reasoning on the newest rows (Nov 2026): each listed GPT-6 model takes low through
 max, and gpt-6-sol, gpt-6.1-terra and gpt-6-luna also take "none" (DAWN's
 "disabled"); gpt-6-astra and gpt-6.1-sol can't turn reasoning off. GPT-6 has no
 family row: gpt-6-cyber (its page lists no effort levels) and any later gpt-6
 model get the OpenAI default, no reasoning parameters, as "gpt-5." does for a
-newer gpt-5.x. Gemini 4 can't turn it off either; Carbon and Argon
-take low/medium/high, Hydrogen adds xhigh (Google's OpenAI endpoint maps
-`reasoning_effort` to `thinking_level`). Cache pricing: `write_5m` is a provider's default write lifetime, the only
+newer gpt-5.x. Gemini 4 and Helium can't turn it off either; Carbon and Argon
+take low/medium/high, Hydrogen and Neon add xhigh, and Helium also takes
+minimal, which the Gemini 4 models answer with HTTP 400 (Google's OpenAI
+endpoint maps `reasoning_effort` to `thinking_level`). DAWN sends no sampling
+parameters (`temperature`, `top_p`, `top_k`) to a cloud model, so Helium's 400
+on `top_k` needs no guard. Cache pricing: `write_5m` is a provider's default write lifetime, the only
 write rate DAWN estimates with (Anthropic 5 minutes; OpenAI GPT-5.6 and later
 30 minutes, since DAWN sets no lifetime), and `write_1h` its longer one
 (Anthropic 1 hour; OpenAI 12 hours, 2.5x, Responses API only). The GPT-6 models write at 1.25x

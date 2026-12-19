@@ -493,7 +493,7 @@
                      type: 'model_list',
                      label: 'Gemini Models',
                      rows: 8, // LLM_CLOUD_MAX_MODELS
-                     placeholder: 'gemini-4-hydrogen\ngemini-4-carbon\ngemini-4-argon',
+                     placeholder: 'gemini-4-hydrogen\ngemini-helium\ngemini-4-neon',
                      hint: 'Available models for quick controls (one per line). 2.5 and later support reasoning.',
                   },
                   gemini_default_model_idx: {
