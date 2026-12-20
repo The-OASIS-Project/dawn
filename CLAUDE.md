@@ -6,7 +6,8 @@ Guidance for Claude Code when working in this repository.
 
 D.A.W.N. (part of The OASIS Project) is a voice-controlled AI assistant daemon written in C/C++. Integrates Whisper ASR (CUDA), Piper TTS (ONNX), cloud + local LLMs (OpenAI/Claude/Ollama/llama.cpp), MQTT command/control, DAP2 satellites (RPi + ESP32), vision, extended thinking, a scheduler, and a plan-executor DSL for multi-step tool orchestration. Primary target: Jetson with CUDA. Also supports x86_64 server mode.
 
-See @ARCHITECTURE.md for subsystem breakdowns, data flow, and module dependencies.
+Before changing threads, locks, module boundaries or startup order, read `ARCHITECTURE.md` (layering rules,
+lock ordering, threading model). It also has the subsystem breakdowns, data flow and module dependencies.
 
 ## ⚠️ THE PRIME DIRECTIVE: WE ALWAYS DO IT RIGHT. WE DON'T DO STOP-GAPS. ⚠️
 
@@ -72,8 +73,8 @@ See @ARCHITECTURE.md for subsystem breakdowns, data flow, and module dependencie
 - **Feedback before implementation.** When the developer asks a question, provide analysis, trade-offs, and a recommendation *first*. Wait for explicit confirmation ("go ahead", "do it", "yes") before coding.
 - **Format before committing.** Every change must pass the format check. The pre-commit hook enforces it on the staged content (`./format_code.sh --staged --check`); CI runs the full-tree `--check`.
 - **GPL header on every new `.c`/`.cpp`/`.h`.** Template at the bottom of this file.
-- **Adding a `dawn.toml` setting? Read @docs/CONFIGURATION_GUIDE.md first.** It touches up to nine files. A setting that `config_write_toml()` doesn't emit is **silently deleted from the user's `dawn.toml`** on their next WebUI settings save — clean build, green tests, no warning. Already shipped four times. `config_to_json()` (GET) + `config_write_toml()` (persist) + `webui_config.c` POST handler always move together, and new sections go in `tests/test_config_roundtrip.c`'s `required[]`.
-- **Never commit anything under `docs/private/`** (gitignored): `TODO.md`, `DONE.md`, unshipped design docs and plans, and `competitors/` (one file per competing project). TODO.md is developer-maintained. It is the list of open work and is loaded into context every session: keep it under 140,000 characters and write rows as its header says (an open item, not a log). When an item ships, delete its row: the pull request is the record of what shipped. DONE.md is a frozen archive of work shipped before 2026-11-27 (much of it before pull requests were used); read it, never add to it.
+- **Adding a `dawn.toml` setting? Read `docs/CONFIGURATION_GUIDE.md` first.** It touches up to nine files. A setting that `config_write_toml()` doesn't emit is **silently deleted from the user's `dawn.toml`** on their next WebUI settings save — clean build, green tests, no warning. Already shipped four times. `config_to_json()` (GET) + `config_write_toml()` (persist) + `webui_config.c` POST handler always move together, and new sections go in `tests/test_config_roundtrip.c`'s `required[]`.
+- **Never commit anything under `docs/private/`** (gitignored): `TODO.md`, `DONE.md`, unshipped design docs and plans, and `competitors/` (one file per competing project). TODO.md is developer-maintained. It is the list of open work: keep it under 140,000 characters and write rows as its header says (an open item, not a log). When an item ships, delete its row: the pull request is the record of what shipped. DONE.md is a frozen archive of work shipped before 2026-11-27 (much of it before pull requests were used); read it, never add to it.
 - **Keep internal planning language out of committed text.** Code comments, build-file comments, and commit messages must stand on their own for a future reader who has none of our working context. So: no references to anything under `docs/private/` or any other untracked doc (they're not in the repo — the pointer dangles), and no internal roadmap shorthand like "Phase A/B/C" of some rollout (meaningless outside the session that coined it). State the substance directly instead — *what* the code does or why, not *where it sits* in our plan. A dated commit hash or a tracked-doc path is fine; a TODO row number or phase label is not.
 - **Design doc commit policy**: commit design docs only when they describe shipped or in-flight code (implementation matches the doc substantially). Docs for planned-but-unstarted work and working/scratch docs live in `docs/private/` — the developer uses them as a local unimplemented-work reminder. To commit one, move it to `docs/` first. New working docs start in `docs/private/`. When unsure, ask.
 - **`UPGRADING.md` is for action, not news.** Add a dated entry at the **top** (newest-first) only when someone upgrading an existing install must do something, or will hit something they need to understand: a manual step (edit config, run a command, re-auth, re-check settings a bug may have dropped), a changed default they may rely on, a removed/renamed setting still in their `dawn.toml`, a new dependency to install, or a one-time cost they'd otherwise take for a fault (a long first start, a rescan). Bug fixes, new features, improved behavior and migrations that need nothing from the user get **no entry**: git history and the PR cover them. Test: if "What you need to do" would be "Nothing", don't write it. Plain language, for a human running the update. It IS tracked and committed (unlike TODO.md/DONE.md).
@@ -120,7 +121,7 @@ make -C build-debug test_<name>
 ./build-debug/tests/test_<name>
 ```
 
-- Dependencies and setup: see @DEPENDENCIES.md and @GETTING_STARTED.md.
+- Dependencies and setup: see `DEPENDENCIES.md` and `GETTING_STARTED.md`.
 - x86_64 server mode: see `docs/GETTING_STARTED_SERVER.md`.
 - Git hooks: `./install-git-hooks.sh` (one-time) installs both:
   - **pre-commit** — `format_code.sh --staged --check`; when source/build files are staged (`src/ include/ common/ tests/ benchmarks/ cmake/`, `CMakeLists.txt`, `*.cmake`) it also builds `tests-ci benches` and runs `ctest -L ci`.
@@ -129,7 +130,7 @@ make -C build-debug test_<name>
 
 ## Code Standards
 
-Full standards in @CODING_STYLE_GUIDE.md. Critical gotchas that differ from typical C:
+Full standards in `CODING_STYLE_GUIDE.md` (read it before writing a new module or auditing style). Critical gotchas that differ from typical C:
 
 - **Return codes**: `SUCCESS` (0) and `FAILURE` (1). **Never use negative returns** (no `-1`, no negative errno). Use error codes > 1 for specific errors.
 - **Naming**: `snake_case` functions/vars, `UPPER_CASE` constants, typedef with `_t` suffix.
@@ -201,7 +202,7 @@ The macros are `OLOG_*` (`common/include/logging.h`), not `LOG_*`, which collide
 - `include/prompts.h` — every prompt and directive DAWN sends a model (the default persona, the voice-output directives, the ASR hint, system-prompt sections, extraction, research, compaction, jobs, briefings, messaging hints), one string-literal macro each so `-Wformat` checks the templates. Tool descriptions stay in their tool modules.
 - `secrets.toml` — API keys / OAuth credentials. **Gitignored.** Never commit.
 
-**Adding or changing a setting** — follow @docs/CONFIGURATION_GUIDE.md. Two mechanisms exist: *tool-owned*
+**Adding or changing a setting** — follow `docs/CONFIGURATION_GUIDE.md`. Two mechanisms exist: *tool-owned*
 config (`config_section` + `config_writer` in `tool_metadata_t`, written back automatically by the tool
 registry — prefer this for anything tool-specific, it has no round-trip hazard) and *global* config
 (`dawn_config_t` + `config_parser.c`, where you must wire the writer yourself). Verify with
@@ -267,7 +268,7 @@ When writing a number for an external audience (atlas, X post, paper, README), c
 
 ## Design Docs
 
-- **Active planning**: @docs/private/TODO.md (master, gitignored), plus per-feature docs: shipped/in-flight in `docs/` (e.g., `PHONE_SMS_DESIGN.md`, `DEEP_RESEARCH_DESIGN.md`), unstarted in `docs/private/`. Worktrees don't have `docs/private/`; read it from the main checkout.
+- **Active planning**: `docs/private/TODO.md` (master, gitignored; read it before picking up, planning or closing out work), plus per-feature docs: shipped/in-flight in `docs/` (e.g., `PHONE_SMS_DESIGN.md`, `DEEP_RESEARCH_DESIGN.md`), unstarted in `docs/private/`. Worktrees don't have `docs/private/`; read it from the main checkout.
 - **Shipped work**: the merged pull requests (`gh pr list --state merged --search …`, `git log --merges --grep …`). `docs/private/DONE.md` (gitignored) is a frozen archive of what shipped before 2026-11-27; nothing is added to it.
 - **Archived designs**: [atlas/dawn](https://github.com/The-OASIS-Project/atlas/tree/main/dawn) — shipped-feature design docs kept for historical reference. Memory subsystem under [`memory/`](https://github.com/The-OASIS-Project/atlas/tree/main/dawn/memory) (system design, injection filter, cat-2 temporal, reranker investigation, LoCoMo cat-3 profiling). Everything else flat under [`archive/`](https://github.com/The-OASIS-Project/atlas/tree/main/dawn/archive) — RAG, user auth, plan executor, scheduler, image search, CalDAV, email, etc.
 
