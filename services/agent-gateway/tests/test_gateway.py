@@ -2828,9 +2828,15 @@ def test_the_task_list_carries_the_start_of_a_long_report():
    long = {**{k: "x" for k in keys}, "summary": "r" * 60000, "published": None}
    rows = [server.listed(long) for _ in range(50)]
    assert len(json.dumps({"tasks": rows})) < 1024 * 1024  # DAWN's reply limit
-   assert rows[0]["summary"].startswith("r" * server.LIST_SUMMARY_CAP)
-   assert len(rows[0]["summary"]) < 60000
+   assert rows[0]["summary"].startswith("r" * 7000)
+   assert len(rows[0]["summary"]) <= server.LIST_SUMMARY_CAP
    assert server.public(long)["summary"] == "r" * 60000  # one task alone: whole
    short = {**long, "summary": "done"}
    assert server.listed(short)["summary"] == "done"
    assert server.listed({**long, "summary": None})["summary"] is None
+   # Three-byte characters: bounded in bytes, as UTF-8 and with every character escaped.
+   cjk = [server.listed({**long, "summary": "\u6f22" * 60000}) for _ in range(50)]
+   assert len(cjk[0]["summary"].encode()) <= server.LIST_SUMMARY_CAP
+   assert len(json.dumps({"tasks": cjk}, ensure_ascii=False).encode()) < 1024 * 1024
+   assert len(json.dumps({"tasks": cjk})) < 1024 * 1024
+   assert cjk[0]["summary"].startswith("\u6f22" * 2000)
