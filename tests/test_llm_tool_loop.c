@@ -76,6 +76,7 @@ typedef enum {
    SCRIPT_REPEAT_LAST,     /* as above, but the last reply repeats the one before it */
    SCRIPT_TEXT_AT,         /* text (no tools) at call s_at */
    SCRIPT_FINISH_AT,       /* a save and a finish at call s_at */
+   SCRIPT_REPEAT_AT,       /* every reply a lookup and a save; call s_at repeats the one before */
 } script_t;
 
 static session_t s_session;
@@ -85,7 +86,12 @@ static int s_calls;
 static int s_sent_iteration[TEST_MAX_CALLS];
 static bool s_note_last[TEST_MAX_CALLS];     /* the history's last entry was the note */
 static bool s_cap_note_last[TEST_MAX_CALLS]; /* ... was the step-cap note */
-static bool s_flag_in_call[TEST_MAX_CALLS];  /* the save-step flag during the call */
+static bool s_dup_note_last[TEST_MAX_CALLS]; /* ... was the repeated-call note */
+static bool s_ask_note_last[TEST_MAX_CALLS]; /* ... was the ask for the outcome */
+static int s_wordless_answers; /* answer-only replies still to come back as thinking alone */
+static bool s_calls_fail;      /* every call that runs reports a failure */
+static int s_failed_seen;      /* the failed calls the last duplicate check was given */
+static bool s_flag_in_call[TEST_MAX_CALLS]; /* the save-step flag during the call */
 static int s_batches;
 static int s_lookups_run[TEST_MAX_CALLS];
 static int s_lookups_refused[TEST_MAX_CALLS];
@@ -146,10 +152,17 @@ static int scripted_provider(struct json_object *history,
    s_sent_iteration[call] = iteration;
    s_note_last[call] = history_ends_with(history, TEST_NOTE);
    s_cap_note_last[call] = history_ends_with(history, TOOL_LOOP_DIRECTIVE_ITERATION_CAP);
+   s_dup_note_last[call] = history_ends_with(history, TOOL_LOOP_NOTE_DUPLICATE_CALL);
+   s_ask_note_last[call] = history_ends_with(history, TOOL_LOOP_DIRECTIVE_REPORT_OUTCOME);
    s_flag_in_call[call] = atomic_load(&s_session.turn_save_step);
 
    /* Tools off: a server that honors it answers in words. */
    if (iteration >= LLM_TOOLS_MAX_ITERATIONS) {
+      if (s_wordless_answers > 0) {
+         s_wordless_answers--;
+         result->thinking_content = strdup("thought it over");
+         return 0;
+      }
       result->text = strdup("the answer");
       return 0;
    }
@@ -164,7 +177,8 @@ static int scripted_provider(struct json_object *history,
       return 0;
    }
    char args[64];
-   if (s_script == SCRIPT_REPEAT_LAST && step == LLM_TOOLS_MAX_ITERATIONS + 1) {
+   if ((s_script == SCRIPT_REPEAT_LAST && step == LLM_TOOLS_MAX_ITERATIONS + 1) ||
+       (s_script == SCRIPT_REPEAT_AT && step == s_at)) {
       add_call(result, TOOL_LOOKUP, s_prev_args);
    } else {
       snprintf(args, sizeof(args), "{\"q\":\"query %d\"}", step);
@@ -204,7 +218,8 @@ int llm_tools_execute_all(const tool_call_list_t *calls,
                                                   tool_call_policy_caller(), false,
                                                   &verdict) == TOOL_CALL_ALLOW;
       r->success = allowed;
-      r->is_error = !allowed;
+      r->is_error = !allowed || s_calls_fail;
+      r->kind = allowed ? kind : TOOL_KIND_ACT; /* as the real executor sets it */
       r->should_respond = true;
       snprintf(r->result, sizeof(r->result), "%s", allowed ? "ok" : "refused");
       if (allowed && strcmp(c->name, TOOL_FINISH) == 0) {
@@ -230,7 +245,9 @@ int llm_tools_execute_all(const tool_call_list_t *calls,
 bool llm_tools_is_duplicate_call(struct json_object *history,
                                  const char *tool_name,
                                  const char *tool_args,
-                                 llm_history_format_t format) {
+                                 llm_history_format_t format,
+                                 const llm_tools_failed_calls_t *failed) {
+   s_failed_seen = failed ? failed->count : -1;
    (void)history;
    (void)tool_name;
    (void)format;
@@ -634,6 +651,11 @@ void setUp(void) {
    memset(s_sent_iteration, 0, sizeof(s_sent_iteration));
    memset(s_note_last, 0, sizeof(s_note_last));
    memset(s_cap_note_last, 0, sizeof(s_cap_note_last));
+   memset(s_dup_note_last, 0, sizeof(s_dup_note_last));
+   memset(s_ask_note_last, 0, sizeof(s_ask_note_last));
+   s_wordless_answers = 0;
+   s_calls_fail = false;
+   s_failed_seen = 0;
    memset(s_flag_in_call, 0, sizeof(s_flag_in_call));
    memset(s_lookups_run, 0, sizeof(s_lookups_run));
    memset(s_lookups_refused, 0, sizeof(s_lookups_refused));
@@ -686,6 +708,23 @@ static char *run_loop_steps(const char *save_note, int64_t ceiling, int max_step
 
 static char *run_loop(const char *save_note, int64_t ceiling) {
    return run_loop_steps(save_note, ceiling, 0);
+}
+
+/* A turn someone is waiting on (a WebUI or voice question). */
+static char *run_foreground_loop(void) {
+   llm_tool_loop_params_t p = {
+      .conversation_history = s_history,
+      .input_text = "the question",
+      .model = "test-model",
+      .provider_fn = scripted_provider,
+      .history_format = LLM_HISTORY_OPENAI,
+      .session_id = 1,
+      .has_session = true,
+      .llm_type = LLM_LOCAL,
+      .cancel_flag = &s_session.cancel_requested,
+      .pinned = true,
+   };
+   return llm_tool_iteration_loop(&p);
 }
 
 static int history_notes(void) {
@@ -798,6 +837,58 @@ static void test_save_step_repeat_makes_no_extra_call(void) {
    TEST_ASSERT_EQUAL_INT(1, s_saves_run[LLM_TOOLS_MAX_ITERATIONS]);
 }
 
+/* A repeated call ends the turn on an answer-only call after the note.  When
+ * that reply is thinking alone, the model is asked once for the outcome, as
+ * any wordless ending after tools is: the turn never ends as a failed call. */
+static void test_repeat_with_a_wordless_answer_asks_for_the_outcome(void) {
+   s_script = SCRIPT_REPEAT_AT;
+   s_at = 3;
+   s_wordless_answers = 1;
+   char *reply = run_foreground_loop();
+   TEST_ASSERT_EQUAL_STRING("the answer", reply);
+   free(reply);
+   TEST_ASSERT_EQUAL_INT(5, s_calls); /* two lookups, the repeat, the answer, the ask */
+   TEST_ASSERT_EQUAL_INT(2, s_batches);
+   TEST_ASSERT_TRUE(s_dup_note_last[3]);
+   TEST_ASSERT_TRUE(s_ask_note_last[4]);
+}
+
+/* Thinking alone twice: an empty reply (the caller's "no response" notice), never
+ * NULL, which the caller reports as a failed call. */
+static void test_repeat_with_no_words_at_all_ends_empty(void) {
+   s_script = SCRIPT_REPEAT_AT;
+   s_at = 3;
+   s_wordless_answers = 2;
+   char *reply = run_foreground_loop();
+   TEST_ASSERT_NOT_NULL(reply);
+   TEST_ASSERT_EQUAL_STRING("", reply);
+   free(reply);
+   TEST_ASSERT_EQUAL_INT(5, s_calls);
+}
+
+/* A repeat answered in words is the reply, after the note alone. */
+static void test_repeat_answer_is_the_reply(void) {
+   s_script = SCRIPT_REPEAT_AT;
+   s_at = 3;
+   char *reply = run_foreground_loop();
+   TEST_ASSERT_EQUAL_STRING("the answer", reply);
+   free(reply);
+   TEST_ASSERT_EQUAL_INT(4, s_calls);
+   TEST_ASSERT_TRUE(s_dup_note_last[3]);
+}
+
+/* A failed fetch may be retried once; a failed action or state change may have
+ * happened anyway, so only the fetch is handed to the duplicate check. */
+static void test_only_failed_fetches_earn_a_retry(void) {
+   s_script = SCRIPT_TEXT_AT;
+   s_at = 3;
+   s_calls_fail = true;
+   char *reply = run_loop(NULL, 0);
+   free(reply);
+   TEST_ASSERT_EQUAL_INT(2, s_batches);     /* each a lookup (fetch) and a save (state) */
+   TEST_ASSERT_EQUAL_INT(1, s_failed_seen); /* at the second: the first batch's lookup */
+}
+
 /* A turn that ends before its last step is never told about it. */
 static void test_early_end_appends_no_note(void) {
    s_script = SCRIPT_TEXT_AT;
@@ -898,6 +989,10 @@ int main(void) {
    RUN_TEST(test_save_turn_ends_after_its_save_step);
    RUN_TEST(test_save_step_repeat_makes_no_extra_call);
    RUN_TEST(test_early_end_appends_no_note);
+   RUN_TEST(test_repeat_with_a_wordless_answer_asks_for_the_outcome);
+   RUN_TEST(test_repeat_with_no_words_at_all_ends_empty);
+   RUN_TEST(test_repeat_answer_is_the_reply);
+   RUN_TEST(test_only_failed_fetches_earn_a_retry);
    RUN_TEST(test_save_step_without_calls_returns_its_words);
    RUN_TEST(test_finish_ends_the_turn_at_its_step);
    RUN_TEST(test_finish_reply_is_kept_in_an_answer_turn);

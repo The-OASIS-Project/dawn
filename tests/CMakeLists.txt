@@ -2340,6 +2340,15 @@ dawn_add_unit_test(test_tavily_rate_limit
    LIBS    dawn_common unity pthread
    LABEL   ci)
 
+# url_fetch's handling of a fetched page: whole, and a chrome head's snippet first.
+dawn_add_unit_test(test_url_tool
+   SOURCES test_url_tool.c
+           ${SRC_ROOT}/src/tools/url_tool.c
+           ${SRC_ROOT}/src/tools/url_fetcher_detect.c
+           ${SRC_ROOT}/src/tools/url_snippet_cache.c
+   LIBS    dawn_common unity pthread
+   LABEL   ci)
+
 dawn_add_unit_test(test_flaresolverr_error_detection
    SOURCES test_flaresolverr_error_detection.c
            ${SRC_ROOT}/src/tools/url_fetcher_detect.c
