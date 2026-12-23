@@ -749,6 +749,17 @@
                break;
             case 'stream_end':
                DawnStreaming.handleEnd(msg.payload);
+               // A turn in view that completed (a retry after a failed attempt
+               // included) leaves no failure to keep up.  Another conversation's
+               // turn (another client's, a job's) doesn't clear this one's.
+               if (msg.payload && msg.payload.reason === 'complete' && turnErrorToast) {
+                  const conv = msg.payload.conversation_id;
+                  const active = DawnHistory.getActiveConversationId();
+                  if (!conv || Number(conv) === Number(active)) {
+                     turnErrorToast.dismiss();
+                     turnErrorToast = null;
+                  }
+               }
                // LLM response complete — next context message will have fresh data
                DawnHistory.clearContextGuard();
                break;

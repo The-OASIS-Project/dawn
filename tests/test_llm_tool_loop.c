@@ -90,6 +90,7 @@ static bool s_cap_note_last[TEST_MAX_CALLS]; /* ... was the step-cap note */
 static bool s_dup_note_last[TEST_MAX_CALLS]; /* ... was the repeated-call note */
 static bool s_ask_note_last[TEST_MAX_CALLS]; /* ... was the ask for the outcome */
 static int s_wordless_answers; /* answer-only replies still to come back as thinking alone */
+static bool s_blank_text;      /* a wordless reply carries whitespace as its text */
 static bool s_calls_fail;      /* every call that runs reports a failure */
 static int s_failing_answers;  /* answer-only calls still to fail (rc != 0) */
 static bool s_silent;          /* every tool handles its own output (should_respond false) */
@@ -173,6 +174,7 @@ static int scripted_provider(struct json_object *history,
       if (s_wordless_answers > 0) {
          s_wordless_answers--;
          result->thinking_content = strdup("thought it over");
+         result->text = s_blank_text ? strdup("\n \n") : NULL;
          return 0;
       }
       result->text = strdup("the answer");
@@ -191,6 +193,7 @@ static int scripted_provider(struct json_object *history,
    if (s_script == SCRIPT_WORDLESS_AT && step == s_at) {
       free(result->thinking_content);
       result->thinking_content = strdup("first thoughts");
+      result->text = s_blank_text ? strdup("\n \n") : NULL;
       return 0;
    }
    char args[64];
@@ -672,6 +675,7 @@ void setUp(void) {
    memset(s_dup_note_last, 0, sizeof(s_dup_note_last));
    memset(s_ask_note_last, 0, sizeof(s_ask_note_last));
    s_wordless_answers = 0;
+   s_blank_text = false;
    s_calls_fail = false;
    s_failing_answers = 0;
    s_silent = false;
@@ -991,6 +995,21 @@ static void test_wordless_first_reply_is_signalled(void) {
    TEST_ASSERT_NOT_NULL(strstr(s_session.final_answer.reasoning_json, "first thoughts"));
 }
 
+/* A reply of whitespace alone is no reply: after tools it gets the ask for the
+ * outcome, and a blank ask ends the turn as an empty, wordless one. */
+static void test_a_blank_reply_is_wordless(void) {
+   s_script = SCRIPT_WORDLESS_AT;
+   s_at = 3;
+   s_wordless_answers = 1;
+   s_blank_text = true;
+   char *reply = run_foreground_loop();
+   TEST_ASSERT_EQUAL_STRING("", reply);
+   free(reply);
+   TEST_ASSERT_EQUAL_INT(4, s_calls); /* two steps, the blank reply, the ask */
+   TEST_ASSERT_TRUE(s_ask_note_last[3]);
+   TEST_ASSERT_TRUE(llm_tool_loop_ended_wordless());
+}
+
 /* After tools, a wordless reply asks for the outcome; asked and wordless again,
  * the ending is signalled with the ask's thinking.  A background turn asks
  * nothing and is signalled with the first. */
@@ -1126,6 +1145,7 @@ int main(void) {
    RUN_TEST(test_wordless_first_reply_is_signalled);
    RUN_TEST(test_wordless_after_tools_is_signalled);
    RUN_TEST(test_failed_ask_and_silent_tools_are_not_wordless);
+   RUN_TEST(test_a_blank_reply_is_wordless);
    RUN_TEST(test_wordless_cap_and_context_full_answers_are_signalled);
    return UNITY_END();
 }

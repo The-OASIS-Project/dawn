@@ -30,6 +30,7 @@
 
 #include "llm/llm_tool_loop.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -367,6 +368,20 @@ static int call_provider(const llm_tool_loop_params_t *params,
    return rc;
 }
 
+/* Whether @p text has anything to show: a reply of whitespace alone is no
+ * reply (it finalizes to nothing). */
+static bool has_words(const char *text) {
+   if (text == NULL) {
+      return false;
+   }
+   for (const char *c = text; *c; c++) {
+      if (!isspace((unsigned char)*c)) {
+         return true;
+      }
+   }
+   return false;
+}
+
 /* The turn's last word: @p note (when not NULL) appended (and saved) after the
  * tool results, then one call with tools disabled.  Returns the answer (caller frees),
  * "" when the call brings no text (a reply of thinking alone), or NULL when the call
@@ -387,7 +402,7 @@ static char *final_answer_without_tools(llm_tool_loop_params_t *params,
    const int rc = call_provider(params, "", iteration, true, &result);
    char *text = NULL;
    if (rc == 0) {
-      text = strdup(result.text ? result.text : "");
+      text = strdup(has_words(result.text) ? result.text : "");
       const char *label = reasoning_provider_label(params->llm_type, params->cloud_provider);
       if (result.text) {
          tool_loop_stash_final(params, &result, label);
@@ -765,12 +780,12 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
        * free() identically to the populated path. */
       if (!result.has_tool_calls) {
          const char *label = reasoning_provider_label(params->llm_type, params->cloud_provider);
-         if (result.text == NULL && iteration > 0) {
+         if (!has_words(result.text) && iteration > 0) {
             char *reasoning = build_reasoning_json(&result, label);
             llm_tool_response_free(&result);
             return ask_for_outcome(params, &ictx, iteration, reasoning);
          }
-         if (result.text == NULL) {
+         if (!has_words(result.text)) {
             OLOG_INFO("Tool loop: provider returned empty content at iteration %d "
                       "(clean end_turn, no response needed)",
                       iteration);
