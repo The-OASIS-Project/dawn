@@ -343,8 +343,9 @@ static int call_provider(const llm_tool_loop_params_t *params,
 }
 
 /* The turn's last word: @p note (when not NULL) appended (and saved) after the
- * tool results, then one call with tools disabled.  Returns the answer (caller frees), or
- * NULL when the call fails or brings no text. */
+ * tool results, then one call with tools disabled.  Returns the answer (caller frees),
+ * "" when the call brings no text (a reply of thinking alone), or NULL when the call
+ * fails or is stopped. */
 static char *final_answer_without_tools(llm_tool_loop_params_t *params,
                                         const char *note,
                                         int iteration) {
@@ -360,15 +361,38 @@ static char *final_answer_without_tools(llm_tool_loop_params_t *params,
    note_request(params, "");
    const int rc = call_provider(params, "", iteration, true, &result);
    char *text = NULL;
-   if (rc == 0 && result.text) {
-      text = strdup(result.text);
-      tool_loop_stash_final(params, &result,
-                            reasoning_provider_label(params->llm_type, params->cloud_provider));
-   } else if (rc != 0) {
+   if (rc == 0) {
+      text = strdup(result.text ? result.text : "");
+      if (result.text) {
+         tool_loop_stash_final(params, &result,
+                               reasoning_provider_label(params->llm_type, params->cloud_provider));
+      }
+   } else {
       keep_stopped_reply(params, &result);
    }
    llm_tool_response_free(&result);
    return text;
+}
+
+/* Tools ran this turn and the model ended without a word: the user would see
+ * nothing, even when a tool failed.  Ask once for the outcome, tools off.  A
+ * background turn has no one waiting (its job judges an empty ending), and a
+ * stopped turn asks nothing.  Returns the answer, "" when there is none, or NULL
+ * when the turn was stopped during the ask. */
+static char *ask_for_outcome(llm_tool_loop_params_t *params,
+                             const llm_interrupt_ctx_t *ictx,
+                             int iteration) {
+   if (!params->is_background && !llm_interrupt_ctx_triggered(ictx)) {
+      OLOG_INFO("Tool loop: empty content at iteration %d after tool calls; asking for "
+                "the outcome",
+                iteration);
+      char *answer = final_answer_without_tools(params, TOOL_LOOP_DIRECTIVE_REPORT_OUTCOME,
+                                                iteration);
+      if (answer || llm_interrupt_ctx_triggered(ictx)) {
+         return answer;
+      }
+   }
+   return strdup("");
 }
 
 /**
@@ -504,6 +528,7 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
    }
 
    char *final_response = NULL;
+   llm_tools_failed_calls_t failed_calls = { 0 }; /* this turn's, for the duplicate check */
 
    /* Cancellation policy for this turn (loop-invariant).  A background turn
     * (job / deep research) breaks only on its own session cancel flag; a
@@ -703,23 +728,9 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
        * call failure.  malloc(1) so the caller owns a heap pointer it can
        * free() identically to the populated path. */
       if (!result.has_tool_calls) {
-         if (result.text == NULL && iteration > 0 && !params->is_background &&
-             !llm_interrupt_ctx_triggered(&ictx)) {
-            /* Tools ran this turn and the model ended without a word: the user
-             * would see nothing, even when a tool failed.  Ask once for the
-             * outcome, tools off.  (A background turn has no one waiting; its
-             * empty ending is judged by its job.) */
-            OLOG_INFO("Tool loop: empty content at iteration %d after tool calls; asking for "
-                      "the outcome",
-                      iteration);
+         if (result.text == NULL && iteration > 0) {
             llm_tool_response_free(&result);
-            char *answer = final_answer_without_tools(params, TOOL_LOOP_DIRECTIVE_REPORT_OUTCOME,
-                                                      iteration);
-            /* Stopped during that call: no reply, never an empty finished one. */
-            if (answer || llm_interrupt_ctx_triggered(&ictx)) {
-               return answer;
-            }
-            memset(&result, 0, sizeof(result)); /* freed above: nothing left to free */
+            return ask_for_outcome(params, &ictx, iteration);
          }
          if (result.text == NULL) {
             OLOG_INFO("Tool loop: provider returned empty content at iteration %d "
@@ -773,38 +784,23 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
        * save step: nothing follows it to loop, and the check would cost a call. */
       if (!save_step && result.tool_calls.count > 0 &&
           llm_tools_is_duplicate_call(params->conversation_history, result.tool_calls.calls[0].name,
-                                      result.tool_calls.calls[0].arguments,
-                                      params->history_format)) {
+                                      result.tool_calls.calls[0].arguments, params->history_format,
+                                      &failed_calls)) {
          OLOG_WARNING("Tool loop: Duplicate tool call detected, forcing text response");
 
-         /* Add a hint to use existing results.  Phrased as a plain instruction
-          * (no "[System:]" prefix) so a reasoning model doesn't mistake this
-          * daemon control message for an injected directive and flag it; tool-
-          * agnostic wording since this fires for any repeated tool, not search. */
-         const int note_at = json_object_array_length(params->conversation_history);
-         append_loop_note(params->conversation_history, TOOL_LOOP_NOTE_DUPLICATE_CALL);
-         persist_appended_tool_turn(params, note_at, NULL, iteration, NULL);
-
          llm_tool_response_free(&result);
 
-         /* Make one more call with tools disabled (iteration = MAX forces no tools) */
-         OLOG_INFO("Tool loop: Making final call without tools to force text response");
-         memset(&result, 0, sizeof(result));
-         note_request(params, "");
-         rc = call_provider(params, "", iteration, true, &result);
-
-         if (rc != 0) {
-            keep_stopped_reply(params, &result);
-            llm_tool_response_free(&result);
-            return NULL;
+         /* One more call with tools disabled, after a note to use the results it
+          * has (a plain instruction, no "[System:]" prefix, so a reasoning model
+          * doesn't take it for an injected directive).  A reply of thinking alone
+          * ends as any wordless ending after tools does, not as a failed call. */
+         char *answer = final_answer_without_tools(params, TOOL_LOOP_NOTE_DUPLICATE_CALL,
+                                                   iteration);
+         if (answer == NULL || answer[0] != '\0') {
+            return answer;
          }
-
-         tool_loop_stash_final(params, &result,
-                               reasoning_provider_label(params->llm_type, params->cloud_provider));
-         final_response = result.text;
-         result.text = NULL;
-         llm_tool_response_free(&result);
-         return final_response;
+         free(answer);
+         return ask_for_outcome(params, &ictx, iteration);
       }
 
       /* Step 6: Execute tools */
@@ -850,6 +846,10 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
                    results->results[i].tool_call_id, strlen(content),
                    results->results[i].is_error ? "error" : "ok");
          OLOG_DEBUG("  Tool result [%d]: %.200s%s", i, content, strlen(content) > 200 ? "..." : "");
+         if (results->results[i].is_error && failed_calls.count < LLM_TOOLS_FAILED_CALLS_MAX) {
+            safe_strscpy(failed_calls.ids[failed_calls.count], results->results[i].tool_call_id);
+            failed_calls.count++;
+         }
       }
 
       /* Step 7: Check follow-up context BEFORE appending to history.

@@ -35,13 +35,46 @@
 /* Maximum messages to check for duplicate tool calls (performance optimization) */
 #define DUPLICATE_CHECK_LOOKBACK 10
 
+/* A matching earlier call either settles it (it worked: a repeat is a loop) or
+ * is one the turn saw fail, which one retry may repeat. */
+typedef struct {
+   const llm_tools_failed_calls_t *failed;
+   int failed_matches;
+} dup_scan_t;
+
+/* @p id is one of the turn's failed calls. */
+static bool call_failed(const llm_tools_failed_calls_t *failed, const char *id) {
+   if (!failed || !id) {
+      return false;
+   }
+   for (int i = 0; i < failed->count; i++) {
+      if (strcmp(failed->ids[i], id) == 0) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/* An identical earlier call: true when it decides the repeat is a loop.  Counts
+ * the failed ones it is shown: the second is a loop (the retry already ran). */
+static bool match_is_loop(dup_scan_t *scan, struct json_object *call) {
+   struct json_object *id_obj = NULL;
+   const char *id = json_object_object_get_ex(call, "id", &id_obj) ? json_object_get_string(id_obj)
+                                                                   : NULL;
+   if (!call_failed(scan->failed, id)) {
+      return true;
+   }
+   return ++scan->failed_matches > 1;
+}
+
 /**
  * @brief Check OpenAI-format history for duplicate tool call
  */
 static bool is_duplicate_in_openai_history(struct json_object *history,
                                            const char *tool_name,
                                            const char *tool_args,
-                                           int min_idx) {
+                                           int min_idx,
+                                           dup_scan_t *scan) {
    int len = json_object_array_length(history);
 
    for (int i = len - 1; i >= min_idx; i--) {
@@ -91,7 +124,7 @@ static bool is_duplicate_in_openai_history(struct json_object *history,
                args_match = true;
             }
 
-            if (args_match) {
+            if (args_match && match_is_loop(scan, tc)) {
                return true;
             }
          }
@@ -106,7 +139,8 @@ static bool is_duplicate_in_openai_history(struct json_object *history,
 static bool is_duplicate_in_claude_history(struct json_object *history,
                                            const char *tool_name,
                                            const char *tool_args,
-                                           int min_idx) {
+                                           int min_idx,
+                                           dup_scan_t *scan) {
    /* Claude stores the input as an object, and json-c prints it in its own spacing, so
     * compare parsed JSON: no args is an empty object; args that aren't JSON match nothing */
    json_object *want = (tool_args && tool_args[0] != '\0') ? json_tokener_parse(tool_args)
@@ -160,7 +194,7 @@ static bool is_duplicate_in_claude_history(struct json_object *history,
 
          json_object *input_obj;
          if (json_object_object_get_ex(block, "input", &input_obj) &&
-             json_object_equal(input_obj, want)) {
+             json_object_equal(input_obj, want) && match_is_loop(scan, block)) {
             found = true;
             break;
          }
@@ -212,7 +246,8 @@ static int last_real_user_msg_index(struct json_object *history, llm_history_for
 bool llm_tools_is_duplicate_call(struct json_object *history,
                                  const char *tool_name,
                                  const char *tool_args,
-                                 llm_history_format_t format) {
+                                 llm_history_format_t format,
+                                 const llm_tools_failed_calls_t *failed) {
    if (!history || !tool_name)
       return false;
 
@@ -252,11 +287,12 @@ bool llm_tools_is_duplicate_call(struct json_object *history,
       min_idx = turn_start;
    }
 
+   dup_scan_t scan = { .failed = failed };
    bool is_dup;
    if (format == LLM_HISTORY_CLAUDE) {
-      is_dup = is_duplicate_in_claude_history(history, tool_name, tool_args, min_idx);
+      is_dup = is_duplicate_in_claude_history(history, tool_name, tool_args, min_idx, &scan);
    } else {
-      is_dup = is_duplicate_in_openai_history(history, tool_name, tool_args, min_idx);
+      is_dup = is_duplicate_in_openai_history(history, tool_name, tool_args, min_idx, &scan);
    }
 
    if (is_dup) {

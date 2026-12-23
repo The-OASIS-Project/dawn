@@ -823,6 +823,15 @@ int llm_tools_build_disabled_hint(bool is_remote, char *buffer, size_t buffer_si
  */
 void llm_tool_response_free(llm_tool_response_t *response);
 
+/** The ids of a turn's tool calls that failed, for llm_tools_is_duplicate_call().
+ *  Past LLM_TOOLS_FAILED_CALLS_MAX a failure isn't recorded, and a repeat of it
+ *  is a duplicate as any other is. */
+#define LLM_TOOLS_FAILED_CALLS_MAX 32
+typedef struct {
+   char ids[LLM_TOOLS_FAILED_CALLS_MAX][LLM_TOOLS_ID_LEN]; /**< failed calls' tool_call_id */
+   int count;                                              /**< entries used */
+} llm_tools_failed_calls_t;
+
 /**
  * @brief Check if a tool call is a duplicate of a previous call in conversation history
  *
@@ -834,12 +843,16 @@ void llm_tool_response_free(llm_tool_response_t *response);
  * @param tool_name Name of the tool being called
  * @param tool_args Arguments for the tool call
  * @param format History format hint (OpenAI or Claude)
- * @return true if this exact call was already made, false otherwise
+ * @param failed This turn's calls that failed (NULL for none): one repeat of a
+ *               failed call is a retry, not a loop (a timeout can pass)
+ * @return true if this exact call was already made (and this isn't the one
+ *         retry of a failed call), false otherwise
  */
 bool llm_tools_is_duplicate_call(struct json_object *history,
                                  const char *tool_name,
                                  const char *tool_args,
-                                 llm_history_format_t format);
+                                 llm_history_format_t format,
+                                 const llm_tools_failed_calls_t *failed);
 
 /* =============================================================================
  * Common Tool Execution Helper

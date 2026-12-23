@@ -477,7 +477,8 @@
 /* Appended after a repeated tool call with identical arguments. */
 #define TOOL_LOOP_NOTE_DUPLICATE_CALL                                            \
    "You already called that tool with identical arguments and have its result. " \
-   "Answer using the information you already have — do not call it again."
+   "Answer the user now with the information you have, without calling it "      \
+   "again, and say if anything failed or is left undone."
 
 /* =============================================================================
  * CONVERSATION HISTORY
