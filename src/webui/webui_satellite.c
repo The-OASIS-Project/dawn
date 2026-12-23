@@ -336,10 +336,12 @@ static void *satellite_worker_thread(void *arg) {
       goto cleanup;
    }
 
+   /* A failed or wordless turn: the model is told at the next question (no
+    * row: a satellite's exchange is saved with its voice conversation).  Does
+    * nothing when finalize found no failure. */
+   (void)session_turn_mark_failed(session);
+
    if (!response) {
-      /* The model is told at the next question (no row: a satellite's
-       * exchange is saved with its voice conversation). */
-      (void)session_turn_mark_failed(session);
       satellite_send_error(session, "LLM_ERROR", "Failed to get response from AI");
       satellite_send_stream_end(session, "error");
       terminal_sent = true;

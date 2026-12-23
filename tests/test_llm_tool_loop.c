@@ -1043,14 +1043,15 @@ static void test_wordless_cap_and_context_full_answers_are_signalled(void) {
    TEST_ASSERT_TRUE(llm_tool_loop_ended_wordless());
 }
 
-/* An ask for the outcome whose own call failed leaves its error: no wordless
- * ending.  Neither are silent tools' "". */
+/* An ask for the outcome whose own call failed ends the turn as a failed call
+ * (NULL, even when the error left no code): no wordless ending.  Neither are
+ * silent tools' "". */
 static void test_failed_ask_and_silent_tools_are_not_wordless(void) {
    s_script = SCRIPT_WORDLESS_AT;
    s_at = 3;
    s_failing_answers = 1;
    char *reply = run_foreground_loop();
-   TEST_ASSERT_EQUAL_STRING("", reply);
+   TEST_ASSERT_NULL(reply);
    free(reply);
    TEST_ASSERT_EQUAL_INT(4, s_calls);
    TEST_ASSERT_FALSE(llm_tool_loop_ended_wordless());

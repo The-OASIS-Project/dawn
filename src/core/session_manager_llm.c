@@ -505,13 +505,6 @@ static char *llm_call_finalize(session_t *session, char *response, llm_call_ctx_
        * reply (same thread-local invariant as post_call_error above). */
       if (llm_tool_loop_ended_wordless()) {
          session->turn_failure = SESSION_TURN_FAILURE_NO_REPLY;
-      } else if (post_call_error != LLM_ERR_NONE && !llm_tool_loop_did_skip_followup()) {
-         /* The last call failed after tools ran (the ask for the outcome): the
-          * loop still ends "", but the reply never came.  Every call resets the
-          * error, so silent tools or a budget stop read none. */
-         session->turn_failure = llm_error_is_transient(post_call_error)
-                                     ? SESSION_TURN_FAILURE_UNAVAILABLE
-                                     : SESSION_TURN_FAILURE_ERROR;
       }
    }
 

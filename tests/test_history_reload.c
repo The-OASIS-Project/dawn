@@ -1009,9 +1009,9 @@ void tearDown(void) {
 
 #define SIGNED "\"signature\":\"SIG\""
 
-/* The turn's verdict, as llm_call_finalize decides it: a failed call by its
- * error, an empty answer only when the loop ended wordless or its last call
- * failed (an ask for the outcome), and nothing for an empty answer otherwise. */
+/* The turn's verdict, as llm_call_finalize decides it: a failed call (NULL) by
+ * its error, an empty answer only when the loop ended wordless, and nothing for
+ * any other empty answer (silent tools, a budget stop). */
 static void test_a_turns_failure_verdict(void) {
    static const struct {
       const char *reply;
@@ -1022,8 +1022,6 @@ static void test_a_turns_failure_verdict(void) {
       { NULL, LLM_ERR_TRANSIENT_NETWORK, false, SESSION_TURN_FAILURE_UNAVAILABLE },
       { NULL, LLM_ERR_NONE, false, SESSION_TURN_FAILURE_ERROR },
       { "", LLM_ERR_NONE, true, SESSION_TURN_FAILURE_NO_REPLY },
-      { "", LLM_ERR_TRANSIENT_NETWORK, false, SESSION_TURN_FAILURE_UNAVAILABLE },
-      { "", LLM_ERR_NOT_SELECTED, false, SESSION_TURN_FAILURE_ERROR },
       { "", LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NONE },
       { "An answer.", LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NONE },
    };

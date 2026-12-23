@@ -407,8 +407,8 @@ static char *final_answer_without_tools(llm_tool_loop_params_t *params,
  * a tool failed.  Ask once for the outcome, tools off.  A background turn has
  * no one waiting (its job judges an empty ending), and a stopped turn asks
  * nothing: the ending stands as it was.  Returns the answer, "" when there is
- * none, or NULL when the turn was stopped during the ask.  A "" the ask's own
- * failed call left is no wordless ending: that call's error stands. */
+ * none, or NULL when the ask's call failed or the turn was stopped during it
+ * (a failure its caller reports, never a wordless ending). */
 static char *ask_for_outcome(llm_tool_loop_params_t *params,
                              const llm_interrupt_ctx_t *ictx,
                              int iteration,
@@ -422,11 +422,13 @@ static char *ask_for_outcome(llm_tool_loop_params_t *params,
              "the outcome",
              iteration);
    char *answer = final_answer_without_tools(params, TOOL_LOOP_DIRECTIVE_REPORT_OUTCOME, iteration);
-   if (answer || llm_interrupt_ctx_triggered(ictx)) {
-      return answer;
+   if (!answer) {
+      /* The ask failed or was stopped: the turn ends as that call did (NULL), a
+       * failure its caller reports, never an empty answer.  A hard error can
+       * leave no error code, so "" would read as a quiet ending. */
+      params->ended_wordless = false; /* an earlier wordless call's, not this ending's */
    }
-   params->ended_wordless = false; /* an earlier wordless call's, not this ending's */
-   return strdup("");
+   return answer;
 }
 
 /**
