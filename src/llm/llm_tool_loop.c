@@ -846,7 +846,12 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
                    results->results[i].tool_call_id, strlen(content),
                    results->results[i].is_error ? "error" : "ok");
          OLOG_DEBUG("  Tool result [%d]: %.200s%s", i, content, strlen(content) > 200 ? "..." : "");
-         if (results->results[i].is_error && failed_calls.count < LLM_TOOLS_FAILED_CALLS_MAX) {
+         /* A failed read or fetch may be retried once (a timeout can pass); a
+          * failed action may have happened anyway (a create whose reply was
+          * lost), so a repeat of it stays a duplicate. */
+         const tool_action_kind_t kind = results->results[i].kind;
+         if (results->results[i].is_error && (kind == TOOL_KIND_READ || kind == TOOL_KIND_FETCH) &&
+             failed_calls.count < LLM_TOOLS_FAILED_CALLS_MAX) {
             safe_strscpy(failed_calls.ids[failed_calls.count], results->results[i].tool_call_id);
             failed_calls.count++;
          }

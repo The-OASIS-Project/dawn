@@ -196,6 +196,9 @@ typedef struct {
    /** Set by the callback (llm_tools_result_third_party): framed even when
     *  marked an error, since its text may hold what it ran (a plan's steps). */
    bool third_party_forced;
+   /** The call's kind, as the policy decided it when it ran; TOOL_KIND_ACT for
+    *  a call refused before (or never classified). */
+   tool_action_kind_t kind;
 } tool_result_t;
 
 /** The frame @p r goes in (tool_result_t.third_party), or NULL: a successful
@@ -823,7 +826,7 @@ int llm_tools_build_disabled_hint(bool is_remote, char *buffer, size_t buffer_si
  */
 void llm_tool_response_free(llm_tool_response_t *response);
 
-/** The ids of a turn's tool calls that failed, for llm_tools_is_duplicate_call().
+/** The ids of a turn's reads and fetches that failed, for llm_tools_is_duplicate_call().
  *  Past LLM_TOOLS_FAILED_CALLS_MAX a failure isn't recorded, and a repeat of it
  *  is a duplicate as any other is. */
 #define LLM_TOOLS_FAILED_CALLS_MAX 32
@@ -843,8 +846,8 @@ typedef struct {
  * @param tool_name Name of the tool being called
  * @param tool_args Arguments for the tool call
  * @param format History format hint (OpenAI or Claude)
- * @param failed This turn's calls that failed (NULL for none): one repeat of a
- *               failed call is a retry, not a loop (a timeout can pass)
+ * @param failed This turn's reads and fetches that failed (NULL for none): one
+ *               repeat of one is a retry, not a loop (a timeout can pass)
  * @return true if this exact call was already made (and this isn't the one
  *         retry of a failed call), false otherwise
  */

@@ -89,6 +89,8 @@ static bool s_cap_note_last[TEST_MAX_CALLS]; /* ... was the step-cap note */
 static bool s_dup_note_last[TEST_MAX_CALLS]; /* ... was the repeated-call note */
 static bool s_ask_note_last[TEST_MAX_CALLS]; /* ... was the ask for the outcome */
 static int s_wordless_answers; /* answer-only replies still to come back as thinking alone */
+static bool s_calls_fail;      /* every call that runs reports a failure */
+static int s_failed_seen;      /* the failed calls the last duplicate check was given */
 static bool s_flag_in_call[TEST_MAX_CALLS]; /* the save-step flag during the call */
 static int s_batches;
 static int s_lookups_run[TEST_MAX_CALLS];
@@ -216,7 +218,8 @@ int llm_tools_execute_all(const tool_call_list_t *calls,
                                                   tool_call_policy_caller(), false,
                                                   &verdict) == TOOL_CALL_ALLOW;
       r->success = allowed;
-      r->is_error = !allowed;
+      r->is_error = !allowed || s_calls_fail;
+      r->kind = allowed ? kind : TOOL_KIND_ACT; /* as the real executor sets it */
       r->should_respond = true;
       snprintf(r->result, sizeof(r->result), "%s", allowed ? "ok" : "refused");
       if (allowed && strcmp(c->name, TOOL_FINISH) == 0) {
@@ -244,7 +247,7 @@ bool llm_tools_is_duplicate_call(struct json_object *history,
                                  const char *tool_args,
                                  llm_history_format_t format,
                                  const llm_tools_failed_calls_t *failed) {
-   (void)failed;
+   s_failed_seen = failed ? failed->count : -1;
    (void)history;
    (void)tool_name;
    (void)format;
@@ -651,6 +654,8 @@ void setUp(void) {
    memset(s_dup_note_last, 0, sizeof(s_dup_note_last));
    memset(s_ask_note_last, 0, sizeof(s_ask_note_last));
    s_wordless_answers = 0;
+   s_calls_fail = false;
+   s_failed_seen = 0;
    memset(s_flag_in_call, 0, sizeof(s_flag_in_call));
    memset(s_lookups_run, 0, sizeof(s_lookups_run));
    memset(s_lookups_refused, 0, sizeof(s_lookups_refused));
@@ -872,6 +877,18 @@ static void test_repeat_answer_is_the_reply(void) {
    TEST_ASSERT_TRUE(s_dup_note_last[3]);
 }
 
+/* A failed fetch may be retried once; a failed action or state change may have
+ * happened anyway, so only the fetch is handed to the duplicate check. */
+static void test_only_failed_fetches_earn_a_retry(void) {
+   s_script = SCRIPT_TEXT_AT;
+   s_at = 3;
+   s_calls_fail = true;
+   char *reply = run_loop(NULL, 0);
+   free(reply);
+   TEST_ASSERT_EQUAL_INT(2, s_batches);     /* each a lookup (fetch) and a save (state) */
+   TEST_ASSERT_EQUAL_INT(1, s_failed_seen); /* at the second: the first batch's lookup */
+}
+
 /* A turn that ends before its last step is never told about it. */
 static void test_early_end_appends_no_note(void) {
    s_script = SCRIPT_TEXT_AT;
@@ -975,6 +992,7 @@ int main(void) {
    RUN_TEST(test_repeat_with_a_wordless_answer_asks_for_the_outcome);
    RUN_TEST(test_repeat_with_no_words_at_all_ends_empty);
    RUN_TEST(test_repeat_answer_is_the_reply);
+   RUN_TEST(test_only_failed_fetches_earn_a_retry);
    RUN_TEST(test_save_step_without_calls_returns_its_words);
    RUN_TEST(test_finish_ends_the_turn_at_its_step);
    RUN_TEST(test_finish_reply_is_kept_in_an_answer_turn);

@@ -1512,6 +1512,7 @@ static int llm_tools_execute_from_treg(const tool_call_t *call,
    }
    const char *action = verdict.action;
    const tool_action_kind_t kind = verdict.kind;
+   result->kind = kind;
 
    /* Values that change at runtime aren't in the schema: checked here. */
    if (meta->validate_call) {
