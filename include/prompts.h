@@ -58,6 +58,7 @@
  *     STANDING_DIRECTIONS_NONE
  *     HISTORY_VISUAL_ONLY_REPLY
  *     STOPPED_REPLY_NOTE, STOPPED_REPLY_USER_NOTE
+ *     FAILED_TURN_USER_NOTE, NO_REPLY_TURN_USER_NOTE, FAILED_TURN_NOTE, NO_REPLY_TURN_NOTE
  *     SESSION_POSTS_HEADER, SESSION_POSTS_EARLIER, SESSION_POST_CUT
  *   MEMORY
  *     MEMORY_EXTRACTION_PROMPT_TEMPLATE
@@ -525,6 +526,18 @@
 /* In front of the user's next message after a reply they stopped mid-stream
  * (the reply replays as far as it streamed; llm_history_stopped_noted). */
 #define STOPPED_REPLY_USER_NOTE "The user stopped your previous reply before it finished."
+
+/* In front of the user's next message after a turn that ended with no reply
+ * (llm_history_stopped_noted): its request failed, or the model ended it
+ * without a word. */
+#define FAILED_TURN_USER_NOTE \
+   "Your reply to the user's previous message never reached them: the request failed."
+#define NO_REPLY_TURN_USER_NOTE "You ended your previous turn without a reply to the user."
+
+/* After the words of a question whose turn ended with no reply, in a
+ * summarizer's transcript (llm_history_stopped_marked). */
+#define FAILED_TURN_NOTE "(No reply reached the user: the request failed.)"
+#define NO_REPLY_TURN_NOTE "(The assistant ended its turn without a reply.)"
 
 /* =============================================================================
  * MEMORY

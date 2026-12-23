@@ -88,6 +88,7 @@
 #include "core/path_utils.h"
 #include "core/session_manager.h"
 #include "core/session_reaper.h"
+#include "core/session_turn_failed.h"
 #include "core/text_filter.h"
 #include "core/utterance_dedup.h"
 #include "core/wake_word.h"
@@ -389,9 +390,11 @@ static int g_bargein_disabled = 1;       // Start disabled until after boot cali
 static int g_bargein_user_disabled = 0;  // Set by --no-bargein CLI option
 
 // Shared buffers for LLM thread communication (protected by llm_mutex)
-static char *llm_request_text = NULL;        // Input: command text for LLM
-static char *llm_response_text = NULL;       // Output: LLM response
-static _Atomic int llm_response_silent = 0;  // Flag: tool handled output, no text expected
+static char *llm_request_text = NULL;          // Input: command text for LLM
+static char *llm_response_text = NULL;         // Output: LLM response
+static _Atomic int llm_response_silent = 0;    // Flag: tool handled output, no text expected
+static _Atomic int llm_response_error = 0;     // The call's llm_last_error(), for a failed turn
+static _Atomic int llm_response_wordless = 0;  // The model ended without a word (an empty answer)
 
 /* The local session's turn (session_turn_begin when its user message is
  * added): its token, and whether one is open.  Main-thread state. */
@@ -1420,6 +1423,10 @@ void *llm_worker_thread(void *arg) {
    // rather than an API error. Check before we lose the interrupt state.
    llm_response_silent = (response == NULL && !llm_is_interrupt_requested() &&
                           llm_tool_loop_did_skip_followup());
+   // The call's error, read on this thread (thread-local) for a failed turn's mark.
+   llm_response_error = llm_last_error();
+   llm_response_wordless = (response != NULL && response[0] == '\0' &&
+                            llm_tool_loop_ended_wordless());
 
    // Free local copy
    if (request_text) {
@@ -2812,6 +2819,10 @@ mqtt_disabled:
             // Mirrors the guard in llm_call_finalize.
             if (history_text[0] != '\0') {
                session_add_turn_message(local_session, "assistant", history_text);
+            } else if (llm_response_wordless && !stopped_by_user) {
+               /* The model ended without a word: told at the next question. */
+               local_session->turn_failure = SESSION_TURN_FAILURE_NO_REPLY;
+               (void)session_turn_mark_failed(local_session);
             }
 
             response_final_free(&fin);  // safe: fin.text is NULL on the finalize-failure path
@@ -2838,6 +2849,11 @@ mqtt_disabled:
             pthread_mutex_unlock(&tts_mutex);
 
             OLOG_ERROR("LLM error - no response");
+            /* The model is told at the next question (the session's live history). */
+            local_session->turn_failure = llm_error_is_transient(llm_response_error)
+                                              ? SESSION_TURN_FAILURE_UNAVAILABLE
+                                              : SESSION_TURN_FAILURE_ERROR;
+            (void)session_turn_mark_failed(local_session);
             text_to_speech("I'm sorry but I'm currently unavailable.");
          }
          end_local_turn();

@@ -39,6 +39,7 @@
 #include "core/rate_limiter.h"
 #include "core/session_manager.h"
 #include "core/session_prefix.h"
+#include "core/session_turn_failed.h"
 #include "core/turn_queue.h"
 #include "core/utterance_dedup.h"
 #include "llm/llm_command_parser.h"
@@ -334,6 +335,11 @@ static void *satellite_worker_thread(void *arg) {
       terminal_sent = true;
       goto cleanup;
    }
+
+   /* A failed or wordless turn: the model is told at the next question (no
+    * row: a satellite's exchange is saved with its voice conversation).  Does
+    * nothing when finalize found no failure. */
+   (void)session_turn_mark_failed(session);
 
    if (!response) {
       satellite_send_error(session, "LLM_ERROR", "Failed to get response from AI");

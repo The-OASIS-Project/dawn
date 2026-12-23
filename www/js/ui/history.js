@@ -809,6 +809,8 @@
             }
          };
          (async () => {
+            // A no_reply question's saved thinking, shown once its turn's rows are in.
+            let failedThinking = null;
             for (let mi = 0; mi < messages.length; mi++) {
                const msg = messages[mi];
                // A newer conversation load started — abandon this stale render so the two
@@ -818,10 +820,14 @@
                if (typeof DawnTranscript === 'undefined') continue;
                // A held question (DawnTurnWait) stays last: this row's entries land just
                // before it, at its index, so count from there.
-               const held = transcript.lastElementChild;
-               const entryStart =
-                  transcript.children.length -
-                  (held && held.classList.contains('turn-wait-entry') ? 1 : 0);
+               const last = transcript.lastElementChild;
+               const heldWait = last && last.classList.contains('turn-wait-entry') ? last : null;
+               // A failed turn's thinking ends its turn, where a reply would have been.
+               if (msg.role === 'user' && failedThinking) {
+                  transcript.insertBefore(failedThinking, heldWait);
+                  failedThinking = null;
+               }
+               const entryStart = transcript.children.length - (heldWait ? 1 : 0);
                if (msg.role === 'tool') {
                   // Normally skipped — rendered paired with its assistant call above. But if
                   // that call fell into an earlier, not-yet-loaded page (pagination split a
@@ -927,6 +933,20 @@
                      )
                   );
                }
+               if (msg.role === 'user' && msg.failed) {
+                  DawnTranscriptFailed.markFailed(
+                     DawnTranscriptFailed.lastUserEntry('data-message-id', msg.id),
+                     msg.failed
+                  );
+                  failedThinking = DawnTranscriptFailed.failedThinkingBlock(msg.failed.reasoning);
+               }
+            }
+            if (failedThinking) {
+               const last = transcript.lastElementChild;
+               transcript.insertBefore(
+                  failedThinking,
+                  last && last.classList.contains('turn-wait-entry') ? last : null
+               );
             }
 
             // Add continuation link at bottom for archived conversations (after all messages)

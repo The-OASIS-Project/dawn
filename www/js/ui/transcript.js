@@ -682,6 +682,26 @@
     * @param {string} role - Message role
     * @param {string} text - Message text
     */
+   /**
+    * The thinking block for a saved structured reasoning object ({provider,
+    * duration_ms?, content?, tokens?}; older client-saved rows carry duration in
+    * seconds instead), or null when it holds nothing to show.
+    * @param {Object} reasoning - The row's reasoning object
+    * @returns {HTMLElement|null}
+    */
+   function blockFromReasoning(reasoning) {
+      if (!reasoning || typeof reasoning !== 'object') return null;
+      if (reasoning.content) {
+         const ms = Number(reasoning.duration_ms);
+         return createThinkingBlock({
+            duration: coerceReasoningDuration(ms > 0 ? ms / 1000 : reasoning.duration),
+            content: reasoning.content,
+            tokens: reasoning.tokens || 0,
+         });
+      }
+      return reasoning.tokens ? createReasoningBlock({ tokens: reasoning.tokens }) : null;
+   }
+
    async function addTranscriptEntry(role, text, reasoning, messageId, emailRef) {
       const transcript = DawnElements.transcript;
       if (!transcript) return;
@@ -708,24 +728,15 @@
       // tags. When both are present (Responses API), merge token count into the
       // thinking block — single panel with both stats.
       if (role === 'assistant') {
-         let thinkingData = null;
-         let reasoningData = null;
+         let block = null;
          if (reasoning && typeof reasoning === 'object') {
-            // E3: server-provided structured reasoning ({provider, duration_ms?, content?,
-            // tokens?}; older client-saved rows carry duration in seconds instead).
-            // Prefer this over inline-marker parsing; markers are the legacy fallback below.
-            if (reasoning.content) {
-               const ms = Number(reasoning.duration_ms);
-               thinkingData = {
-                  duration: coerceReasoningDuration(ms > 0 ? ms / 1000 : reasoning.duration),
-                  content: reasoning.content,
-                  tokens: reasoning.tokens || 0,
-               };
-            } else if (reasoning.tokens) {
-               reasoningData = { tokens: reasoning.tokens };
-            }
+            // E3: server-provided structured reasoning.  Preferred over inline-marker
+            // parsing; markers are the legacy fallback below.
+            block = blockFromReasoning(reasoning);
          } else {
             // Legacy: parse inline <dawn:thinking>/<dawn:reasoning> markers from content.
+            let thinkingData = null;
+            let reasoningData = null;
             if (containsThinkingContent(text)) {
                const r = extractThinkingContent(text);
                thinkingData = r.thinking;
@@ -736,13 +747,12 @@
                reasoningData = r.reasoning;
                text = r.remaining;
             }
-         }
-         let block = null;
-         if (thinkingData) {
-            if (reasoningData) thinkingData.tokens = reasoningData.tokens;
-            block = createThinkingBlock(thinkingData);
-         } else if (reasoningData) {
-            block = createReasoningBlock(reasoningData);
+            if (thinkingData) {
+               if (reasoningData) thinkingData.tokens = reasoningData.tokens;
+               block = createThinkingBlock(thinkingData);
+            } else if (reasoningData) {
+               block = createReasoningBlock(reasoningData);
+            }
          }
          if (block) {
             transcript.appendChild(block);
@@ -1003,5 +1013,6 @@
       createDocumentChips: createDocumentChips,
       createEmailChip: createEmailChip,
       markStopped: markStopped,
+      blockFromReasoning: blockFromReasoning,
    };
 })(window);

@@ -749,7 +749,8 @@ body.debug-mode .transcript-entry.debug {
 }
 
 .transcript-entry .role,
-.transcript-entry .transcript-stopped {
+.transcript-entry .transcript-stopped,
+.transcript-entry .transcript-failed {
    /* System font: labels */
    font-family: 'IBM Plex Mono', 'SF Mono', Consolas, monospace;
    font-size: 0.65rem;
@@ -759,9 +760,16 @@ body.debug-mode .transcript-entry.debug {
    letter-spacing: 0.08em;
 }
 
-/* A reply the user stopped before it finished (DawnTranscript.markStopped). */
-.transcript-entry .transcript-stopped {
+/* A reply the user stopped before it finished (DawnTranscript.markStopped), and a
+ * question whose turn ended with no reply (DawnTranscriptFailed.markFailed). */
+.transcript-entry .transcript-stopped,
+.transcript-entry .transcript-failed {
    margin: 0.25rem 0 0;
+}
+
+/* A fault to notice when coming back, unlike a Stop the user chose. */
+.transcript-entry .transcript-failed {
+   color: var(--warning);
 }
 
 .transcript-entry .text {

@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "auth/auth_db_messages.h"
 #include "llm/llm_context_text.h"
 #include "prompts.h"
 
@@ -806,30 +807,65 @@ bool llm_history_is_stopped(struct json_object *msg) {
           json_object_object_get_ex(msg, LLM_HISTORY_STOPPED_KEY, &v) && json_object_get_boolean(v);
 }
 
-static bool has_stopped(struct json_object *history) {
+const char *llm_history_failed_reason(struct json_object *msg) {
+   struct json_object *v = NULL;
+   if (!json_object_is_type(msg, json_type_object) ||
+       !json_object_object_get_ex(msg, LLM_HISTORY_FAILED_KEY, &v) ||
+       !llm_history_is_question(msg)) {
+      return NULL;
+   }
+   const char *reason = json_object_get_string(v);
+   return !reason                                        ? NULL
+          : strcmp(reason, CONV_FAILED_NO_REPLY) == 0    ? CONV_FAILED_NO_REPLY
+          : strcmp(reason, CONV_FAILED_UNAVAILABLE) == 0 ? CONV_FAILED_UNAVAILABLE
+                                                         : CONV_FAILED_ERROR;
+}
+
+const char *llm_history_failed_note(const char *reason, bool to_model) {
+   if (!reason) {
+      return NULL;
+   }
+   const bool wordless = strcmp(reason, CONV_FAILED_NO_REPLY) == 0;
+   if (to_model) {
+      return wordless ? NO_REPLY_TURN_USER_NOTE : FAILED_TURN_USER_NOTE;
+   }
+   return wordless ? NO_REPLY_TURN_NOTE : FAILED_TURN_NOTE;
+}
+
+/* Whether @p history has a stopped reply or a question that got no reply. */
+static bool has_marked(struct json_object *history) {
    const size_t n = json_object_is_type(history, json_type_array)
                         ? json_object_array_length(history)
                         : 0;
    for (size_t i = 0; i < n; i++) {
-      if (llm_history_is_stopped(json_object_array_get_idx(history, i))) {
+      struct json_object *msg = json_object_array_get_idx(history, i);
+      if (llm_history_is_stopped(msg) || llm_history_failed_reason(msg)) {
          return true;
       }
    }
    return false;
 }
 
-/* @p msg (a question after a stopped reply) with @p note in front, added to
- * @p out: an envelope's goes in a message of its own before it (DAWN's text
- * never shares a message with untrusted text). */
-static bool add_noted(struct json_object *out, struct json_object *msg, const char *note) {
+/* @p msg (a question after a stopped reply or a turn that got none) with its
+ * @p n notes in front, added to @p out: an envelope's go in a message of
+ * their own before it (DAWN's text never shares a message with untrusted
+ * text). */
+static bool add_noted(struct json_object *out,
+                      struct json_object *msg,
+                      const char *const *notes,
+                      int n) {
    struct json_object *parts = json_object_new_array();
-   struct json_object *part = parts ? llm_history_context_part(note, MESSAGE_KIND_TURN_CONTEXT)
-                                    : NULL;
-   if (!part) {
-      json_object_put(parts);
+   for (int i = 0; parts && i < n; i++) {
+      struct json_object *part = llm_history_context_part(notes[i], MESSAGE_KIND_TURN_CONTEXT);
+      if (!part) {
+         json_object_put(parts);
+         return false;
+      }
+      json_object_array_add(parts, part);
+   }
+   if (!parts) {
       return false;
    }
-   json_object_array_add(parts, part);
    if (llm_history_kind_of(msg) == MESSAGE_KIND_ENVELOPE) {
       struct json_object *own = llm_history_context_message(parts);
       return own && json_object_array_add(out, own) == 0 &&
@@ -841,26 +877,42 @@ static bool add_noted(struct json_object *out, struct json_object *msg, const ch
 }
 
 struct json_object *llm_history_stopped_noted(struct json_object *history) {
-   if (!has_stopped(history)) {
+   if (!has_marked(history)) {
       return json_object_get(history);
    }
    char label[LLM_CONTEXT_TAG_MAX + 24];
    llm_operator_note_label(llm_history_tag(history), label, sizeof(label));
-   char note[sizeof(label) + sizeof(STOPPED_REPLY_USER_NOTE)];
-   snprintf(note, sizeof(note), "%s%s", label, STOPPED_REPLY_USER_NOTE);
+   char stopped_note[sizeof(label) + sizeof(STOPPED_REPLY_USER_NOTE)];
+   snprintf(stopped_note, sizeof(stopped_note), "%s%s", label, STOPPED_REPLY_USER_NOTE);
+   /* Room for either failed-turn note. */
+   char
+       failed_note[sizeof(label) + sizeof(FAILED_TURN_USER_NOTE) + sizeof(NO_REPLY_TURN_USER_NOTE)];
 
    const size_t n = json_object_array_length(history);
    struct json_object *out = json_object_new_array();
-   bool pending = false;
+   bool pending = false;              /* the last reply was stopped */
+   const char *failed_pending = NULL; /* the last question got no reply: its note */
    for (size_t i = 0; out && i < n; i++) {
       struct json_object *msg = json_object_array_get_idx(history, i);
-      if (pending && llm_history_is_question(msg)) {
-         pending = false;
-         if (!add_noted(out, msg, note)) {
-            json_object_put(out);
-            return NULL;
+      if (llm_history_is_question(msg)) {
+         const char *notes[2]; /* at most a stopped reply's and a failed turn's */
+         int count = 0;
+         if (pending) {
+            notes[count++] = stopped_note;
          }
-         continue;
+         if (failed_pending) {
+            snprintf(failed_note, sizeof(failed_note), "%s%s", label, failed_pending);
+            notes[count++] = failed_note;
+         }
+         pending = false;
+         failed_pending = llm_history_failed_note(llm_history_failed_reason(msg), true);
+         if (count > 0) {
+            if (!add_noted(out, msg, notes, count)) {
+               json_object_put(out);
+               return NULL;
+            }
+            continue;
+         }
       }
       if (is_role(msg, "assistant")) {
          pending = llm_history_is_stopped(msg);
@@ -870,15 +922,13 @@ struct json_object *llm_history_stopped_noted(struct json_object *history) {
    return out;
 }
 
-/* A copy of @p msg (its values shared) with STOPPED_REPLY_NOTE after its text. */
-static struct json_object *marked_copy(struct json_object *msg) {
+/* A copy of @p msg (its values shared) with @p note after its text. */
+static struct json_object *marked_copy(struct json_object *msg, const char *note) {
    struct json_object *content = NULL;
    json_object_object_get_ex(msg, "content", &content);
    if (json_object_is_type(content, json_type_array)) {
       struct json_object *parts = json_object_new_array();
-      struct json_object *part = parts ? llm_history_context_part(STOPPED_REPLY_NOTE,
-                                                                  MESSAGE_KIND_NONE)
-                                       : NULL;
+      struct json_object *part = parts ? llm_history_context_part(note, MESSAGE_KIND_NONE) : NULL;
       if (!part) {
          json_object_put(parts);
          return NULL;
@@ -893,12 +943,12 @@ static struct json_object *marked_copy(struct json_object *msg) {
    const char *text = json_object_is_type(content, json_type_string)
                           ? json_object_get_string(content)
                           : "";
-   const size_t len = strlen(text) + sizeof(STOPPED_REPLY_NOTE) + 2;
+   const size_t len = strlen(text) + sizeof("\n\n") + strlen(note);
    char *joined = malloc(len);
    if (!joined) {
       return NULL;
    }
-   snprintf(joined, len, "%s%s%s", text, *text ? "\n\n" : "", STOPPED_REPLY_NOTE);
+   snprintf(joined, len, "%s%s%s", text, *text ? "\n\n" : "", note);
    struct json_object *copy = json_object_new_object();
    if (copy) {
       json_object_object_foreach(msg, key, val) {
@@ -913,15 +963,17 @@ static struct json_object *marked_copy(struct json_object *msg) {
 }
 
 struct json_object *llm_history_stopped_marked(struct json_object *history) {
-   if (!has_stopped(history)) {
+   if (!has_marked(history)) {
       return json_object_get(history);
    }
    const size_t n = json_object_array_length(history);
    struct json_object *out = json_object_new_array();
    for (size_t i = 0; out && i < n; i++) {
       struct json_object *msg = json_object_array_get_idx(history, i);
-      struct json_object *copy = llm_history_is_stopped(msg) ? marked_copy(msg)
-                                                             : json_object_get(msg);
+      const char *note = llm_history_is_stopped(msg)
+                             ? STOPPED_REPLY_NOTE
+                             : llm_history_failed_note(llm_history_failed_reason(msg), false);
+      struct json_object *copy = note ? marked_copy(msg, note) : json_object_get(msg);
       if (!copy) {
          json_object_put(out);
          return NULL;

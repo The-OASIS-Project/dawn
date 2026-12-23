@@ -252,6 +252,14 @@ void webui_send_transcript_ex(struct session *session,
                               int64_t message_id);
 
 /**
+ * @brief Send @p text as the assistant's notice for a reply with no words
+ *
+ * A transcript with payload.empty_reply, so a client can replace it once the
+ * turn's question is marked (turn_failed).  Display only: never saved.
+ */
+void webui_send_empty_reply_notice(struct session *session, const char *text);
+
+/**
  * @brief Send state update to WebSocket client
  *
  * @param session Session to send to (must be SESSION_TYPE_WEBUI)

@@ -181,7 +181,8 @@ void send_transcript_impl_ex(struct lws *wsi,
                              bool server_saved,
                              int64_t conversation_id,
                              int64_t message_id,
-                             const char *client_ref);
+                             const char *client_ref,
+                             bool empty_reply);
 
 /* =============================================================================
  * Audio Send (used by webui_audio.c)

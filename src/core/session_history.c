@@ -1279,6 +1279,7 @@ static void turn_begin_impl(session_t *session,
    free(session->turn_attached);
    session->turn_attached = NULL;
    session->turn_context_reset = false;
+   session->turn_failure = SESSION_TURN_FAILURE_NONE;
    free(session->turn_pending_user);
    session->turn_pending_user = NULL;
    free(session->turn_pending_reply);

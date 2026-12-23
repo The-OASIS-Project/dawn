@@ -30,6 +30,7 @@
 
 #include "llm/llm_tool_loop.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -73,6 +74,15 @@ static _Thread_local bool s_did_skip_followup = false;
 
 bool llm_tool_loop_did_skip_followup(void) {
    return s_did_skip_followup;
+}
+
+/* Thread-local: the last loop's "" was the model's own wordless ending.  Set
+ * from the loop's params when it returns, so a side call's loop run inside a
+ * turn's iteration can't leave its own value for the turn's. */
+static _Thread_local bool s_ended_wordless = false;
+
+bool llm_tool_loop_ended_wordless(void) {
+   return s_ended_wordless;
 }
 
 /* =============================================================================
@@ -275,6 +285,22 @@ static void keep_stopped_reply(const llm_tool_loop_params_t *params,
    session_release(s);
 }
 
+/* The loop is about to return "" because a clean call brought no text: the
+ * model's wordless ending.  Its reasoning (@p reasoning_json, taken; NULL for
+ * none) is kept for the turn's finalizer, as a final answer's is, to save
+ * with the question it left unanswered. */
+static void end_wordless(llm_tool_loop_params_t *params, char *reasoning_json) {
+   params->ended_wordless = true;
+   session_t *s = reasoning_json ? call_session(params, true) : NULL;
+   if (s) {
+      free(s->final_answer.reasoning_json);
+      s->final_answer.reasoning_json = reasoning_json; /* take ownership */
+      reasoning_json = NULL;
+      session_release(s);
+   }
+   free(reasoning_json);
+}
+
 /* The WebUI's (webui_server.c); without the WebUI there is no stream to end. */
 __attribute__((weak)) void webui_stream_message_end(struct session *session) {
    (void)session;
@@ -342,10 +368,24 @@ static int call_provider(const llm_tool_loop_params_t *params,
    return rc;
 }
 
+/* Whether @p text has anything to show: a reply of whitespace alone is no
+ * reply (it finalizes to nothing). */
+static bool has_words(const char *text) {
+   if (text == NULL) {
+      return false;
+   }
+   for (const char *c = text; *c; c++) {
+      if (!isspace((unsigned char)*c)) {
+         return true;
+      }
+   }
+   return false;
+}
+
 /* The turn's last word: @p note (when not NULL) appended (and saved) after the
  * tool results, then one call with tools disabled.  Returns the answer (caller frees),
  * "" when the call brings no text (a reply of thinking alone), or NULL when the call
- * fails or is stopped. */
+ * fails or is stopped.  A "" is the model's wordless ending (end_wordless). */
 static char *final_answer_without_tools(llm_tool_loop_params_t *params,
                                         const char *note,
                                         int iteration) {
@@ -362,10 +402,13 @@ static char *final_answer_without_tools(llm_tool_loop_params_t *params,
    const int rc = call_provider(params, "", iteration, true, &result);
    char *text = NULL;
    if (rc == 0) {
-      text = strdup(result.text ? result.text : "");
+      text = strdup(has_words(result.text) ? result.text : "");
+      const char *label = reasoning_provider_label(params->llm_type, params->cloud_provider);
       if (result.text) {
-         tool_loop_stash_final(params, &result,
-                               reasoning_provider_label(params->llm_type, params->cloud_provider));
+         tool_loop_stash_final(params, &result, label);
+      }
+      if (text && !text[0]) {
+         end_wordless(params, build_reasoning_json(&result, label));
       }
    } else {
       keep_stopped_reply(params, &result);
@@ -374,25 +417,33 @@ static char *final_answer_without_tools(llm_tool_loop_params_t *params,
    return text;
 }
 
-/* Tools ran this turn and the model ended without a word: the user would see
- * nothing, even when a tool failed.  Ask once for the outcome, tools off.  A
- * background turn has no one waiting (its job judges an empty ending), and a
- * stopped turn asks nothing.  Returns the answer, "" when there is none, or NULL
- * when the turn was stopped during the ask. */
+/* Tools ran this turn and the model ended without a word (@p reasoning_json,
+ * taken: that call's reasoning, or NULL): the user would see nothing, even when
+ * a tool failed.  Ask once for the outcome, tools off.  A background turn has
+ * no one waiting (its job judges an empty ending), and a stopped turn asks
+ * nothing: the ending stands as it was.  Returns the answer, "" when there is
+ * none, or NULL when the ask's call failed or the turn was stopped during it
+ * (a failure its caller reports, never a wordless ending). */
 static char *ask_for_outcome(llm_tool_loop_params_t *params,
                              const llm_interrupt_ctx_t *ictx,
-                             int iteration) {
-   if (!params->is_background && !llm_interrupt_ctx_triggered(ictx)) {
-      OLOG_INFO("Tool loop: empty content at iteration %d after tool calls; asking for "
-                "the outcome",
-                iteration);
-      char *answer = final_answer_without_tools(params, TOOL_LOOP_DIRECTIVE_REPORT_OUTCOME,
-                                                iteration);
-      if (answer || llm_interrupt_ctx_triggered(ictx)) {
-         return answer;
-      }
+                             int iteration,
+                             char *reasoning_json) {
+   if (params->is_background || llm_interrupt_ctx_triggered(ictx)) {
+      end_wordless(params, reasoning_json);
+      return strdup("");
    }
-   return strdup("");
+   free(reasoning_json); /* the ask's own ending speaks for the turn */
+   OLOG_INFO("Tool loop: empty content at iteration %d after tool calls; asking for "
+             "the outcome",
+             iteration);
+   char *answer = final_answer_without_tools(params, TOOL_LOOP_DIRECTIVE_REPORT_OUTCOME, iteration);
+   if (!answer) {
+      /* The ask failed or was stopped: the turn ends as that call did (NULL), a
+       * failure its caller reports, never an empty answer.  A hard error can
+       * leave no error code, so "" would read as a quiet ending. */
+      params->ended_wordless = false; /* an earlier wordless call's, not this ending's */
+   }
+   return answer;
 }
 
 /**
@@ -728,28 +779,35 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
        * call failure.  malloc(1) so the caller owns a heap pointer it can
        * free() identically to the populated path. */
       if (!result.has_tool_calls) {
-         if (result.text == NULL && iteration > 0) {
+         const char *label = reasoning_provider_label(params->llm_type, params->cloud_provider);
+         if (!has_words(result.text) && iteration > 0) {
+            char *reasoning = build_reasoning_json(&result, label);
             llm_tool_response_free(&result);
-            return ask_for_outcome(params, &ictx, iteration);
+            return ask_for_outcome(params, &ictx, iteration, reasoning);
          }
-         if (result.text == NULL) {
+         if (!has_words(result.text)) {
             OLOG_INFO("Tool loop: provider returned empty content at iteration %d "
                       "(clean end_turn, no response needed)",
                       iteration);
+            char *reasoning = build_reasoning_json(&result, label);
             llm_tool_response_free(&result);
             char *empty = malloc(1);
             if (!empty) {
                OLOG_ERROR("Tool loop: malloc(1) failed on empty-content path");
+               free(reasoning);
                return NULL;
             }
             empty[0] = '\0';
+            end_wordless(params, reasoning);
             return empty;
          }
-         tool_loop_stash_final(params, &result,
-                               reasoning_provider_label(params->llm_type, params->cloud_provider));
+         tool_loop_stash_final(params, &result, label);
          final_response = result.text;
          result.text = NULL; /* Transfer ownership to caller */
          llm_tool_response_free(&result);
+         if (!final_response[0]) {
+            end_wordless(params, NULL); /* its reasoning is stashed above */
+         }
          return final_response;
       }
 
@@ -800,7 +858,7 @@ static char *tool_iteration_loop_body(llm_tool_loop_params_t *params) {
             return answer;
          }
          free(answer);
-         return ask_for_outcome(params, &ictx, iteration);
+         return ask_for_outcome(params, &ictx, iteration, NULL);
       }
 
       /* Step 6: Execute tools */
@@ -974,7 +1032,11 @@ char *llm_tool_iteration_loop(llm_tool_loop_params_t *params) {
    /* A side call's own loop (a compaction or summarizer run from inside a turn's
     * iteration) hands the iteration back to the loop it interrupted. */
    const int outer_iteration = llm_cache_monitor_get_iteration();
+   if (params) {
+      params->ended_wordless = false;
+   }
    char *response = tool_iteration_loop_body(params);
    llm_cache_monitor_set_iteration(outer_iteration);
+   s_ended_wordless = params && params->ended_wordless && response && !response[0];
    return response;
 }

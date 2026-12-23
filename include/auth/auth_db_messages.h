@@ -143,6 +143,25 @@ int conv_db_add_rows(int64_t conv_id,
                      int n,
                      int64_t *ids_out);
 
+/** The reasons a question's turn ends with no reply (message_failed.reason). */
+#define CONV_FAILED_UNAVAILABLE "unavailable" /**< the model couldn't be reached */
+#define CONV_FAILED_ERROR "error"             /**< the request failed */
+#define CONV_FAILED_NO_REPLY "no_reply"       /**< the model ended without a word */
+
+/**
+ * @brief Mark user row @p msg_id as a question whose turn ended with no reply
+ *
+ * Only an ordinary user row of a conversation @p user_id owns.  A second mark replaces
+ * the first.  The row's display reads return the mark (failed_reason,
+ * failed_reasoning) and the replay read its reason; it goes with its row.
+ *
+ * @param reason    CONV_FAILED_UNAVAILABLE, CONV_FAILED_ERROR or CONV_FAILED_NO_REPLY
+ * @param reasoning A wordless ending's display-only reasoning JSON, or NULL
+ * @return AUTH_DB_SUCCESS, AUTH_DB_INVALID, AUTH_DB_NOT_FOUND (no such user row
+ *         of the user's) or AUTH_DB_FAILURE.
+ */
+int conv_db_mark_failed(int64_t msg_id, int user_id, const char *reason, const char *reasoning);
+
 /**
  * @brief A message row as the replay read returns it. A separate type from
  *        conversation_message_t so display readers can't reach `llm_blocks`.
@@ -161,8 +180,10 @@ typedef struct {
    int64_t context_of; /**< a kinded row's question, or 0 */
    time_t created_at;
    int is_error;
-   const char *images; /**< a tool row's image ids (JSON array), or NULL */
-   bool stopped;       /**< a reply the user stopped before it finished */
+   const char *images;        /**< a tool row's image ids (JSON array), or NULL */
+   bool stopped;              /**< a reply the user stopped before it finished */
+   const char *failed_reason; /**< a question whose turn ended with no reply: why
+                                   (message_failed.reason), else NULL */
 } conversation_llm_row_t;
 
 /** @return 0 to continue, non-zero to stop. */

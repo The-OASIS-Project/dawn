@@ -84,6 +84,19 @@ void webui_message_appended_add_refs(json_object *frame, int user_id) {
    }
 }
 
+void webui_row_add_failed(json_object *row, const char *reason, const char *reasoning) {
+   json_object *failed = reason ? json_object_new_object() : NULL;
+   if (!failed) {
+      return;
+   }
+   json_object_object_add(failed, "reason", json_object_new_string(reason));
+   json_object *r = reasoning && reasoning[0] ? json_tokener_parse(reasoning) : NULL;
+   if (r) {
+      json_object_object_add(failed, "reasoning", r);
+   }
+   json_object_object_add(row, "failed", failed);
+}
+
 char *webui_message_appended_origin_json(json_object *frame,
                                          const session_t *origin,
                                          const char *client_ref) {
