@@ -868,6 +868,7 @@ list(APPEND DAWN_SOURCES
     src/core/turn_queue.c
     src/core/session_manager_llm.c
     src/core/session_stop.c
+    src/core/session_turn_failed.c
     src/core/job_manager.c
     src/core/job_worker.c
     src/core/job_reinvoke.c
@@ -1049,6 +1050,7 @@ list(APPEND DAWN_SOURCES
     src/auth/auth_db_migrations_v117.c
     src/auth/auth_db_migrations_v118.c
     src/auth/auth_db_migrations_v119.c
+    src/auth/auth_db_migrations_v120.c
     src/auth/auth_db_messages.c
     src/auth/auth_db_conv_prefix.c
     src/auth/auth_db_conv_refs.c

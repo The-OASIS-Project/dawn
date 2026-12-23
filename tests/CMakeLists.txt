@@ -165,6 +165,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v117.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v118.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v119.c
+    ${SRC_ROOT}/src/auth/auth_db_migrations_v120.c
     ${SRC_ROOT}/src/core/tz.c
     ${SRC_ROOT}/src/core/user_tz.c
     ${SRC_ROOT}/src/core/iso8601.c
@@ -909,6 +910,7 @@ dawn_add_unit_test(test_suit_service
 dawn_add_unit_test(test_session_history
    SOURCES test_session_history.c
            ${SRC_ROOT}/src/core/session_history.c
+           ${SRC_ROOT}/src/core/session_turn_failed.c
            ${SRC_ROOT}/src/core/session_catchup.c
            ${SRC_ROOT}/src/core/session_turn_lease.c
            ${SRC_ROOT}/src/core/conv_turn_lease.c

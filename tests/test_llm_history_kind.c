@@ -23,6 +23,7 @@
  */
 
 #include <json-c/json.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -434,6 +435,128 @@ static void test_stopped_marked_for_a_summary(void) {
    json_object_put(h);
 }
 
+/* The notes in front of message @p i of @p h: its leading context parts'
+ * texts, joined by "|" into @p buf ("" for none). */
+static const char *notes_at(struct json_object *h, size_t i, char *buf, size_t len) {
+   buf[0] = '\0';
+   struct json_object *content = NULL;
+   json_object_object_get_ex(json_object_array_get_idx(h, i), "content", &content);
+   const size_t n = json_object_is_type(content, json_type_array)
+                        ? json_object_array_length(content)
+                        : 0;
+   for (size_t k = 0; k < n; k++) {
+      struct json_object *part = json_object_array_get_idx(content, k);
+      struct json_object *kind = NULL;
+      struct json_object *text = NULL;
+      if (!json_object_object_get_ex(part, "_kind", &kind) ||
+          !json_object_object_get_ex(part, "text", &text)) {
+         break;
+      }
+      const size_t used = strlen(buf);
+      snprintf(buf + used, len - used, "%s%s", used ? "|" : "", json_object_get_string(text));
+   }
+   return buf;
+}
+
+#define NOTE(x) "[Operator note] " x
+
+/* A question whose turn got no reply notes the next question, for each reason;
+ * its own tool rows and loop notes in between don't take the note. */
+static void test_failed_note_goes_in_the_next_question(void) {
+   static const struct {
+      const char *reason;
+      const char *note;
+   } cases[] = { { "unavailable", NOTE(FAILED_TURN_USER_NOTE) },
+                 { "error", NOTE(FAILED_TURN_USER_NOTE) },
+                 { "no_reply", NOTE(NO_REPLY_TURN_USER_NOTE) } };
+   for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+      char in[1024];
+      snprintf(in, sizeof(in),
+               "[{\"role\":\"user\",\"content\":\"Q1\",\"_failed\":\"%s\",\"id\":1},"
+               "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"t1\","
+               "\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},"
+               "{\"role\":\"tool\",\"tool_call_id\":\"t1\",\"content\":\"R\"},"
+               "{\"role\":\"user\",\"content\":\"N\",\"_kind\":\"loop_note\"},"
+               "{\"role\":\"user\",\"content\":\"Q2\",\"id\":2},"
+               "{\"role\":\"assistant\",\"content\":\"A2\",\"id\":3},"
+               "{\"role\":\"user\",\"content\":\"Q3\",\"id\":4}]",
+               cases[c].reason);
+      struct json_object *h = parse(in);
+      struct json_object *out = llm_history_stopped_noted(h);
+      TEST_ASSERT_NOT_NULL(out);
+      TEST_ASSERT_EQUAL_INT(7, (int)json_object_array_length(out));
+      char buf[512];
+      TEST_ASSERT_EQUAL_STRING("", notes_at(out, 0, buf, sizeof(buf)));
+      TEST_ASSERT_EQUAL_STRING("", notes_at(out, 3, buf, sizeof(buf))); /* the loop note */
+      TEST_ASSERT_EQUAL_STRING(cases[c].note, notes_at(out, 4, buf, sizeof(buf)));
+      TEST_ASSERT_EQUAL_STRING("", notes_at(out, 6, buf, sizeof(buf)));
+      struct json_object *same = parse(in);
+      assert_json(json_object_to_json_string_ext(same, FLAGS), h); /* the history is untouched */
+      json_object_put(same);
+      json_object_put(out);
+      json_object_put(h);
+   }
+}
+
+/* Two failed turns in a row: each note reaches the question after it, so the
+ * third question's request carries both; a failure then a stopped reply note
+ * their own next questions; an envelope's note is a message of its own; the
+ * last question's own failure adds nothing yet. */
+static void test_failed_notes_chain(void) {
+   struct json_object *h = parse("[{\"role\":\"user\",\"content\":\"Q1\",\"_failed\":\"error\"},"
+                                 "{\"role\":\"user\",\"content\":\"Q2\",\"_failed\":\"no_reply\"},"
+                                 "{\"role\":\"user\",\"content\":\"Q3\"}]");
+   struct json_object *out = llm_history_stopped_noted(h);
+   char buf[512];
+   TEST_ASSERT_EQUAL_STRING("", notes_at(out, 0, buf, sizeof(buf)));
+   TEST_ASSERT_EQUAL_STRING(NOTE(FAILED_TURN_USER_NOTE), notes_at(out, 1, buf, sizeof(buf)));
+   TEST_ASSERT_EQUAL_STRING(NOTE(NO_REPLY_TURN_USER_NOTE), notes_at(out, 2, buf, sizeof(buf)));
+   json_object_put(out);
+   json_object_put(h);
+
+   h = parse("[{\"role\":\"user\",\"content\":\"Q1\",\"_failed\":\"error\"},"
+             "{\"role\":\"user\",\"content\":\"Q2\"},"
+             "{\"role\":\"assistant\",\"content\":\"Half\",\"_stopped\":true},"
+             "{\"role\":\"user\",\"content\":\"Q3\"}]");
+   out = llm_history_stopped_noted(h);
+   TEST_ASSERT_EQUAL_STRING(NOTE(FAILED_TURN_USER_NOTE), notes_at(out, 1, buf, sizeof(buf)));
+   TEST_ASSERT_EQUAL_STRING(NOTE(STOPPED_REPLY_USER_NOTE), notes_at(out, 3, buf, sizeof(buf)));
+   json_object_put(out);
+   json_object_put(h);
+
+   h = parse("[{\"role\":\"user\",\"content\":\"Q1\",\"_failed\":\"unavailable\"},"
+             "{\"role\":\"user\",\"content\":\"SMS\",\"_kind\":\"envelope\"}]");
+   out = llm_history_stopped_noted(h);
+   assert_json("[{\"role\":\"user\",\"content\":\"Q1\",\"_failed\":\"unavailable\"},"
+               "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Operator "
+               "note] " FAILED_TURN_USER_NOTE "\",\"_kind\":\"turn_context\"}]},"
+               "{\"role\":\"user\",\"content\":\"SMS\",\"_kind\":\"envelope\"}]",
+               out);
+   json_object_put(out);
+   json_object_put(h);
+
+   h = parse("[{\"role\":\"user\",\"content\":\"Q\"},"
+             "{\"role\":\"user\",\"content\":\"Q2\",\"_failed\":\"error\"}]");
+   out = llm_history_stopped_noted(h);
+   assert_json(json_object_to_json_string_ext(h, FLAGS), out);
+   json_object_put(out);
+   json_object_put(h);
+}
+
+/* A summarizer reads a question that got no reply with the note after it. */
+static void test_failed_marked_for_a_summary(void) {
+   struct json_object *h = parse("[{\"role\":\"user\",\"content\":\"Q\",\"_failed\":\"error\"},"
+                                 "{\"role\":\"user\",\"content\":\"R\",\"_failed\":\"no_reply\"}]");
+   struct json_object *out = llm_history_stopped_marked(h);
+   assert_json("[{\"role\":\"user\",\"_failed\":\"error\","
+               "\"content\":\"Q\\n\\n" FAILED_TURN_NOTE "\"},"
+               "{\"role\":\"user\",\"_failed\":\"no_reply\","
+               "\"content\":\"R\\n\\n" NO_REPLY_TURN_NOTE "\"}]",
+               out);
+   json_object_put(out);
+   json_object_put(h);
+}
+
 /* A stopped reply's blocks end with its text: reasoning that finished after it
  * (before a tool call the stop dropped) goes, reasoning before it stays. */
 static void test_stopped_reply_blocks_end_with_the_text(void) {
@@ -510,6 +633,9 @@ int main(void) {
    RUN_TEST(test_stopped_note_goes_in_the_next_question);
    RUN_TEST(test_stopped_note_waits_and_never_joins_an_envelope);
    RUN_TEST(test_stopped_marked_for_a_summary);
+   RUN_TEST(test_failed_note_goes_in_the_next_question);
+   RUN_TEST(test_failed_notes_chain);
+   RUN_TEST(test_failed_marked_for_a_summary);
    RUN_TEST(test_stopped_reply_blocks_end_with_the_text);
    return UNITY_END();
 }

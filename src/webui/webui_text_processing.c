@@ -45,6 +45,7 @@
 #include "core/session_manager.h"
 #include "core/session_prefix.h"
 #include "core/session_stop.h"
+#include "core/session_turn_failed.h"
 #include "core/text_input_dispatch.h"
 #include "core/turn_queue.h"
 #include "core/worker_pool.h"
@@ -134,6 +135,10 @@ static void write_prior_exchange(session_t *session,
    int64_t reply_row = 0;
    if (user_id > 0 && user) {
       (void)conv_db_add_message_ex(conv_id, user_id, "user", user, &user_row);
+      /* A question whose turn got no reply says so on its row.  An earlier
+       * turn's: no copy names this turn (no origin). */
+      webui_turn_failed_save(NULL, user_id, conv_id, user_row,
+                             session_claimed_question_failed(session), NULL);
    }
    if (user_id > 0 && reply) {
       char *stored = llm_turn_blocks_answer_stored(reply_blocks);
@@ -367,6 +372,8 @@ static void finish_turn(session_t *session) {
                                                     &msg_id) == AUTH_DB_SUCCESS) {
             session_stamp_last_message_id(session, "user", msg_id);
             session_prefix_question_saved(session, unsaved.conv, user_id, msg_id);
+            /* Still this turn's: its failure, if it had one, goes on the row. */
+            webui_turn_failed_mark(session, user_id, unsaved.conv);
          }
          if (unsaved.reply) {
             text_worker_persist_final(session, unsaved.conv, user_id, unsaved.reply);
@@ -690,6 +697,7 @@ static void *text_worker_thread(void *arg) {
       if (!atomic_load(&session->turn_error_emitted)) {
          webui_send_error(session, "LLM_ERROR", "Failed to get response from AI");
       }
+      webui_turn_failed_mark(session, turn_user_id, session->stream_conversation_id);
       webui_send_state(session, "idle");
       text_worker_end(session);
       free(text);
@@ -724,6 +732,8 @@ static void *text_worker_thread(void *arg) {
    const int64_t end_conv = session->stream_conversation_id;
    if (final_response && final_response[0] != '\0') {
       text_worker_persist_final(session, end_conv, turn_user_id, final_response);
+   } else {
+      webui_turn_failed_mark(session, turn_user_id, end_conv); /* a wordless ending */
    }
 
    /* Free the final response (either original response or processed copy) */

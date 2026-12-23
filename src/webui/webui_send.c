@@ -492,7 +492,8 @@ void send_transcript_impl_ex(struct lws *wsi,
                              bool server_saved,
                              int64_t conversation_id,
                              int64_t message_id,
-                             const char *client_ref) {
+                             const char *client_ref,
+                             bool empty_reply) {
    /* Escape JSON special characters in text */
    struct json_object *obj = json_object_new_object();
    struct json_object *payload = json_object_new_object();
@@ -515,6 +516,9 @@ void send_transcript_impl_ex(struct lws *wsi,
    }
    if (client_ref && client_ref[0]) {
       json_object_object_add(payload, "client_ref", json_object_new_string(client_ref));
+   }
+   if (empty_reply) {
+      json_object_object_add(payload, "empty_reply", json_object_new_boolean(true));
    }
    json_object_object_add(obj, "type", json_object_new_string("transcript"));
    json_object_object_add(obj, "payload", payload);
@@ -1068,7 +1072,8 @@ void process_one_response(void) {
       case WS_RESP_TRANSCRIPT:
          send_transcript_impl_ex(conn->wsi, resp.transcript.role, resp.transcript.text, false,
                                  resp.transcript.server_saved, resp.transcript.conversation_id,
-                                 resp.transcript.message_id, resp.transcript.client_ref);
+                                 resp.transcript.message_id, resp.transcript.client_ref,
+                                 resp.transcript.empty_reply);
          free(resp.transcript.role);
          free(resp.transcript.text);
          break;

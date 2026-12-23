@@ -3619,6 +3619,12 @@ int auth_db_apply_migrations(int current_version, const char *db_path) {
       v119_ok = auth_db_migrations_v119(s_db.db) == AUTH_DB_SUCCESS;
    }
 
+   /* v120: message_failed. */
+   bool v120_ok = (current_version >= 120);
+   if (current_version < 120) {
+      v120_ok = auth_db_migrations_v120(s_db.db) == AUTH_DB_SUCCESS;
+   }
+
    /* Log migration if upgrading from an older version */
    if (current_version > 0 && current_version < AUTH_DB_SCHEMA_VERSION) {
       OLOG_INFO("auth_db: migrated schema from v%d to v%d", current_version,
@@ -3647,7 +3653,7 @@ int auth_db_apply_migrations(int current_version, const char *db_path) {
                               v97_ok && v98_ok && v99_ok && v100_ok && v101_ok && v102_ok &&
                               v103_ok && v104_ok && v106_ok && v107_ok && v108_ok && v109_ok &&
                               v110_ok && v111_ok && v112_ok && v113_ok && v114_ok && v115_ok &&
-                              v116_ok && v117_ok && v118_ok && v119_ok;
+                              v116_ok && v117_ok && v118_ok && v119_ok && v120_ok;
    if (current_version < AUTH_DB_SCHEMA_VERSION && ready_to_bump) {
       rc = sqlite3_exec(s_db.db, "DELETE FROM schema_version", NULL, NULL, &errmsg);
       if (rc != SQLITE_OK) {

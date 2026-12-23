@@ -44,6 +44,7 @@
 #include "core/session_manager.h"
 #include "core/session_prefix.h"
 #include "core/session_stop.h"
+#include "core/session_turn_failed.h"
 #include "image_store.h"
 #include "llm/llm_command_parser.h"
 #include "llm/llm_selection.h"
@@ -55,6 +56,7 @@
 #include "version.h"
 #include "webui/webui_email_ref.h"
 #include "webui/webui_internal.h"
+#include "webui/webui_message_frame.h"
 #include "webui/webui_reasoning.h"
 #include "webui/webui_server.h" /* For WEBUI_MAX_THUMBNAIL_BASE64 */
 
@@ -544,6 +546,10 @@ void handle_new_conversation(ws_connection_t *conn, struct json_object *payload)
             if (user_text) {
                (void)conv_db_add_message_ex(conv_id, conn->auth_user_id, "user", user_text,
                                             &user_row);
+               /* A question whose turn got no reply says so on its row (an
+                * ended turn's: no copy names a turn). */
+               webui_turn_failed_save(NULL, conn->auth_user_id, conv_id, user_row,
+                                      session_claimed_question_failed(conn->session), NULL);
             }
             if (reply_text) {
                /* With the blocks the reply was captured with (its own turn's). */
@@ -861,6 +867,7 @@ static int load_msg_callback(const conversation_message_t *msg, void *context) {
    if (msg->stopped) {
       json_object_object_add(msg_obj, "stopped", json_object_new_boolean(1));
    }
+   webui_row_add_failed(msg_obj, msg->failed_reason, msg->failed_reasoning);
 
    json_object_array_add(msg_array, msg_obj);
    return 0;
@@ -1940,6 +1947,7 @@ static int export_msg_callback(const conversation_message_t *msg, void *context)
    if (msg->stopped) {
       json_object_object_add(msg_obj, "stopped", json_object_new_boolean(1));
    }
+   webui_row_add_failed(msg_obj, msg->failed_reason, NULL);
 
    json_object_array_add(msg_array, msg_obj);
    return 0;

@@ -88,6 +88,7 @@
 #include "core/path_utils.h"
 #include "core/session_manager.h"
 #include "core/session_reaper.h"
+#include "core/session_turn_failed.h"
 #include "core/text_filter.h"
 #include "core/utterance_dedup.h"
 #include "core/wake_word.h"
@@ -392,6 +393,7 @@ static int g_bargein_user_disabled = 0;  // Set by --no-bargein CLI option
 static char *llm_request_text = NULL;        // Input: command text for LLM
 static char *llm_response_text = NULL;       // Output: LLM response
 static _Atomic int llm_response_silent = 0;  // Flag: tool handled output, no text expected
+static _Atomic int llm_response_error = 0;   // The call's llm_last_error(), for a failed turn
 
 /* The local session's turn (session_turn_begin when its user message is
  * added): its token, and whether one is open.  Main-thread state. */
@@ -1420,6 +1422,8 @@ void *llm_worker_thread(void *arg) {
    // rather than an API error. Check before we lose the interrupt state.
    llm_response_silent = (response == NULL && !llm_is_interrupt_requested() &&
                           llm_tool_loop_did_skip_followup());
+   // The call's error, read on this thread (thread-local) for a failed turn's mark.
+   llm_response_error = llm_last_error();
 
    // Free local copy
    if (request_text) {
@@ -2838,6 +2842,11 @@ mqtt_disabled:
             pthread_mutex_unlock(&tts_mutex);
 
             OLOG_ERROR("LLM error - no response");
+            /* The model is told at the next question (the session's live history). */
+            local_session->turn_failure = llm_error_is_transient(llm_response_error)
+                                              ? SESSION_TURN_FAILURE_UNAVAILABLE
+                                              : SESSION_TURN_FAILURE_ERROR;
+            (void)session_turn_mark_failed(local_session);
             text_to_speech("I'm sorry but I'm currently unavailable.");
          }
          end_local_turn();

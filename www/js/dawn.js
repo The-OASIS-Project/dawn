@@ -35,6 +35,7 @@
    let lastAuthFanOutState = false;
    let pendingThumbnailsForSave = []; // Thumbnails to attach when saving user message
    let pendingVisualsForSave = []; // <dawn-visual> content to attach to next assistant message
+   let turnErrorToast = null; // The sticky toast of the last failed turn (one at a time)
 
    // Opus codec state
    let opusWorker = null;
@@ -253,6 +254,12 @@
                      null,
                      msg.payload.message_id
                   );
+                  if (msg.payload.role === 'user') {
+                     DawnTranscriptFailed.tagTurnQuestion(msg.payload.client_ref);
+                  } else if (msg.payload.empty_reply) {
+                     // Stands in for the turn's mark until turn_failed arrives.
+                     DawnTranscriptFailed.tagTurnStandIn('assistant');
+                  }
 
                   // Save to conversation history (auto-creates conversation on first message)
                   // Skip replay messages (history replay on reconnect, already in DB)
@@ -310,9 +317,20 @@
                   // overlay.
                   DawnToast.show(msg.payload.message, 'error');
                } else if (msg.payload.code && msg.payload.code.startsWith('LLM_')) {
-                  // LLM errors - show toast and add to transcript
-                  DawnToast.show(msg.payload.message, 'error');
+                  // LLM errors - show toast and add to transcript.  A failed turn's
+                  // toast stays until dismissed (the only place the provider's own
+                  // words show), and its entry until turn_failed marks the question.
+                  const turnFailed =
+                     msg.payload.code === 'LLM_ERROR' || msg.payload.code === 'LLM_TIMEOUT';
+                  if (turnFailed) {
+                     // One sticky failure toast at a time: the newest replaces the last.
+                     if (turnErrorToast) turnErrorToast.dismiss();
+                     turnErrorToast = DawnToast.show(msg.payload.message, 'error', 0);
+                  } else {
+                     DawnToast.show(msg.payload.message, 'error');
+                  }
                   DawnTranscript.addEntry('system', `Error: ${msg.payload.message}`);
+                  if (turnFailed) DawnTranscriptFailed.tagTurnStandIn('system');
                } else if (msg.payload.code === 'OTA_ERROR') {
                   // OTA push/rollout failures: surface in the admin panel (toast +
                   // re-enable the disabled Push/Roll Out buttons), not the chat
@@ -769,6 +787,10 @@
                if (typeof DawnStreaming !== 'undefined' && DawnStreaming.handleMessageAppended) {
                   DawnStreaming.handleMessageAppended(msg.payload);
                }
+               break;
+            case 'turn_failed':
+               // A question whose turn ended with no reply: marked under it.
+               DawnTranscriptFailed.handleTurnFailed(msg.payload);
                break;
             case 'tool_step':
                // Ephemeral LIVE tool_call/tool_result (living tool pills). We advertise

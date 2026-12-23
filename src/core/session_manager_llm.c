@@ -43,6 +43,7 @@
 #include "core/session_stop.h"
 #include "llm/llm_context.h"
 #include "llm/llm_interface.h"
+#include "llm/llm_tool_loop.h"
 #include "llm/llm_turn_blocks.h"
 #include "logging.h"
 #include "tools/time_utils.h"
@@ -389,9 +390,9 @@ static char *llm_call_finalize(session_t *session, char *response, llm_call_ctx_
             OLOG_WARNING("Session %u: empty completion with no streamed output — surfacing "
                          "fallback notice",
                          session->session_id);
-            webui_send_transcript(session, "assistant",
-                                  "Hmm, I didn't generate a response that time — mind trying "
-                                  "again or rephrasing?");
+            webui_send_empty_reply_notice(session,
+                                          "Hmm, I didn't generate a response that time — mind "
+                                          "trying again or rephrasing?");
          }
       }
    }
@@ -444,7 +445,22 @@ static char *llm_call_finalize(session_t *session, char *response, llm_call_ctx_
    }
 
    if (!response) {
-      if (llm_error_is_transient(post_call_error)) {
+      /* The turn failed: its caller marks the question (session_turn_failed.h).
+       * Not a silent tool's turn, nor a save turn (no one waits on its reply),
+       * nor one the global interrupt stopped (a wake word, a shutdown), as the
+       * provider fallback reads it. */
+      const bool transient = llm_error_is_transient(post_call_error);
+      const bool interrupted = llm_is_interrupt_requested() && !session_is_background(session);
+      if (interrupted) {
+         /* An interrupt stopped the turn: not a failure, so no generic error from
+          * its worker either (it would stay up with no mark to replace it). */
+         atomic_store(&session->turn_error_emitted, true);
+      }
+      if (!llm_tool_loop_did_skip_followup() && !session->turn_save_note && !interrupted) {
+         session->turn_failure = transient ? SESSION_TURN_FAILURE_UNAVAILABLE
+                                           : SESSION_TURN_FAILURE_ERROR;
+      }
+      if (transient) {
          OLOG_ERROR("Session %u: LLM call failed (transient network error, retries exhausted)",
                     session->session_id);
       } else {
@@ -469,6 +485,7 @@ static char *llm_call_finalize(session_t *session, char *response, llm_call_ctx_
          OLOG_ERROR("Session %u: out of memory finalizing the reply; the turn fails",
                     session->session_id);
          free(response);
+         session->turn_failure = SESSION_TURN_FAILURE_ERROR;
 #ifdef ENABLE_WEBUI
          webui_send_error(session, "PROCESSING_ERROR", "The reply couldn't be prepared.");
 #endif
@@ -484,6 +501,18 @@ static char *llm_call_finalize(session_t *session, char *response, llm_call_ctx_
    } else if (!session->turn_save_note) { /* a save turn's expected end */
       OLOG_WARNING("Session %u: LLM returned empty response, not adding to history",
                    session->session_id);
+      /* The model's own wordless ending, not silent tools: a turn that got no
+       * reply (same thread-local invariant as post_call_error above). */
+      if (llm_tool_loop_ended_wordless()) {
+         session->turn_failure = SESSION_TURN_FAILURE_NO_REPLY;
+      } else if (post_call_error != LLM_ERR_NONE && !llm_tool_loop_did_skip_followup()) {
+         /* The last call failed after tools ran (the ask for the outcome): the
+          * loop still ends "", but the reply never came.  Every call resets the
+          * error, so silent tools or a budget stop read none. */
+         session->turn_failure = llm_error_is_transient(post_call_error)
+                                     ? SESSION_TURN_FAILURE_UNAVAILABLE
+                                     : SESSION_TURN_FAILURE_ERROR;
+      }
    }
 
    OLOG_INFO("Session %u: LLM response received (%.50s%s)", session->session_id, response,

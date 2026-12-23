@@ -263,9 +263,10 @@ static const auth_db_stmt_def_t s_stmts[] = {
    { "msg_get",
      "SELECT m.id, m.conversation_id, m.role, m.content, m.tool_calls, m.tool_call_id, "
      "m.reasoning, m.created_at, m.is_error, " CONV_MSG_EMAIL_REF_COL(m) ", " CONV_MSG_STOPPED_COL(
-         m) " FROM messages m "
-            "INNER JOIN conversations c ON m.conversation_id = c.id "
-            "WHERE m.conversation_id = ? AND c.user_id = ? AND m.kind IS NULL ORDER BY m.id ASC",
+         m) ", " CONV_MSG_FAILED_COLS(m) " FROM messages m "
+                                         "INNER JOIN conversations c ON m.conversation_id = c.id "
+                                         "WHERE m.conversation_id = ? AND c.user_id = ? AND m.kind "
+                                         "IS NULL ORDER BY m.id ASC",
      &s_db.stmt_msg_get },
 
    /* v67: same as stmt_msg_get but bounded to id > ? — the compaction-watermark
@@ -274,10 +275,11 @@ static const auth_db_stmt_def_t s_stmts[] = {
    { "msg_get_after",
      "SELECT m.id, m.conversation_id, m.role, m.content, m.tool_calls, m.tool_call_id, "
      "m.reasoning, m.created_at, m.is_error, " CONV_MSG_EMAIL_REF_COL(m) ", " CONV_MSG_STOPPED_COL(
-         m) " FROM messages m "
-            "INNER JOIN conversations c ON m.conversation_id = c.id "
-            "WHERE m.conversation_id = ? AND c.user_id = ? AND m.id > ? AND m.kind IS NULL "
-            "ORDER BY m.id ASC",
+         m) ", " CONV_MSG_FAILED_COLS(m) " FROM messages m "
+                                         "INNER JOIN conversations c ON m.conversation_id = c.id "
+                                         "WHERE m.conversation_id = ? AND c.user_id = ? AND m.id > "
+                                         "? AND m.kind IS NULL "
+                                         "ORDER BY m.id ASC",
      &s_db.stmt_msg_get_after },
 
    /* Admin-only: get messages without user ownership check */
@@ -285,9 +287,9 @@ static const auth_db_stmt_def_t s_stmts[] = {
      "SELECT id, conversation_id, role, content, tool_calls, tool_call_id, "
      "reasoning, created_at, "
      "is_error, " CONV_MSG_EMAIL_REF_COL(messages) ", " CONV_MSG_STOPPED_COL(
-         messages) " FROM messages WHERE conversation_id = ? "
-                   "AND kind IS NULL "
-                   "ORDER BY id ASC",
+         messages) ", " CONV_MSG_FAILED_COLS(messages) " FROM messages WHERE conversation_id = ? "
+                                                       "AND kind IS NULL "
+                                                       "ORDER BY id ASC",
      &s_db.stmt_msg_get_admin },
    { "conv_update_meta",
      "UPDATE conversations SET updated_at = ?, message_count = message_count + 1 WHERE id = ?",
