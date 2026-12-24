@@ -20,13 +20,16 @@
 #
 # Keys must be quoted (model ids contain '.' and '-').
 # Sources: developers.openai.com model reference, platform.claude.com (Aug 2026;
-# the GPT-6 family, gpt-5.6-cyber and Gemini 4, with ai.google.dev, Nov 2026).
+# the GPT-6 family, gpt-5.6-cyber and Gemini 4, with ai.google.dev, Nov 2026;
+# gpt-6.3-astra, gemini-4-neon, gemini-helium, claude-opus-5-6 and
+# claude-sonnet-5-6, Dec 2026).
 # OpenAI models shut down by 2026-10-23 are left out of every table here
 # (developers.openai.com/api/docs/deprecations, 2026-11-18).
 
 [openai]
 # GPT-6 family — 1,050,000 each.  Listed one by one, no "gpt-6" catch-all: an
 # alias can have a smaller window than its family (gpt-5.6-cyber below).
+"gpt-6.3-astra" = 1050000
 "gpt-6.2-astra" = 1050000
 "gpt-6.2-sol" = 1050000
 "gpt-6-astra" = 1050000
@@ -90,8 +93,9 @@
 "claude-3-haiku" = 200000
 
 [gemini]
-# All current Gemini families use a 1,048,576 (1M) input window (Gemini 4's is
-# shared by input and output).
+# All current Gemini families use a 1,048,576 (1M) input window (Gemini 4's and
+# Helium's is shared by input, thinking and output).
+"gemini-helium" = 1048576
 "gemini-4" = 1048576
 "gemini-3.1-pro" = 1048576
 "gemini-3-flash" = 1048576
@@ -130,13 +134,19 @@
 # developers.openai.com model pages (base prices 2026-11-16, prompts up to 272K
 # tokens) and /api/docs/pricing (every GPT-5.x, GPT-4.1, o3 and GPT-6.2 row,
 # standard tier incl. deprecated models, 2026-11-18; the pro models take no
-# cached input), ai.google.dev/gemini-api/docs/pricing.
+# cached input), ai.google.dev/gemini-api/docs/pricing.  gpt-6.3-astra,
+# gemini-4-neon and gemini-helium from their model pages, 2026-12-19 (GPT-6.3
+# Astra: prompts up to 272K tokens; above that OpenAI bills the whole request at
+# $16 / $60, which these estimates don't model).  claude-opus-5-6 and
+# claude-sonnet-5-6 from their model pages, 2026-12-24.
 
 [pricing.anthropic]
+"claude-opus-5-6" = { input = 4.00, output = 20.00, read = 0.05, write_5m = 1.25, write_1h = 2.0 }
 "claude-opus-5-5" = { input = 4.00, output = 20.00, read = 0.05, write_5m = 1.25, write_1h = 2.0 }
 "claude-opus" = { input = 5.00, output = 25.00 } # Opus 4.5 through 5 (4 and 4.1 are retired)
+"claude-sonnet-5-6" = { read = 0.05, write_5m = 1.25, write_1h = 2.0 }
 "claude-sonnet-5-5" = { read = 0.05, write_5m = 1.25, write_1h = 2.0 }
-"claude-sonnet-5" = { input = 2.00, output = 10.00 } # Sonnet 5 and 5.5
+"claude-sonnet-5" = { input = 2.00, output = 10.00 } # Sonnet 5, 5.5 and 5.6
 "claude-sonnet" = { input = 3.00, output = 15.00 }   # Sonnet 4.5 and 4.6
 "claude-fable-5-2" = { input = 8.00, output = 40.00, read = 0.025, write_5m = 1.25, write_1h = 2.0 }
 "claude-fable-5-1" = { read = 0.025, write_5m = 1.25, write_1h = 2.0 }
@@ -151,6 +161,7 @@
 "claude" = { input = 1.00, output = 5.00, read = 0.10, write_5m = 1.25, write_1h = 2.0 }
 
 [pricing.openai]
+"gpt-6.3-astra" = { input = 8.00, output = 40.00, read = 0.05, write_5m = 1.25, write_1h = 2.5 }
 "gpt-6.2-astra" = { input = 8.00, output = 40.00, read = 0.05, write_5m = 1.25, write_1h = 2.5 }
 "gpt-6.2-sol" = { input = 2.00, output = 10.00, read = 0.05, write_5m = 1.25, write_1h = 2.5 }
 "gpt-6-astra" = { input = 10.00, output = 50.00, read = 0.10, write_5m = 1.25, write_1h = 2.5 }
@@ -185,7 +196,9 @@
 "gpt-4o" = { input = 2.50, output = 10.00, read = 0.50, write_5m = 1.0, write_1h = 1.0 }
 
 [pricing.gemini]
-# No base prices listed yet: Gemini models get no cost estimate.
+# Only the models with base prices below get a cost estimate.
+"gemini-helium" = { input = 1.50, output = 7.50, read = 0.05, write_5m = 1.0, write_1h = 1.0 } # implicit caching only
+"gemini-4-neon" = { input = 3.00, output = 15.00 }
 "gemini-4" = { read = 0.05, write_5m = 1.0, write_1h = 1.0 } # implicit caching only: $0.075 on $1.50
 "gemini" = { read = 0.10, write_5m = 1.0, write_1h = 1.0 } # 2.5 and 3.x families
 
@@ -227,8 +240,13 @@
 # sends no effort with it.  OpenAI and Gemini rows encode DAWN's shipped
 # effort rules for those families.  max_output: platform.claude.com models
 # overview, developers.openai.com and ai.google.dev model pages, 2026-11-15.
+# Claude Opus 5.6 and Sonnet 5.6 from their model pages, 2026-12-24: thinking is
+# always on ("disabled" is a 400), so each needs its own row; the "claude-opus-5"
+# and "claude-sonnet-5" rows would offer "disabled".
 
 [thinking.anthropic]
+"claude-opus-5-6" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
+"claude-sonnet-5-6" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
 "claude-opus-5-5" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
 "claude-fable-5" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
 "claude-mythos-5" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 } # each the same model as its Fable
@@ -256,6 +274,7 @@
 # some take).  No "gpt-6" family row, so an unlisted gpt-6 model (gpt-6-cyber,
 # whose page lists no effort levels) gets the OpenAI default: no reasoning
 # parameters, the same guard "gpt-5." gives a newer gpt-5.x.
+"gpt-6.3-astra" = { modes = ["enabled"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
 "gpt-6.2-astra" = { modes = ["enabled"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
 "gpt-6.2-sol" = { modes = ["enabled"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
 "gpt-6-astra" = { modes = ["enabled"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
@@ -279,10 +298,14 @@
 # here get reasoning parameters.
 
 [thinking.gemini]
-# Gemini 4 can't turn reasoning off; xhigh is Hydrogen's alone.  DAWN sends
-# reasoning_effort, which Google's OpenAI endpoint maps to thinking_level.
+# Gemini 4 and Helium can't turn reasoning off; xhigh is Hydrogen's, Neon's
+# and Helium's, and minimal Helium's alone (the other Gemini 4 models answer it
+# with HTTP 400).  DAWN sends reasoning_effort, which Google's OpenAI endpoint
+# maps to thinking_level.
+"gemini-helium" = { modes = ["enabled"], efforts = ["minimal", "low", "medium", "high", "xhigh"], max_output = 65536 }
 "gemini-4" = { modes = ["enabled"], efforts = ["low", "medium", "high"], max_output = 65536 }
 "gemini-4-hydrogen" = { modes = ["enabled"], efforts = ["low", "medium", "high", "xhigh"], max_output = 65536 }
+"gemini-4-neon" = { modes = ["enabled"], efforts = ["low", "medium", "high", "xhigh"], max_output = 65536 }
 "gemini-3" = { modes = ["enabled"], efforts = ["low", "medium", "high"], max_output = 65536 }
 "gemini-2.5" = { modes = ["enabled"], efforts = ["low", "medium", "high"], max_output = 65536 }
 "gemini-2.5-flash-image" = { modes = [], efforts = [] } # image generation: no reasoning
@@ -304,11 +327,12 @@
 # stays byte for byte what the conversation started with.  Any other model gets
 # them as an "[Operator note]" in the user turn, which every model takes.
 # Prefixes, matched like the tables above.  Source: platform.claude.com
-# (mid-conversation system messages), Oct 2026; Claude Sonnet 5 doesn't take them.
+# (mid-conversation system messages), Oct 2026 (Claude Sonnet 5.6 Dec 2026);
+# Claude Sonnet 5 doesn't take them.
 
 [mid_system]
-anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5", "claude-sonnet-5-5",
-             "claude-haiku-5-5"]
+anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5", "claude-sonnet-5-6",
+             "claude-sonnet-5-5", "claude-haiku-5-5"]
 
 # ---------------------------------------------------------------------------
 # The Anthropic models that take a tool defined inside a {"role": "system"}
@@ -321,11 +345,11 @@ anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mytho
 # docs list mid-conversation tool changes "on the same models".  Prefixes,
 # matched like the tables above.  Source: platform.claude.com
 # (mid-conversation system messages and tool changes), Sep 2026; Claude Sonnet
-# 5.5 and Haiku 5.5 Nov 2026.
+# 5.5 and Haiku 5.5 Nov 2026; Claude Sonnet 5.6 Dec 2026.
 
 [inline_tools]
 anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5",
-             "claude-sonnet-5-5", "claude-haiku-5-5"]
+             "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"]
 
 # -----------------------------------------------------------------------------
 # The images one request may carry, per vendor: `count` images, `bytes` of them

@@ -12,6 +12,36 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
+## 2026-12-24 — Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, Gemini Helium and Gemini Neon
+
+**What changed.** DAWN now knows Anthropic `claude-opus-5-6` and `claude-sonnet-5-6`, OpenAI
+`gpt-6.3-astra` and Google `gemini-helium` and `gemini-4-neon`: their context windows, prices and
+reasoning levels. When `dawn.toml` has no model lists, the built-in Claude list offers
+`claude-sonnet-5-6` and `claude-opus-5-6` in place of `claude-sonnet-5-5` and `claude-opus-5-5`,
+the OpenAI list `gpt-6.3-astra` in place of `gpt-6.2-astra`, and the Gemini list adds
+`gemini-helium` and `gemini-4-neon` at its end (OpenRouter the same). The default models are
+unchanged.
+
+**What you need to do.** If you keep your own `models.toml`, copy the new rows. Without them Claude
+Opus 5.6 and Sonnet 5.6 are offered reasoning "disabled", which they refuse with HTTP 400 (both
+always think), and they get the wrong cost estimates; Sonnet 5.6 also gets its mid-conversation
+instructions as a note in the user turn and loses in-place tool changes, which costs cache hits.
+GPT-6.3 Astra gets a 128K context window instead of 1,050,000 (long conversations are compacted
+early) and no reasoning control, Gemini Helium gets no reasoning control, Gemini Neon can't use
+`xhigh`, and none of those three gets a cost estimate. A service install reads
+`/usr/local/etc/dawn/models.toml`, which the installer doesn't overwrite: it saves the shipped
+copy beside it as `models.toml.new`. Copy the `claude-opus-5-6` and `claude-sonnet-5-6` rows from
+its `[pricing.anthropic]` and `[thinking.anthropic]` tables, `claude-sonnet-5-6` in the
+`[mid_system]` and `[inline_tools]` lists, the `gpt-6.3-astra` rows from its `[openai]`,
+`[pricing.openai]` and `[thinking.openai]` tables, and the `gemini-helium` and `gemini-4-neon`
+rows from `[gemini]`, `[pricing.gemini]` and `[thinking.gemini]`, into yours, then restart DAWN.
+To keep `gpt-6.2-astra`, `claude-sonnet-5-5` or `claude-opus-5-5` when you use the built-in
+lists, add it to the list in Settings → Language Model, which shows the built-in list (in
+`dawn.toml`, write the whole list, or it replaces the built-in one). If your `dawn.toml` has its
+own `claude_models`, add `claude-opus-5-6` and `claude-sonnet-5-6` there to use them.
+
+---
+
 ## 2026-12-15 — MCP servers: `capabilities = "read_only"` now takes effect
 
 **What changed.** A `[[mcp.server]]` entry's `capabilities` setting was read but did nothing:
