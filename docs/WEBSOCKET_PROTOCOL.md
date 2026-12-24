@@ -111,6 +111,7 @@ When to add what:
 
 | Flag | Since | Meaning |
 |------|-------|---------|
+| `failed_turns_marked` | 2026-12-23 | A question whose turn ended with no reply the user didn't stop is marked: the request failed (`error`), the model couldn't be reached (`unavailable`), or it ended without a word (`no_reply`). Its user row comes back with `failed` (`{reason, reasoning?}`) on `load_conversation_response` rows, `get_memory_fact_source_response` messages and exports, and the daemon sends `turn_failed` to the user's browsers when it marks a saved question (see Server Messages, `turn_failed`). Show a line under the question; the model is told at the next question. A stopped or superseded turn is never marked. The display-only notice for a reply with no words (an assistant `transcript`, never saved) carries `empty_reply: true`, so a client can replace it with the line; older clients ignore it. Without it, a failed turn leaves only its live error. |
 | `conversation_refs` | 2026-12-14 | A reply may link one of the user's conversations, `[words](conversation:ID)` or `[words](conversation:ID#MSG)`; the daemon keeps a link only when that conversation is the user's, exists and isn't private (its `#MSG` only when that message is one of its rows), and saves any other as its words, as it does every link of a reply that is spoken, sent to a messaging channel or written by a background job. An assistant row in `load_conversation_response` and `message_appended` carries `conversation_refs`, the ones its user may open now, with each link's words and its conversation's title (see Conversation links). Without it, show every `conversation:` link as its words. |
 | `memory_replace` | 2026-12-13 | The import takes `replace=1`: a version 2 file replaces the user's memory in one step, after a copy of what was there is saved for 7 days; `from=saved` (no body) puts that copy back (a Replace too, with a copy of its own), and `GET /api/memory/export/saved` downloads it (see Memory Management, Replacing memory). The `memory_import` report of either carries `replace`; `get_memory_stats_response` carries `saved_copy` while there is one. Without it, offer adding only. |
 | `memory_restore` | 2026-12-11 | A memory export is a download, `GET /api/memory/export?format=json\|text` (see Memory Management, Exporting memories); its JSON is version 2 (every kind of memory: entities, facts with their history, preferences, summaries, relations, contacts), which the import reads fully; the import takes `as_in_file`. `export_memories` is answered with an error telling the page to reload. Without it, send `export_memories` (version 1: facts and preferences import back, nothing else), and send no `as_in_file`. |
@@ -1415,6 +1416,14 @@ A user row that asked about an attached email carries `email_ref` (an object:
 have no such field.  An assistant row the user stopped before it finished carries
 `stopped: true` (flag `stopped_replies_saved`); other rows have no such field.
 
+A user row whose turn ended with no reply the user didn't stop carries `failed` (flag
+`failed_turns_marked`): `{"reason": "unavailable" | "error" | "no_reply", "reasoning": {...}}`.
+`reason` is why: the model couldn't be reached (a network error or an unreachable provider,
+retries spent), the request failed otherwise, or the model ended its turn without a word.
+`reasoning`, present only with `no_reply` when that ending had some, is its saved reasoning
+object (as an assistant row's `reasoning`): show it where the reply would have been, after the
+question's turn, never inside the question.  Other rows have no such field.
+
 An assistant row with reasoning carries `reasoning`, its saved reasoning object (see Extended
 Thinking, Saved reasoning); other rows have no such field.
 
@@ -1599,7 +1608,8 @@ Response:
 ```
 - Times are ISO 8601 UTC strings. `llm_settings` has the shape of `load_conversation`'s.
 - `messages`: every stored message in order (tool rows included), with `email_ref` on a user row
-  that asked about an attached email and `stopped: true` on a reply the user stopped. Request
+  that asked about an attached email, `stopped: true` on a reply the user stopped and `failed`
+  (`{reason}`, no reasoning) on a question whose turn got no reply. Request
   context the daemon adds for the model is left out, and so is image data (an image appears as
   its marker in `content`).
 - The whole document is one frame.
@@ -1964,8 +1974,9 @@ messages (system/tool messages are omitted):
    }
 }
 ```
-A user message that asked about an attached email carries `email_ref`, and a stopped reply
-`stopped: true`, as in `load_conversation_response`. An empty `messages` array with `success: true` means the range
+A user message that asked about an attached email carries `email_ref`, a stopped reply
+`stopped: true`, and a question whose turn got no reply `failed` (`{reason}`, no reasoning), as
+in `load_conversation_response`. An empty `messages` array with `success: true` means the range
 held no user/assistant messages (only system/tool). On failure, `success` is `false`
 and `reason` is one of: `not_available` (no provenance recorded, fact not
 found, source conversation deleted, or private), `forbidden` (the source
@@ -4907,6 +4918,29 @@ An assistant row whose saved text links conversations its user may open carries
 `conversation_refs` (flag `conversation_refs`; see Conversation links) in every copy, whatever
 wrote the row; only a WebUI reply shown as text keeps a link the model wrote. The client that streamed the reply
 adds its controls when this frame arrives: the list exists only once the reply is saved.
+
+#### `turn_failed`
+Flag `failed_turns_marked`.  A saved question was marked as one whose turn ended with no reply
+the user didn't stop (see `load_conversation_response`, `failed`).  Sent whenever a mark is
+written to a saved question, to every browser of its user, including a question saved after
+its turn ended (a new chat's first question, written when its conversation is created); a
+client shows it on the conversation it names, as it does `message_appended`.
+```json
+{
+   "type": "turn_failed",
+   "payload": { "conversation_id": 1006, "message_id": 21546, "reason": "error" }
+}
+```
+`message_id` is the question's row; `reason` is `unavailable`, `error` or `no_reply`.  While the
+turn is still running, the copy sent to the connection whose turn it was also carries that
+turn's `client_ref` (flag `turn_refs`); a question saved after its turn ended gets no
+`client_ref` in any copy and is found by `message_id`.  The `client_ref` lets the sender find
+the question even when its bubble has no `message_id` yet (its `transcript` echo was dropped,
+or a new chat's first question is saved only as the turn ends), and replace that turn's
+transient error or empty-reply notice (`empty_reply: true`) with the line.  Other connections'
+copies don't carry it.  There is no reasoning in the frame: the sender streamed
+the thinking, and a reload shows it.  A turn whose question was never saved (a spoken turn
+with no conversation, a satellite's) gets no frame: its client keeps its live error.
 
 #### Conversation links
 

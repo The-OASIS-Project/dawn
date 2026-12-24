@@ -75,6 +75,13 @@ json_object *webui_message_appended_frame(int64_t conv_id,
 void webui_message_appended_add_refs(json_object *frame, int user_id);
 
 /**
+ * @brief On a question's @p row, add `failed`: {reason, reasoning?}, why its
+ *        turn ended with no reply (message_failed) and a wordless ending's
+ *        reasoning object.  Nothing when @p reason is NULL.
+ */
+void webui_row_add_failed(json_object *row, const char *reason, const char *reasoning);
+
+/**
  * @brief The origin connection's copy of @p frame, naming its turn
  *
  * @p frame is left as it was.

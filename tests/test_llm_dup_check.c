@@ -136,7 +136,7 @@ static void test_claude_repeat_across_turns_allowed(void) {
    json_object_array_add(history, user_text("reread it")); /* current turn */
 
    TEST_ASSERT_FALSE(
-       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_CLAUDE));
+       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_CLAUDE, NULL));
 
    free(args);
    json_object_put(history);
@@ -152,7 +152,7 @@ static void test_claude_repeat_within_turn_blocked(void) {
    json_object_array_add(history, claude_tool_result("...doc text..."));
 
    TEST_ASSERT_TRUE(
-       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_CLAUDE));
+       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_CLAUDE, NULL));
 
    free(args);
    json_object_put(history);
@@ -165,8 +165,9 @@ static void test_claude_repeat_no_args_blocked(void) {
    json_object_array_add(history, claude_tool_use("datetime", json_object_new_object()));
    json_object_array_add(history, claude_tool_result("...time..."));
 
-   TEST_ASSERT_TRUE(llm_tools_is_duplicate_call(history, "datetime", "", LLM_HISTORY_CLAUDE));
-   TEST_ASSERT_TRUE(llm_tools_is_duplicate_call(history, "datetime", NULL, LLM_HISTORY_CLAUDE));
+   TEST_ASSERT_TRUE(llm_tools_is_duplicate_call(history, "datetime", "", LLM_HISTORY_CLAUDE, NULL));
+   TEST_ASSERT_TRUE(
+       llm_tools_is_duplicate_call(history, "datetime", NULL, LLM_HISTORY_CLAUDE, NULL));
 
    json_object_put(history);
 }
@@ -181,7 +182,7 @@ static void test_claude_different_args_allowed(void) {
    json_object_array_add(history, claude_tool_result("...doc text..."));
 
    TEST_ASSERT_FALSE(llm_tools_is_duplicate_call(
-       history, "document_read", "{\"document\": \"Other Doc\"}", LLM_HISTORY_CLAUDE));
+       history, "document_read", "{\"document\": \"Other Doc\"}", LLM_HISTORY_CLAUDE, NULL));
 
    free(args);
    json_object_put(history);
@@ -196,7 +197,7 @@ static void test_openai_repeat_across_turns_allowed(void) {
    json_object_array_add(history, user_text("reread it")); /* current turn */
 
    TEST_ASSERT_FALSE(
-       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_OPENAI));
+       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_OPENAI, NULL));
 
    json_object_put(history);
 }
@@ -209,7 +210,51 @@ static void test_openai_repeat_within_turn_blocked(void) {
    json_object_array_add(history, openai_tool_result("...doc text..."));
 
    TEST_ASSERT_TRUE(
-       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_OPENAI));
+       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_OPENAI, NULL));
+
+   json_object_put(history);
+}
+
+/* A call that failed this turn (a timeout) may be repeated once; a second
+ * repeat of it is a loop. */
+static void test_claude_one_retry_of_a_failed_call(void) {
+   char *args = NULL;
+   struct json_object *input = doc_input(&args);
+   struct json_object *history = json_object_new_array();
+   json_object_array_add(history, user_text("read the doc")); /* current turn start */
+   json_object_array_add(history, claude_tool_use("document_read", input));
+   json_object_array_add(history, claude_tool_result("Download failed: Timeout was reached"));
+   llm_tools_failed_calls_t failed = { .count = 1 };
+   strcpy(failed.ids[0], "t1");
+
+   TEST_ASSERT_FALSE(
+       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_CLAUDE, &failed));
+
+   json_object_array_add(history,
+                         claude_tool_use("document_read", json_object_get(input))); /* the retry */
+   json_object_array_add(history, claude_tool_result("Download failed: Timeout was reached"));
+   TEST_ASSERT_TRUE(
+       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_CLAUDE, &failed));
+
+   free(args);
+   json_object_put(history);
+}
+
+/* A failed call is no excuse to repeat one that worked. */
+static void test_openai_failed_id_elsewhere_still_blocks(void) {
+   const char *args = "{\"document\":\"Open Sauce 2026\"}";
+   struct json_object *history = json_object_new_array();
+   json_object_array_add(history, user_text("read the doc")); /* current turn start */
+   json_object_array_add(history, openai_tool_call("document_read", args));
+   json_object_array_add(history, openai_tool_result("...doc text..."));
+   llm_tools_failed_calls_t failed = { .count = 1 };
+   strcpy(failed.ids[0], "c9"); /* some other call failed */
+
+   TEST_ASSERT_TRUE(
+       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_OPENAI, &failed));
+   strcpy(failed.ids[0], "c1"); /* this one failed: one retry */
+   TEST_ASSERT_FALSE(
+       llm_tools_is_duplicate_call(history, "document_read", args, LLM_HISTORY_OPENAI, &failed));
 
    json_object_put(history);
 }
@@ -237,5 +282,7 @@ int main(void) {
    RUN_TEST(test_claude_different_args_allowed);
    RUN_TEST(test_openai_repeat_across_turns_allowed);
    RUN_TEST(test_openai_repeat_within_turn_blocked);
+   RUN_TEST(test_claude_one_retry_of_a_failed_call);
+   RUN_TEST(test_openai_failed_id_elsewhere_still_blocks);
    return UNITY_END();
 }

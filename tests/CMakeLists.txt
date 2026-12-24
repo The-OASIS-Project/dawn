@@ -165,6 +165,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v117.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v118.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v119.c
+    ${SRC_ROOT}/src/auth/auth_db_migrations_v120.c
     ${SRC_ROOT}/src/core/tz.c
     ${SRC_ROOT}/src/core/user_tz.c
     ${SRC_ROOT}/src/core/iso8601.c
@@ -250,6 +251,14 @@ dawn_add_unit_test(test_schwab_quotes
    SOURCES test_schwab_quotes.c
            ${SRC_ROOT}/src/tools/schwab_quotes.c
            ${SRC_ROOT}/src/tools/schwab_portfolio.c
+   LIBS    unity ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# YouTube tool helpers — Pacific-time dates, durations, references, Analytics
+# result tables and Reporting API CSVs; pure (json-c only), no network.
+dawn_add_unit_test(test_youtube_report
+   SOURCES test_youtube_report.c
+           ${SRC_ROOT}/src/tools/youtube_report.c
    LIBS    unity ${JSONC_LIBRARIES}
    LABEL   ci)
 
@@ -909,6 +918,7 @@ dawn_add_unit_test(test_suit_service
 dawn_add_unit_test(test_session_history
    SOURCES test_session_history.c
            ${SRC_ROOT}/src/core/session_history.c
+           ${SRC_ROOT}/src/core/session_turn_failed.c
            ${SRC_ROOT}/src/core/session_catchup.c
            ${SRC_ROOT}/src/core/session_turn_lease.c
            ${SRC_ROOT}/src/core/conv_turn_lease.c
@@ -2337,6 +2347,15 @@ dawn_add_unit_test(test_utterance_dedup
 dawn_add_unit_test(test_tavily_rate_limit
    SOURCES test_tavily_rate_limit.c
            ${SRC_ROOT}/src/tools/tavily_rate_limit.c
+   LIBS    dawn_common unity pthread
+   LABEL   ci)
+
+# url_fetch's handling of a fetched page: whole, and a chrome head's snippet first.
+dawn_add_unit_test(test_url_tool
+   SOURCES test_url_tool.c
+           ${SRC_ROOT}/src/tools/url_tool.c
+           ${SRC_ROOT}/src/tools/url_fetcher_detect.c
+           ${SRC_ROOT}/src/tools/url_snippet_cache.c
    LIBS    dawn_common unity pthread
    LABEL   ci)
 

@@ -86,22 +86,45 @@ struct json_object *llm_history_in_force(struct json_object *prefix, bool create
 /** Whether @p msg is a reply the user stopped (LLM_HISTORY_STOPPED_KEY). */
 bool llm_history_is_stopped(struct json_object *msg);
 
+/** Key on a question whose turn ended with no reply the user didn't stop: why
+ *  (a string, message_failed.reason: CONV_FAILED_*; never sent). */
+#define LLM_HISTORY_FAILED_KEY "_failed"
+
+/** Why @p msg's turn ended with no reply (LLM_HISTORY_FAILED_KEY), as the
+ *  static CONV_FAILED_* name, or NULL when it isn't a question so marked. */
+const char *llm_history_failed_reason(struct json_object *msg);
+
 /**
- * @p history with the user's next message after each reply they stopped
- * carrying a note that the reply was cut off: a context part in front of its
- * words, headed with the operator-note label (for an envelope, a context
- * message of its own just before it).  Nothing while no user message follows
+ * @brief The note a question that got no reply carries, by its reason
+ * @param reason   llm_history_failed_reason(), or NULL
+ * @param to_model In front of the next question, for the model
+ *                 (FAILED_TURN_USER_NOTE / NO_REPLY_TURN_USER_NOTE), else after
+ *                 its words in a summary (FAILED_TURN_NOTE / NO_REPLY_TURN_NOTE)
+ * @return The note (static), or NULL when @p reason is NULL
+ */
+const char *llm_history_failed_note(const char *reason, bool to_model);
+
+/**
+ * @p history with the user's next message after each reply they stopped, and
+ * after each question whose turn ended with no reply, carrying a note that
+ * says so: a context part in front of its words, headed with the
+ * operator-note label (for an envelope, a context message of its own just
+ * before it).  A failed question's own tool rows and loop notes in between
+ * don't end its note; the next question takes it, and that question's own
+ * failure goes on to the one after.  Nothing while no user message follows
  * yet.  Built at request time from saved state only, so live and reloaded
  * requests read the same bytes; never stored.  Shares what it doesn't change:
- * the history itself when it has no stopped reply (caller puts either), or
- * NULL on allocation failure.
+ * the history itself when it has neither (caller puts either), or NULL on
+ * allocation failure.
  */
 struct json_object *llm_history_stopped_noted(struct json_object *history);
 
 /**
  * @p history for a summarizer: each reply the user stopped with
  * STOPPED_REPLY_NOTE after its text, so the summary doesn't present it as a
- * whole answer.  Shares as llm_history_stopped_noted(); NULL on failure.
+ * whole answer, and each question whose turn ended with no reply with
+ * FAILED_TURN_NOTE or NO_REPLY_TURN_NOTE after its words.  Shares as
+ * llm_history_stopped_noted(); NULL on failure.
  */
 struct json_object *llm_history_stopped_marked(struct json_object *history);
 

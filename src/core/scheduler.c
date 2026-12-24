@@ -55,6 +55,7 @@
 #include "llm/llm_interface.h"
 #include "llm/llm_selection.h"
 #include "llm/llm_third_party.h"
+#include "llm/llm_tool_view.h"
 #include "logging.h"
 #include "prompts.h"
 #include "tools/tool_registry.h"
@@ -543,6 +544,9 @@ static int scheduler_execute_task(sched_event_t *event) {
  * prompt-injection defenses are independently unit-testable. */
 
 #define BRIEFING_TTS_FALLBACK_MAX 500 /* Max chars for fallback-notice TTS */
+/* The most of one step's result a briefing's prompt holds (~6k tokens): its
+ * steps share one prompt, on whatever window the briefing's model has. */
+#define BRIEFING_STEP_MAX_CHARS 24000
 
 /* Briefing summarization is a single blocking LLM call on this dedicated
  * thread.  A transient empty response (provider hiccup, timeout, rate-limit)
@@ -754,6 +758,20 @@ static char *briefing_frame_step(const tool_metadata_t *meta, const char *action
    return framed;
 }
 
+/* A step's result sized for the briefing's prompt.  A briefing calls its tools
+ * directly, past the tool loop's view stage, so a long result (a whole web
+ * page) is shown as that stage's view would show it: its head and tail, with
+ * what was left out marked.  Takes @p text; NULL on allocation failure. */
+static char *briefing_fit_step(char *text) {
+   const size_t len = text ? strlen(text) : 0;
+   if (len <= BRIEFING_STEP_MAX_CHARS) {
+      return text;
+   }
+   char *view = llm_tool_view(text, len, BRIEFING_STEP_MAX_CHARS, NULL, NULL);
+   free(text);
+   return view;
+}
+
 static void *briefing_thread_func(void *arg) {
    briefing_context_t *ctx = (briefing_context_t *)arg;
    sched_event_t *event = &ctx->event;
@@ -833,8 +851,8 @@ static void *briefing_thread_func(void *arg) {
           * (core/tool_call_policy.h): the user chose this step when they
           * scheduled it, and scheduling is itself an action only a live user
           * turn may take.  A tool that needs a live turn refuses here. */
-         char *step_result = llm_context_neutralize_owned(
-             step_meta->callback(steps[i].tool_action, value_buf, &should_respond));
+         char *step_result = llm_context_neutralize_owned(briefing_fit_step(
+             step_meta->callback(steps[i].tool_action, value_buf, &should_respond)));
          if (!step_result) {
             OLOG_WARNING("scheduler: briefing %lld step %d (%s) returned NULL",
                          (long long)event->id, i + 1, steps[i].tool_name);

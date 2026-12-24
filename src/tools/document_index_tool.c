@@ -459,14 +459,17 @@ static char *doc_index_callback(const char *action, char *value, int *should_res
    }
 
    /* Determine expected type from URL path */
-   const char *url_ext = extract_url_extension(url_start);
-   const char *ext = url_ext ? url_ext : ".html"; /* Default to HTML for extensionless URLs */
-
-   /* Check extension allowed (preliminary — Content-Type may override) */
-   if (url_ext && !document_extension_allowed(url_ext)) {
-      snprintf(result_buf, sizeof(result_buf), TOOL_RESULT_ERROR_MARK "Unsupported file type: %s",
-               url_ext);
-      return strdup(result_buf);
+   /* A dot in the path that names no type DAWN reads (an arXiv id "2612.29626", a
+    * version) is no extension: the download's Content-Type decides, and with none
+    * it knows, the file is refused (""), not guessed to be HTML.  Such a URL, like
+    * one with no dot, may still be a page: a failed download tries FlareSolverr. */
+   const char *url_dot = extract_url_extension(url_start);
+   const char *url_ext = document_extension_allowed(url_dot) ? url_dot : NULL;
+   const char *ext = ".html"; /* no dot: a page */
+   if (url_ext) {
+      ext = url_ext;
+   } else if (url_dot) {
+      ext = "";
    }
 
    /* Download with SSRF-safe redirect handling */
@@ -604,6 +607,15 @@ index_document:
          OLOG_INFO("document_index: user %d failed to index [%s]: %s", user_id, safe_url,
                    idx_result.error_msg);
       }
+   }
+
+   /* The same content is already in the index: what was asked for is done. */
+   if (idx_rc == DOC_INDEX_ERROR_DUPLICATE && idx_result.doc_id > 0) {
+      snprintf(result_buf, sizeof(result_buf),
+               "Already indexed: the same content is document id %lld. Use document_read with "
+               "that id, or document_search, to read it.",
+               (long long)idx_result.doc_id);
+      return strdup(result_buf);
    }
 
    if (idx_rc != DOC_INDEX_SUCCESS) {

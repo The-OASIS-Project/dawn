@@ -330,6 +330,7 @@ typedef struct {
          int64_t message_id; /* DB row id (0 = none); lets the client stamp data-message-id so a
                               * fanned-out message_appended dedups (server-authoritative §12c) */
          char client_ref[WEBUI_CLIENT_REF_MAX + 1]; /* the turn's client_ref ("" = none) */
+         bool empty_reply; /* the notice for a reply with no words (payload.empty_reply) */
       } transcript;
       struct {
          char *code;
@@ -1027,6 +1028,31 @@ void webui_broadcast_message_appended_origin(int user_id,
                                              const char *client_ref,
                                              const char *email_ref,
                                              bool stopped);
+
+/**
+ * @brief Mark saved question @p msg_id of @p conv_id as one whose turn got no
+ *        reply (conv_db_mark_failed) and tell the user's browsers (turn_failed)
+ *
+ * The connection of @p session's turn gets a copy naming the calling thread's
+ * turn (payload.client_ref); NULL @p session (an ended turn's question, written
+ * later): every connection gets the plain frame.  Nothing when there is no
+ * reason or no saved question, and no frame when the mark isn't written.  Call
+ * with no lock held and no connection-registry lock (the lws thread may).
+ */
+void webui_turn_failed_save(session_t *session,
+                            int user_id,
+                            int64_t conv_id,
+                            int64_t msg_id,
+                            const char *reason,
+                            const char *reasoning);
+
+/**
+ * @brief The running turn's call ended with no reply (session_t.turn_failure):
+ *        mark its question (session_turn_mark_failed), and its row when it is
+ *        saved (webui_turn_failed_save).  On the turn's thread, before it ends;
+ *        nothing when the turn didn't fail.
+ */
+void webui_turn_failed_mark(session_t *session, int user_id, int64_t conv_id);
 
 /**
  * @brief Send an error frame naming the text turn it refuses.

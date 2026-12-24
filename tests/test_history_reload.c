@@ -94,6 +94,8 @@ dawn_config_t g_config;
 
 typedef struct {
    const char *reply;     /* the final answer; NULL = the call fails */
+   int error;             /* the call's llm_last_error() (LLM_ERR_*) */
+   bool wordless;         /* the tool loop ended without a word (llm_tool_loop_ended_wordless) */
    bool thinking;         /* the answer comes with signed reasoning */
    const char *tool_call; /* a tool exchange runs first: the call's id */
    bool openai;           /* ... on an OpenAI path (the history in OpenAI shape) */
@@ -484,8 +486,7 @@ void llm_set_last_error(int code) {
    (void)code;
 }
 bool llm_error_is_transient(int code) {
-   (void)code;
-   return false;
+   return code == LLM_ERR_UNREACHABLE || code == LLM_ERR_TRANSIENT_NETWORK;
 }
 void webui_send_error(struct session *session, const char *code, const char *message) {
    (void)session, (void)code, (void)message;
@@ -505,6 +506,10 @@ void webui_send_stream_end(struct session *session, const char *reason) {
 }
 void webui_send_transcript(struct session *session, const char *role, const char *text) {
    (void)session, (void)role, (void)text;
+}
+void webui_send_empty_reply_notice(struct session *session, const char *text) {
+   (void)session;
+   (void)text;
 }
 void webui_send_transcript_ex(struct session *session,
                               const char *role,
@@ -534,7 +539,13 @@ bool llm_take_inline_tools_rejected(void) {
    return false;
 }
 int llm_last_error(void) {
-   return LLM_ERR_NONE;
+   return s_script.error;
+}
+bool llm_tool_loop_did_skip_followup(void) {
+   return false;
+}
+bool llm_tool_loop_ended_wordless(void) {
+   return s_script.wordless;
 }
 void llm_context_reset_turn_cache(uint32_t session_id) {
    (void)session_id;
@@ -997,6 +1008,31 @@ void tearDown(void) {
 /* ---- the turn kinds ---- */
 
 #define SIGNED "\"signature\":\"SIG\""
+
+/* The turn's verdict, as llm_call_finalize decides it: a failed call (NULL) by
+ * its error, an empty answer only when the loop ended wordless, and nothing for
+ * any other empty answer (silent tools, a budget stop). */
+static void test_a_turns_failure_verdict(void) {
+   static const struct {
+      const char *reply;
+      int error;
+      bool wordless;
+      session_turn_failure_t want;
+   } cases[] = {
+      { NULL, LLM_ERR_TRANSIENT_NETWORK, false, SESSION_TURN_FAILURE_UNAVAILABLE },
+      { NULL, LLM_ERR_NONE, false, SESSION_TURN_FAILURE_ERROR },
+      { "", LLM_ERR_NONE, true, SESSION_TURN_FAILURE_NO_REPLY },
+      { "", LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NONE },
+      { "An answer.", LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NONE },
+   };
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+      run_turn(s_conv, "Q",
+               (script_t){ .reply = cases[i].reply,
+                           .error = cases[i].error,
+                           .wordless = cases[i].wordless });
+      TEST_ASSERT_EQUAL_INT_MESSAGE(cases[i].want, s->turn_failure, "case index");
+   }
+}
 
 static void test_plain_turns(void) {
    run_turn(s_conv, "Q1", (script_t){ .reply = "A1" });
@@ -1791,5 +1827,6 @@ int main(void) {
    RUN_TEST(test_a_stop_that_keeps_no_partial);
    RUN_TEST(test_a_new_chats_stopped_reply);
    RUN_TEST(test_a_stopped_reply_seen_by_the_other_session);
+   RUN_TEST(test_a_turns_failure_verdict);
    return UNITY_END();
 }
