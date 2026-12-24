@@ -88,9 +88,9 @@ static void first_days(const yt_auth_t *a, const yt_video_t *v, int days, yt_win
          w->views += views;
          w->minutes += yt_row_num(row, c_m);
          pct_weighted += views * yt_row_num(row, c_p);
-         if (views > best) {
+         const char *raw = yt_row_str(row, c_t);
+         if (views > best && !yt_content_type_unspecified(raw)) {
             best = views;
-            const char *raw = yt_row_str(row, c_t);
             snprintf(w->type, sizeof(w->type), "%s", yt_content_type_label(raw));
             if (strcmp(w->type, "unknown") == 0) {
                OLOG_WARNING("youtube: content type '%s' not recognised", raw);
@@ -370,7 +370,7 @@ static int by_window_views(const void *x, const void *y) {
 #define YT_COMPARE_MAX 25
 
 static void append_group_stats(strbuf_t *sb, const yt_compared_t *c, int n, int days) {
-   static const char *const types[] = { "long", "short", "live", "story", "unknown" };
+   static const char *const types[] = { "long", "short", "short?", "live", "story", "unknown" };
    double vals[YT_COMPARE_MAX];
    strbuf_appendf(sb, "By content type (complete %d-day windows only):\n", days);
    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
