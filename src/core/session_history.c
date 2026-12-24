@@ -333,7 +333,25 @@ static int take_back_locked(struct json_object *hist, int from, int len) {
    return removed;
 }
 
-int session_rollback_turn(session_t *session) {
+/* Caller holds history_mutex.  Where the running turn's envelope sits in
+ * @p hist: the newest question, when that is an envelope; else -1.  Bounded to
+ * the newest question, so once this turn has added its envelope an earlier
+ * turn's (a history reloaded from the conversation holds them) is never taken
+ * for it, saved or not.  The retraction's own refusals guard the rest: an
+ * envelope with a reply or tool rows after it is never deleted. */
+static int turn_envelope_at_locked(struct json_object *hist) {
+   for (int i = hist ? (int)json_object_array_length(hist) : 0; i-- > 0;) {
+      struct json_object *msg = json_object_array_get_idx(hist, i);
+      if (llm_history_is_question(msg)) {
+         return llm_history_kind_of(msg) == MESSAGE_KIND_ENVELOPE ? i : -1;
+      }
+   }
+   return -1;
+}
+
+/* Take back the running turn from its question on: its user message, or with
+ * @p envelope its envelope (turn_envelope_at_locked). */
+static int rollback_turn(session_t *session, bool envelope) {
    if (!session) {
       return 0;
    }
@@ -349,9 +367,12 @@ int session_rollback_turn(session_t *session) {
    /* From the turn's own question to the end: only this turn appends to its
     * history.  Found by identity, not by counting back, since a compaction
     * mid-turn may have rewritten what came before. */
-   int from = -1;
-   for (int i = len - 1; session->turn_user_msg && i >= 0; i--) {
-      if (json_object_array_get_idx(hist, i) == session->turn_user_msg) {
+   int from = envelope ? turn_envelope_at_locked(hist) : -1;
+   struct json_object *question = !envelope   ? session->turn_user_msg
+                                  : from >= 0 ? json_object_array_get_idx(hist, from)
+                                              : NULL;
+   for (int i = len - 1; !envelope && question && i >= 0; i--) {
+      if (json_object_array_get_idx(hist, i) == question) {
          from = i;
          break;
       }
@@ -363,13 +384,13 @@ int session_rollback_turn(session_t *session) {
        * saved as one: no id; another turn's saved context has one): it goes
        * with it. */
       struct json_object *before = from > 0 ? json_object_array_get_idx(hist, from - 1) : NULL;
-      if (llm_history_kind_of(session->turn_user_msg) == MESSAGE_KIND_ENVELOPE && before &&
+      if (llm_history_kind_of(question) == MESSAGE_KIND_ENVELOPE && before &&
           !json_object_object_get_ex(before, "id", NULL) &&
           llm_history_kind_of(before) == MESSAGE_KIND_NONE && llm_history_is_context(before)) {
          from--;
       }
       const bool stranded = strands_inline_change(hist, from, len);
-      taken = session_prefix_take_back_locked(session, session->turn_user_msg, stranded);
+      taken = session_prefix_take_back_locked(session, question, stranded);
       removed = take_back_locked(hist, from, len);
       if (removed > 0) {
          llm_cache_monitor_history_rewritten(session->session_id); /* its calls cached them */
@@ -390,7 +411,7 @@ int session_rollback_turn(session_t *session) {
          }
       }
       session_posts_untell_locked(session);
-   } else if (session->turn_user_msg) {
+   } else if (question) {
       OLOG_WARNING("Session %u: the turn's question is no longer in its history; nothing "
                    "taken back",
                    session->session_id);
@@ -399,6 +420,14 @@ int session_rollback_turn(session_t *session) {
    pthread_mutex_unlock(&session->history_mutex);
    session_prefix_save_taken(session, taken);
    return removed;
+}
+
+int session_rollback_turn(session_t *session) {
+   return rollback_turn(session, false);
+}
+
+int session_rollback_turn_envelope(session_t *session) {
+   return rollback_turn(session, true);
 }
 
 int64_t session_turn_question_id(session_t *session) {
@@ -421,15 +450,12 @@ int64_t session_turn_envelope_id(session_t *session) {
    }
    pthread_mutex_lock(&session->history_mutex);
    struct json_object *hist = turn_target_locked(session);
-   int64_t row = 0;
-   for (size_t i = hist ? json_object_array_length(hist) : 0; i-- > 0;) {
-      struct json_object *msg = json_object_array_get_idx(hist, i);
-      struct json_object *id = NULL;
-      if (llm_history_kind_of(msg) == MESSAGE_KIND_ENVELOPE) {
-         row = json_object_object_get_ex(msg, "id", &id) ? json_object_get_int64(id) : 0;
-         break;
-      }
-   }
+   const int at = turn_envelope_at_locked(hist);
+   struct json_object *id = NULL;
+   const int64_t row = at >= 0 && json_object_object_get_ex(json_object_array_get_idx(hist, at),
+                                                            "id", &id)
+                           ? json_object_get_int64(id)
+                           : 0;
    pthread_mutex_unlock(&session->history_mutex);
    return row;
 }

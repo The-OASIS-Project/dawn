@@ -646,11 +646,12 @@ static inbound_outcome_t process_inbound(inbound_item_t *item) {
     * handed the outcome (DAWN's words, saved as request context), not the
     * code, and only reports it: no tools in that turn. */
    char *envelope = NULL;
+   bool code_ran = false;
    if (item->kind == INBOUND_CODE) {
       /* The approved action runs either way; with no LLM to report it, the
        * user is told its outcome directly. */
       const bool llm_can_run = session_turn_selection_problem(session, NULL, 0) == 0;
-      envelope = engine_run_reply_code(item, session, &taken, !llm_can_run);
+      envelope = engine_run_reply_code(item, session, &taken, !llm_can_run, &code_ran);
       if (!envelope) {
          session_set_tool_persist_hook(session, NULL, NULL);
          if (ka_started) {
@@ -700,17 +701,15 @@ static inbound_outcome_t process_inbound(inbound_item_t *item) {
       /* No reply (failed, empty or stopped): the tool changes no model
        * answered go back, to be appended again after the next message. */
       (void)session_prefix_take_back_changes(session);
+      /* Marked while the turn still names its question; told once the
+       * session is released, so a slow send never holds it.  Rows handed to
+       * the persist hook mean tools ran: steps may already have happened. */
+      const char *failure = messaging_noreply_record(session, item, conv_id, pctx.rows > 0,
+                                                     code_ran);
       session_turn_end(session);
       session_release(session);
       free(response);
-      const messaging_driver_t *rdrv = refusal[0] ? find_driver(item->provider) : NULL;
-      if (rdrv && rdrv->send_text) {
-         char address_json[MESSAGING_ADDRESS_JSON_BUF_SIZE];
-         build_address_json_for(item->provider, item->provider_address, address_json,
-                                sizeof(address_json));
-         messaging_deliver(rdrv, item->ref.user_id, item->provider_address, address_json, refusal);
-      }
-      engine_send_reply_code(item);
+      messaging_noreply_tell(item, refusal, failure);
       return INBOUND_RAN;
    }
 

@@ -752,14 +752,27 @@ void session_put_history(session_t *session, struct json_object *history);
  */
 int session_rollback_turn(session_t *session);
 
-/** The row id of the running turn's question (its user message or envelope),
- *  or 0 when it has none saved.  For the turn's own code. */
+/**
+ * @brief session_rollback_turn() for a turn whose question is an envelope
+ *
+ * Takes back the running turn's envelope (as session_turn_envelope_id() finds
+ * it, with the context sent just before it) and everything after it.  For a
+ * turn whose envelope's row was just retracted, so the live history matches the
+ * stored one.  Returns how many were removed.
+ */
+int session_rollback_turn_envelope(session_t *session);
+
+/** The row id of the running turn's question (its user message), or 0 when it
+ *  has none saved.  Never an envelope: that is request context, not the turn's
+ *  question (session_turn_envelope_id() names it).  For the turn's own code. */
 int64_t session_turn_question_id(session_t *session);
 
-/** The row id of the newest envelope in the running turn's history (the input
- *  DAWN wrote for a turn it started), or 0 when there is none saved.  An
- *  envelope is request context, so session_turn_question_id() doesn't name it.
- *  For the turn's own code. */
+/** The row id of the running turn's envelope (the input DAWN wrote for a turn
+ *  it started): the newest question in its history, when that is an envelope
+ *  with a saved row; else 0.  Once the turn has added its envelope, an earlier
+ *  turn's is never named, saved or not (a turn that added nothing names the
+ *  newest question it finds).  An envelope is request context, so
+ *  session_turn_question_id() doesn't name it.  For the turn's own code. */
 int64_t session_turn_envelope_id(session_t *session);
 
 /**

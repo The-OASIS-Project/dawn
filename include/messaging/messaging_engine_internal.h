@@ -302,13 +302,24 @@ void engine_reply_busy(const inbound_item_t *item);
  *        @p session, and word the envelope that tells the model its outcome
  * @param tell_user  Tell the user the outcome by text and word no envelope (the
  *                   turn's LLM can't run, so no model will report it)
+ * @param ran_out    Receives whether the action ran (false when it couldn't be
+ *                   tried), for a turn that ends with no model reporting it;
+ *                   must not be NULL
  * @return The envelope (malloc'd); NULL when @p tell_user or on allocation
  *         failure, the user then told the outcome by text
  */
 char *engine_run_reply_code(const inbound_item_t *item,
                             struct session *session,
                             tool_redeemed_t *taken,
-                            bool tell_user);
+                            bool tell_user,
+                            bool *ran_out);
+/**
+ * @brief What the user is told an action approved by code came to, when no
+ *        model reports it
+ * @param ran Whether the action ran (engine_run_reply_code's @p ran_out)
+ * @return Static text
+ */
+const char *engine_reply_code_outcome(bool ran);
 /** STOP: drop the channel's waiting action, telling the user.  A STOP that
  *  finds nothing (a repeat that queued behind the first) gets no reply.
  *  @return whether one was dropped. */
@@ -320,6 +331,45 @@ void engine_drop_reply_code_for_reset(const inbound_item_t *item);
  *  held on the item's channel, if any, or that it expired before it could
  *  be. */
 void engine_send_reply_code(const inbound_item_t *item);
+
+/* no reply (messaging_engine_noreply.c): a turn that ended without one */
+/**
+ * @brief Record a turn that ended with no reply, on its thread, before
+ *        session_turn_end
+ *
+ * A failed turn (session_t.turn_failure) marks its question, in the history and
+ * its saved row (written with no lock held).  A reply-code turn's question is
+ * an envelope, never marked: the sender is told the approved action's outcome
+ * instead.  Any no-reply ending of a saved conversation tells its WebUI viewers
+ * the conversation changed, which have not seen the question yet.
+ *
+ * Reads session->turn_failure, set by the turn's LLM call.
+ *
+ * @param session   The turn's session, its turn still running
+ * @param item      The message the turn answered (its kind, sender and user)
+ * @param conv_id   The turn's conversation (0: none saved)
+ * @param tools_ran Tool rows were handed to the turn's persist hook
+ * @param code_ran  For a reply-code turn: whether the approved action ran
+ * @return The text to tell the sender (static), or NULL when the ending isn't a
+ *         failure (silent tools, a save turn, an interrupt, a stop)
+ */
+const char *messaging_noreply_record(struct session *session,
+                                     const inbound_item_t *item,
+                                     int64_t conv_id,
+                                     bool tools_ran,
+                                     bool code_ran);
+/**
+ * @brief Tell the sender how a turn with no reply ended, after its session is
+ *        released: one text, then the reply code the turn held, if any
+ *
+ * A failed send is the driver's to log.
+ *
+ * @param item    The message the turn answered (its provider and sender)
+ * @param refusal Why no model could run (sent when not empty; may be NULL)
+ * @param failure messaging_noreply_record()'s text, sent when there is no
+ *                refusal (NULL: nothing)
+ */
+void messaging_noreply_tell(const inbound_item_t *item, const char *refusal, const char *failure);
 
 /* link (async send + link-code claim) */
 void engine_send_async(const messaging_driver_t *drv,

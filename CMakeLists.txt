@@ -911,6 +911,7 @@ if(ENABLE_WEBUI)
         src/messaging/messaging_engine_inbound.c
         src/messaging/messaging_engine_parked.c
         src/messaging/messaging_engine_codes.c
+        src/messaging/messaging_engine_noreply.c
         src/messaging/messaging_telegram.c
         src/messaging/messaging_telegram_parse.c
         src/messaging/messaging_sender_gate.c
