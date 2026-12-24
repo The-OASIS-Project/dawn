@@ -2809,18 +2809,20 @@ mqtt_disabled:
             response_final_t fin;
             /* A reply that couldn't be finalized is never stored raw (its
              * markers undefused): nothing goes into the history. */
-            const char *history_text = (llm_response_finalize(session_get_local(), response_text,
-                                                              &fin) == SUCCESS)
-                                           ? fin.text
-                                           : "";
+            const bool finalized = llm_response_finalize(session_get_local(), response_text,
+                                                         &fin) == SUCCESS;
+            const char *history_text = finalized ? fin.text : "";
 
             // Skip empty content (an all-tags or whitespace-only response finalizes
             // to "") — an empty assistant message makes Claude reject the next turn.
             // Mirrors the guard in llm_call_finalize.
             if (history_text[0] != '\0') {
                session_add_turn_message(local_session, "assistant", history_text);
-            } else if (llm_response_wordless && !stopped_by_user) {
-               /* The model ended without a word: told at the next question. */
+            } else if ((llm_response_wordless || (finalized && response_text[0] != '\0')) &&
+                       !stopped_by_user) {
+               /* The model ended without a word, or with only tags (a local
+                * model's lone end-of-turn marker): told at the next question.  A
+                * reply that couldn't be finalized may have been spoken: not this. */
                local_session->turn_failure = SESSION_TURN_FAILURE_NO_REPLY;
                (void)session_turn_mark_failed(local_session);
             }

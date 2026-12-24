@@ -118,6 +118,7 @@ const char *job_spawn_origin_string(void);
 typedef struct {
    int64_t conv_id;
    int user_id;
+   int rows; /* tool-turn rows handed to the hook (saved or not) */
 } job_persist_ctx_t;
 
 /**
