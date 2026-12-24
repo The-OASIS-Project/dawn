@@ -157,6 +157,22 @@ void test_gpt63_astra_and_gemini_helium_and_neon_prices(void) {
        llm_pricing_rate(LLM_CLOUD, CLOUD_PROVIDER_GEMINI, "gemini-4-hydrogen", &in, &out));
 }
 
+/* Claude Opus 5.6: $4 / $20.  Sonnet 5.6: $2 / $10 from the "claude-sonnet-5"
+ * row.  Both read at 0.05x and write at 1.25x (5 minutes) and 2x (1 hour). */
+void test_claude_56_prices(void) {
+   const char *models[] = { "claude-opus-5-6", "claude-sonnet-5-6" };
+   for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
+      const llm_cache_pricing_t p = price(CLOUD_PROVIDER_CLAUDE, models[i]);
+      TEST_ASSERT_FLOAT_WITHIN_MESSAGE(1e-6f, 0.05f, p.read, models[i]);
+      TEST_ASSERT_FLOAT_WITHIN_MESSAGE(1e-6f, 1.25f, p.write_5m, models[i]);
+      TEST_ASSERT_FLOAT_WITHIN_MESSAGE(1e-6f, 2.00f, p.write_1h, models[i]);
+   }
+   assert_rate(CLOUD_PROVIDER_CLAUDE, "claude-opus-5-6", 4.00, 20.00);
+   assert_rate(CLOUD_PROVIDER_OPENROUTER, "anthropic/claude-opus-5.6", 4.00, 20.00);
+   assert_rate(CLOUD_PROVIDER_CLAUDE, "claude-sonnet-5-6", 2.00, 10.00);
+   assert_rate(CLOUD_PROVIDER_OPENROUTER, "anthropic/claude-sonnet-5.6", 2.00, 10.00);
+}
+
 void test_openrouter_prices_by_vendor(void) {
    /* OpenRouter spells Anthropic versions with dots. */
    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.05f,
@@ -371,6 +387,7 @@ int main(void) {
    RUN_TEST(test_openai_and_gemini_prices_per_model);
    RUN_TEST(test_gpt6_astra_and_gemini_4_prices);
    RUN_TEST(test_gpt63_astra_and_gemini_helium_and_neon_prices);
+   RUN_TEST(test_claude_56_prices);
    RUN_TEST(test_openrouter_prices_by_vendor);
    RUN_TEST(test_saved_tokens);
    RUN_TEST(test_base_rates_match_the_old_table);

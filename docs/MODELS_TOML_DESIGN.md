@@ -155,7 +155,7 @@ Anthropic (**1M is GA at standard pricing since March 2026 — no beta header**)
 |---|---|---|
 | claude-opus-4-8 / 4-7 / 4-6 | 1000000 | GA 1M |
 | claude-sonnet-4-6 | 1000000 | GA 1M |
-| claude-sonnet-5 / fable-5 / mythos-5 | 1000000 | GA 1M (fable-5 / mythos-5 also match 5.1 and 5.2) |
+| claude-opus-5 / sonnet-5 / fable-5 / mythos-5 | 1000000 | GA 1M (each also matches its later 5.x: opus-5-6, sonnet-5-6, fable-5-2, ...) |
 | claude-haiku-4-5 | 200000 | |
 | claude-opus-4-5 / sonnet-4-5 and older | 200000 | |
 | claude-3* | 200000 | |
@@ -180,7 +180,7 @@ bare completion collects the stream), so there they are sized by effort too.
 
 | prefix | max_output | source |
 |---|---|---|
-| claude-fable-5 / opus-5 / opus-5-5 / sonnet-5 / sonnet-5-5 / haiku-5-5 | 128000 | platform.claude.com models overview |
+| claude-fable-5 / opus-5 / opus-5-5 / opus-5-6 / sonnet-5 / sonnet-5-5 / sonnet-5-6 / haiku-5-5 | 128000 | platform.claude.com models overview |
 | claude-opus-4-6 / 4-7 / 4-8, claude-sonnet-4-6 | 128000 | |
 | claude-opus-4-5 / sonnet-4-5 / haiku-4-5, claude-sonnet-4, claude-3-7-sonnet | 64000 | |
 | claude-opus-4 / 4-1 | 32000 | retired on the Claude API |
@@ -190,6 +190,11 @@ bare completion collects the stream), so there they are sized by effort too.
 | gemini-3 / gemini-2.5 | 65536 | ai.google.dev model pages |
 | gemini-4 (carbon, argon) / gemini-4-hydrogen / gemini-4-neon / gemini-helium | 65536 | synchronous limit; long decode (up to 1M) isn't used |
 | gpt-6-astra / gpt-6-sol / gpt-6.1-sol / gpt-6.1-terra / gpt-6-luna / gpt-6.2-astra / gpt-6.2-sol / gpt-6.3-astra | 128000 | |
+
+Claude Opus 5.6 and Sonnet 5.6 (Dec 2026) always think: "disabled" is a 400, so
+each has an adaptive-only row of its own; under the "claude-opus-5" and
+"claude-sonnet-5" rows they would be offered "disabled". DAWN's "disabled"
+resolves to adaptive at low effort on them, as on Opus 5.5.
 
 Reasoning on the newest rows (Nov 2026): each listed GPT-6 model takes low through
 max, and gpt-6-sol, gpt-6.1-terra and gpt-6-luna also take "none" (DAWN's

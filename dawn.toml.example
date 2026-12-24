@@ -257,15 +257,15 @@
 # openai_models = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 # openai_default_model_idx = 0
                                   # Env: DAWN_LLM_CLOUD_OPENAI_DEFAULT_MODEL_IDX
-# claude_models = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]
+# claude_models = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"]
 # claude_default_model_idx = 0
                                   # Env: DAWN_LLM_CLOUD_CLAUDE_DEFAULT_MODEL_IDX
-# gemini_models = ["gemini-4-hydrogen", "gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"]
+# gemini_models = ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-helium", "gemini-4-neon"]
 # gemini_default_model_idx = 0
                                   # Env: DAWN_LLM_CLOUD_GEMINI_DEFAULT_MODEL_IDX
 # OpenRouter favorites (used when provider = "openrouter"). IDs are "vendor/model".
 # These are the curated shortlist shown in the header model switcher.
-# openrouter_models = ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5", "anthropic/claude-fable-5.2", "openai/gpt-6-luna", "openai/gpt-6.1-terra", "openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "google/gemini-4-hydrogen", "google/gemini-helium", "google/gemini-4-neon", "google/gemini-4-carbon", "google/gemini-4-argon"]
+# openrouter_models = ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.6", "anthropic/claude-opus-5.6", "anthropic/claude-fable-5.2", "openai/gpt-6-luna", "openai/gpt-6.1-terra", "openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "google/gemini-4-hydrogen", "google/gemini-4-carbon", "google/gemini-4-argon", "google/gemini-helium", "google/gemini-4-neon"]
 # openrouter_default_model_idx = 0   # anthropic/claude-haiku-5.5
                                   # Env: DAWN_LLM_CLOUD_OPENROUTER_DEFAULT_MODEL_IDX
                                   # Verify slugs against https://openrouter.ai/models

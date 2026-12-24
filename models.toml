@@ -21,7 +21,8 @@
 # Keys must be quoted (model ids contain '.' and '-').
 # Sources: developers.openai.com model reference, platform.claude.com (Aug 2026;
 # the GPT-6 family, gpt-5.6-cyber and Gemini 4, with ai.google.dev, Nov 2026;
-# gpt-6.3-astra, gemini-4-neon and gemini-helium, Dec 2026).
+# gpt-6.3-astra, gemini-4-neon, gemini-helium, claude-opus-5-6 and
+# claude-sonnet-5-6, Dec 2026).
 # OpenAI models shut down by 2026-10-23 are left out of every table here
 # (developers.openai.com/api/docs/deprecations, 2026-11-18).
 
@@ -136,13 +137,16 @@
 # cached input), ai.google.dev/gemini-api/docs/pricing.  gpt-6.3-astra,
 # gemini-4-neon and gemini-helium from their model pages, 2026-12-19 (GPT-6.3
 # Astra: prompts up to 272K tokens; above that OpenAI bills the whole request at
-# $16 / $60, which these estimates don't model).
+# $16 / $60, which these estimates don't model).  claude-opus-5-6 and
+# claude-sonnet-5-6 from their model pages, 2026-12-24.
 
 [pricing.anthropic]
+"claude-opus-5-6" = { input = 4.00, output = 20.00, read = 0.05, write_5m = 1.25, write_1h = 2.0 }
 "claude-opus-5-5" = { input = 4.00, output = 20.00, read = 0.05, write_5m = 1.25, write_1h = 2.0 }
 "claude-opus" = { input = 5.00, output = 25.00 } # Opus 4.5 through 5 (4 and 4.1 are retired)
+"claude-sonnet-5-6" = { read = 0.05, write_5m = 1.25, write_1h = 2.0 }
 "claude-sonnet-5-5" = { read = 0.05, write_5m = 1.25, write_1h = 2.0 }
-"claude-sonnet-5" = { input = 2.00, output = 10.00 } # Sonnet 5 and 5.5
+"claude-sonnet-5" = { input = 2.00, output = 10.00 } # Sonnet 5, 5.5 and 5.6
 "claude-sonnet" = { input = 3.00, output = 15.00 }   # Sonnet 4.5 and 4.6
 "claude-fable-5-2" = { input = 8.00, output = 40.00, read = 0.025, write_5m = 1.25, write_1h = 2.0 }
 "claude-fable-5-1" = { read = 0.025, write_5m = 1.25, write_1h = 2.0 }
@@ -236,8 +240,13 @@
 # sends no effort with it.  OpenAI and Gemini rows encode DAWN's shipped
 # effort rules for those families.  max_output: platform.claude.com models
 # overview, developers.openai.com and ai.google.dev model pages, 2026-11-15.
+# Claude Opus 5.6 and Sonnet 5.6 from their model pages, 2026-12-24: thinking is
+# always on ("disabled" is a 400), so each needs its own row; the "claude-opus-5"
+# and "claude-sonnet-5" rows would offer "disabled".
 
 [thinking.anthropic]
+"claude-opus-5-6" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
+"claude-sonnet-5-6" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
 "claude-opus-5-5" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
 "claude-fable-5" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 }
 "claude-mythos-5" = { modes = ["adaptive"], efforts = ["low", "medium", "high", "xhigh", "max"], max_output = 128000 } # each the same model as its Fable
@@ -318,11 +327,12 @@
 # stays byte for byte what the conversation started with.  Any other model gets
 # them as an "[Operator note]" in the user turn, which every model takes.
 # Prefixes, matched like the tables above.  Source: platform.claude.com
-# (mid-conversation system messages), Oct 2026; Claude Sonnet 5 doesn't take them.
+# (mid-conversation system messages), Oct 2026 (Claude Sonnet 5.6 Dec 2026);
+# Claude Sonnet 5 doesn't take them.
 
 [mid_system]
-anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5", "claude-sonnet-5-5",
-             "claude-haiku-5-5"]
+anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5", "claude-sonnet-5-6",
+             "claude-sonnet-5-5", "claude-haiku-5-5"]
 
 # ---------------------------------------------------------------------------
 # The Anthropic models that take a tool defined inside a {"role": "system"}
@@ -335,11 +345,11 @@ anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mytho
 # docs list mid-conversation tool changes "on the same models".  Prefixes,
 # matched like the tables above.  Source: platform.claude.com
 # (mid-conversation system messages and tool changes), Sep 2026; Claude Sonnet
-# 5.5 and Haiku 5.5 Nov 2026.
+# 5.5 and Haiku 5.5 Nov 2026; Claude Sonnet 5.6 Dec 2026.
 
 [inline_tools]
 anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5",
-             "claude-sonnet-5-5", "claude-haiku-5-5"]
+             "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"]
 
 # -----------------------------------------------------------------------------
 # The images one request may carry, per vendor: `count` images, `bytes` of them

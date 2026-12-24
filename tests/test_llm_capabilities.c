@@ -205,6 +205,10 @@ static void test_mid_system_models(void) {
    TEST_ASSERT_TRUE(llm_model_inline_tools("claude-fable-5-2"));
    TEST_ASSERT_TRUE(llm_model_inline_tools("claude-sonnet-5-5"));
    TEST_ASSERT_TRUE(llm_model_inline_tools("claude-haiku-5-5"));
+   TEST_ASSERT_TRUE(llm_model_mid_system("claude-opus-5-6"));
+   TEST_ASSERT_TRUE(llm_model_mid_system("claude-sonnet-5-6"));
+   TEST_ASSERT_TRUE(llm_model_inline_tools("claude-opus-5-6"));
+   TEST_ASSERT_TRUE(llm_model_inline_tools("claude-sonnet-5-6"));
    TEST_ASSERT_FALSE(llm_model_inline_tools("claude-sonnet-5"));
    TEST_ASSERT_FALSE(llm_model_mid_system("claude-sonnet-5"));
    TEST_ASSERT_FALSE(llm_model_mid_system("claude-haiku-4-5"));
@@ -522,6 +526,24 @@ static void test_gpt63_astra_and_gemini_helium_and_neon_rows(void) {
    }
 }
 
+/* Claude Opus 5.6 and Sonnet 5.6 always think: "disabled" is a 400, so their
+ * rows drop it and the "claude-opus-5" / "claude-sonnet-5" rows don't reach
+ * them.  Off becomes adaptive at low; every effort up to max is kept. */
+static void test_claude_56_rows(void) {
+   const cloud_provider_t c = CLOUD_PROVIDER_CLAUDE;
+   const char *models[] = { "claude-opus-5-6", "claude-sonnet-5-6" };
+   for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
+      assert_resolved(resolve(c, models[i], "disabled", ""), LLM_THINK_ADAPTIVE, "low", true);
+      assert_resolved(resolve(c, models[i], "adaptive", "max"), LLM_THINK_ADAPTIVE, "max", false);
+      TEST_ASSERT_EQUAL_INT(128000, reply_tokens(c, models[i], LLM_THINK_ADAPTIVE, "max", true));
+   }
+   assert_resolved(resolve(CLOUD_PROVIDER_OPENROUTER, "anthropic/claude-sonnet-5.6", "disabled",
+                           ""),
+                   LLM_THINK_ADAPTIVE, "low", true);
+   assert_resolved(resolve(CLOUD_PROVIDER_OPENROUTER, "anthropic/claude-opus-5.6", "disabled", ""),
+                   LLM_THINK_ADAPTIVE, "low", true);
+}
+
 static void test_reply_max_tokens_keep_the_configured_value(void) {
    const cloud_provider_t c = CLOUD_PROVIDER_CLAUDE;
    /* Not streamed. */
@@ -585,6 +607,7 @@ int main(void) {
    RUN_TEST(test_reply_max_tokens_follow_the_effort);
    RUN_TEST(test_gpt6_astra_and_gemini_4_rows);
    RUN_TEST(test_gpt63_astra_and_gemini_helium_and_neon_rows);
+   RUN_TEST(test_claude_56_rows);
    RUN_TEST(test_gpt6_family_rows);
    RUN_TEST(test_reply_max_tokens_keep_the_configured_value);
    const int rc = UNITY_END();

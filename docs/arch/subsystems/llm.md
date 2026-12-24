@@ -35,7 +35,7 @@ Part of the [D.A.W.N. architecture](../../../ARCHITECTURE.md) — see the main d
      ceiling follows the effort as for Claude (below)
 
 - **llm_claude.c/h**: Claude API implementation
-   - Supports Claude Fable 5.x, Opus/Sonnet/Haiku 5.5 and earlier; a model's thinking modes,
+   - Supports Claude Fable 5.x, Opus/Sonnet 5.6, Haiku 5.5 and earlier; a model's thinking modes,
      efforts and max output come from `models.toml [thinking.anthropic]`
    - Streaming support
    - Different API format than OpenAI (Messages API)
