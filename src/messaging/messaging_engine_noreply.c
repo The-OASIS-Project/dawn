@@ -73,6 +73,9 @@ const char *messaging_noreply_record(session_t *session,
          }
          text = failure_text(failure, tools_ran);
       }
+      /* An exchange, as a reply is: the SMS window slides, so the retry the
+       * text invites still reaches the model without the wake word. */
+      touch_channel_last_used(item->ref.channel_id);
    }
    /* The viewer hasn't seen the question at all: tell it the conversation
     * changed, whether or not the mark was saved. */

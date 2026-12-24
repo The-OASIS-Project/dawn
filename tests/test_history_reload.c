@@ -56,6 +56,7 @@
 #include "core/session_posts.h"
 #include "core/session_prefix.h"
 #include "core/session_stop.h"
+#include "core/text_filter.h"
 #include "core/text_input_dispatch.h"
 #include "core/turn_origin.h"
 #include "core/turn_queue.h"
@@ -277,10 +278,15 @@ char *llm_chat_completion_streaming_with_config(struct json_object *conversation
    return strdup(s_script.reply);
 }
 
-/* The finalizer's own work (tags, citations) is tested elsewhere: the text as given. */
+/* The finalizer's own work (tags, citations) is tested elsewhere: the text as
+ * given, cut at a local model's end-of-turn marker as the finalizer cuts it. */
 int llm_response_finalize(session_t *session, const char *raw_response, response_final_t *out) {
    (void)session;
    out->text = strdup(raw_response);
+   char *eot = out->text ? strstr(out->text, END_OF_TURN_TAG) : NULL;
+   if (eot) {
+      *eot = '\0';
+   }
    return out->text ? SUCCESS : FAILURE;
 }
 
@@ -1025,6 +1031,8 @@ static void test_a_turns_failure_verdict(void) {
       { "", LLM_ERR_NONE, true, SESSION_TURN_FAILURE_NO_REPLY },
       { "", LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NONE },
       { "An answer.", LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NONE },
+      /* Only tags: words to the tool loop, none for the user. */
+      { END_OF_TURN_TAG, LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NO_REPLY },
    };
    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
       run_turn(s_conv, "Q",
@@ -1599,15 +1607,21 @@ static void test_failed_resumes_leave_one_directive(void) {
 }
 
 /* A turn's envelope is its own: with an earlier attempt's unanswered envelope
- * saved (one a retraction would delete), a turn whose envelope was never saved,
- * and one whose question is an ordinary message, name none, and taking the
- * turn back leaves the earlier one in both. */
+ * saved (one a retraction would delete), a turn that appended nothing, one
+ * whose envelope was never saved, and one whose question is an ordinary
+ * message name none, and taking the turn back leaves the earlier one in both. */
 static void test_an_earlier_envelope_is_never_this_turns(void) {
    run_turn(s_conv, "Q1", (script_t){ .reply = "A1" });
    s_question_kind = MESSAGE_KIND_ENVELOPE;
    run_turn(s_conv, "A job finished: E1", (script_t){ .reply = NULL });
    s_question_kind = MESSAGE_KIND_NONE;
    TEST_ASSERT_EQUAL_INT64(1, saved_rows(s_conv, "envelope"));
+
+   /* Stopped before it appended its envelope (a shutdown): it has none. */
+   session_turn_begin(s, s_conv, s_user);
+   TEST_ASSERT_EQUAL_INT64(0, session_turn_envelope_id(s));
+   TEST_ASSERT_EQUAL_INT(0, session_rollback_turn_envelope(s));
+   session_turn_end(s);
 
    session_turn_begin(s, s_conv, s_user);
    struct json_object *unsaved = json_object_new_object();

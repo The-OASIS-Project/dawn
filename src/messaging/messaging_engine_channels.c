@@ -414,8 +414,9 @@ bool sms_within_active_window(const channel_ref_t *ref) {
    return ((int64_t)time(NULL) - ref->last_used_at) <= (int64_t)window_sec;
 }
 
-/* Touch a channel's last_used_at to NOW.  Called after a successful
- * LLM-bound exchange so the active-conversation window slides forward
+/* Touch a channel's last_used_at to NOW.  Called after an LLM-bound
+ * exchange (a reply, or a failure the sender is told about) so the
+ * active-conversation window slides forward
  * with each turn.  Best-effort — failure is logged at DEBUG and the
  * turn still completes. */
 void touch_channel_last_used(int64_t channel_id) {

@@ -219,6 +219,15 @@ static void append_message_locked(session_t *session,
       }
       session->turn_user_msg = json_object_get(message);
    }
+   if (session->turn_active && strcmp(role, "user") == 0 &&
+       llm_history_kind_of(message) == MESSAGE_KIND_ENVELOPE) {
+      /* An envelope is request context, never turn_user_msg: held apart, so
+       * the turn's own is found by identity, never an earlier turn's. */
+      if (session->turn_envelope) {
+         json_object_put(session->turn_envelope);
+      }
+      session->turn_envelope = json_object_get(message);
+   }
    if (session->turn_active && strcmp(role, "assistant") == 0) {
       if (session->turn_reply) {
          json_object_put(session->turn_reply);
@@ -333,24 +342,8 @@ static int take_back_locked(struct json_object *hist, int from, int len) {
    return removed;
 }
 
-/* Caller holds history_mutex.  Where the running turn's envelope sits in
- * @p hist: the newest question, when that is an envelope; else -1.  Bounded to
- * the newest question, so once this turn has added its envelope an earlier
- * turn's (a history reloaded from the conversation holds them) is never taken
- * for it, saved or not.  The retraction's own refusals guard the rest: an
- * envelope with a reply or tool rows after it is never deleted. */
-static int turn_envelope_at_locked(struct json_object *hist) {
-   for (int i = hist ? (int)json_object_array_length(hist) : 0; i-- > 0;) {
-      struct json_object *msg = json_object_array_get_idx(hist, i);
-      if (llm_history_is_question(msg)) {
-         return llm_history_kind_of(msg) == MESSAGE_KIND_ENVELOPE ? i : -1;
-      }
-   }
-   return -1;
-}
-
 /* Take back the running turn from its question on: its user message, or with
- * @p envelope its envelope (turn_envelope_at_locked). */
+ * @p envelope the envelope it appended. */
 static int rollback_turn(session_t *session, bool envelope) {
    if (!session) {
       return 0;
@@ -367,11 +360,9 @@ static int rollback_turn(session_t *session, bool envelope) {
    /* From the turn's own question to the end: only this turn appends to its
     * history.  Found by identity, not by counting back, since a compaction
     * mid-turn may have rewritten what came before. */
-   int from = envelope ? turn_envelope_at_locked(hist) : -1;
-   struct json_object *question = !envelope   ? session->turn_user_msg
-                                  : from >= 0 ? json_object_array_get_idx(hist, from)
-                                              : NULL;
-   for (int i = len - 1; !envelope && question && i >= 0; i--) {
+   struct json_object *question = envelope ? session->turn_envelope : session->turn_user_msg;
+   int from = -1;
+   for (int i = len - 1; question && i >= 0; i--) {
       if (json_object_array_get_idx(hist, i) == question) {
          from = i;
          break;
@@ -449,11 +440,9 @@ int64_t session_turn_envelope_id(session_t *session) {
       return 0;
    }
    pthread_mutex_lock(&session->history_mutex);
-   struct json_object *hist = turn_target_locked(session);
-   const int at = turn_envelope_at_locked(hist);
    struct json_object *id = NULL;
-   const int64_t row = at >= 0 && json_object_object_get_ex(json_object_array_get_idx(hist, at),
-                                                            "id", &id)
+   const int64_t row = (session->turn_envelope &&
+                        json_object_object_get_ex(session->turn_envelope, "id", &id))
                            ? json_object_get_int64(id)
                            : 0;
    pthread_mutex_unlock(&session->history_mutex);
@@ -1187,9 +1176,10 @@ static void pin_own_copy_locked(session_t *session,
          struct json_object *copy = NULL;
          if (json_object_deep_copy(orig, &copy, NULL) == 0 && copy) {
             json_object_array_add(own, copy);
-            struct json_object **ref = orig == session->turn_user_msg ? &session->turn_user_msg
-                                       : orig == session->turn_reply  ? &session->turn_reply
-                                                                      : NULL;
+            struct json_object **ref = orig == session->turn_user_msg   ? &session->turn_user_msg
+                                       : orig == session->turn_envelope ? &session->turn_envelope
+                                       : orig == session->turn_reply    ? &session->turn_reply
+                                                                        : NULL;
             if (ref) {
                json_object_put(*ref);
                *ref = json_object_get(copy);
@@ -1321,6 +1311,10 @@ static void turn_begin_impl(session_t *session,
    if (session->turn_user_msg) {
       json_object_put(session->turn_user_msg);
       session->turn_user_msg = NULL;
+   }
+   if (session->turn_envelope) {
+      json_object_put(session->turn_envelope);
+      session->turn_envelope = NULL;
    }
    /* The one writer of the turn's stream tag (see turn_bind_conversation_locked). */
    atomic_store(&session->stream_conversation_id, session->turn_history_conv);
@@ -2393,6 +2387,10 @@ static int turn_end_impl(session_t *session, session_turn_unsaved_t *out) {
    if (session->turn_user_msg) {
       json_object_put(session->turn_user_msg);
       session->turn_user_msg = NULL;
+   }
+   if (session->turn_envelope) {
+      json_object_put(session->turn_envelope);
+      session->turn_envelope = NULL;
    }
    session->turn_awaits_conversation = false;
    session->turn_outer_token = 0;

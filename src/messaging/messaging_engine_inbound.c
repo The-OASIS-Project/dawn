@@ -1074,8 +1074,9 @@ int messaging_engine_handle_sms_inbound(const char *sender_e164,
     * channel had an LLM-bound exchange recently.  Mirrors the
     * iMessage thread metaphor: once you're in a back-and-forth with
     * Friday, you don't need to re-announce her name on every reply.
-    * The window slides forward on each successful exchange (see
-    * touch_channel_last_used in process_inbound).  Telegram/Discord/
+    * The window slides forward on each exchange: a reply, or a failure the
+    * sender is told about (see touch_channel_last_used in process_inbound
+    * and messaging_noreply_record).  Telegram/Discord/
     * Slack don't need this (LLM-exclusive — every linked-sender
     * message routes to LLM unconditionally). */
    const char *cmd = NULL;

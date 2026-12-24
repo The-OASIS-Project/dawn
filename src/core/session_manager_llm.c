@@ -476,6 +476,7 @@ static char *llm_call_finalize(session_t *session, char *response, llm_call_ctx_
    // reinvoke all reach here via one of the session_llm_call* variants, so their
    // history + persisted rows are clean without per-seam stripping.
    // (Phase 1 will thread `session` here for citation resolution.)
+   const bool had_text = *response != '\0';
    if (*response) {
       response_final_t fin;
       if (llm_response_finalize(session, response, &fin) != SUCCESS) {
@@ -504,6 +505,11 @@ static char *llm_call_finalize(session_t *session, char *response, llm_call_ctx_
       /* The model's own wordless ending, not silent tools: a turn that got no
        * reply (same thread-local invariant as post_call_error above). */
       if (llm_tool_loop_ended_wordless()) {
+         session->turn_failure = SESSION_TURN_FAILURE_NO_REPLY;
+      }
+      /* Text that was all tags (a local model's lone end-of-turn marker): the
+       * tool loop saw words, but none are left for the user. */
+      if (had_text && !llm_tool_loop_did_skip_followup()) {
          session->turn_failure = SESSION_TURN_FAILURE_NO_REPLY;
       }
    }

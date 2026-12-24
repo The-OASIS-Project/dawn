@@ -340,8 +340,9 @@ void engine_send_reply_code(const inbound_item_t *item);
  * A failed turn (session_t.turn_failure) marks its question, in the history and
  * its saved row (written with no lock held).  A reply-code turn's question is
  * an envelope, never marked: the sender is told the approved action's outcome
- * instead.  Any no-reply ending of a saved conversation tells its WebUI viewers
- * the conversation changed, which have not seen the question yet.
+ * instead.  A failure slides the channel's SMS window (touch_channel_last_used),
+ * as a reply does.  Any no-reply ending of a saved conversation tells its WebUI
+ * viewers the conversation changed, which have not seen the question yet.
  *
  * Reads session->turn_failure, set by the turn's LLM call.
  *

@@ -417,7 +417,9 @@ static char *build_envelope(int64_t parent_conv, int user_id, int64_t *fired_ids
  * is taken back, stored and live, so failed retries (a provider outage) don't
  * pile up copies in the parent conversation.  Kept when the attempt saved work
  * after it (a tool's rows: the retraction refuses), which the next attempt then
- * sees, and when it was never saved.  For the turn's own code, before it ends. */
+ * sees, and when it was never saved.  Only this attempt's own envelope: one that
+ * stopped before appending it takes nothing back.  For the turn's own code,
+ * before it ends. */
 static void retract_attempt(session_t *session, int64_t parent_conv, int user_id) {
    const int64_t envelope = session_turn_envelope_id(session);
    if (envelope > 0 &&

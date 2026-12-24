@@ -98,6 +98,15 @@ int llm_tools_execute_stored(const char *tool,
    return s_exec_success ? SUCCESS : FAILURE;
 }
 
+/* The channel windows slid (touch_channel_last_used). */
+static int s_touched;
+static int64_t s_touched_channel;
+
+void touch_channel_last_used(int64_t channel_id) {
+   s_touched++;
+   s_touched_channel = channel_id;
+}
+
 /* What the driver was asked to send, in order. */
 static int s_sent;
 static char s_last_text[512];
@@ -197,6 +206,9 @@ void setUp(void) {
 
    s_appended = 0;
    s_appended_conv = 0;
+   s_touched = 0;
+   s_touched_channel = 0;
+   s_item.ref.channel_id = 9;
    s_sent = 0;
    s_last_text[0] = '\0';
    s_first_text[0] = '\0';
@@ -282,6 +294,8 @@ static void check_reason(session_turn_failure_t failure,
    TEST_ASSERT_EQUAL_INT64(s_conv, s_appended_conv);
    TEST_ASSERT_EQUAL_INT(1, s_sent);
    TEST_ASSERT_EQUAL_STRING(text, s_last_text);
+   TEST_ASSERT_EQUAL_INT(1, s_touched); /* the retry needs no wake word */
+   TEST_ASSERT_EQUAL_INT64(9, s_touched_channel);
 }
 
 static void test_unavailable(void) {
@@ -336,6 +350,7 @@ static void test_refusal_only(void) {
    TEST_ASSERT_NULL(live_mark());
    TEST_ASSERT_EQUAL_INT(1, s_sent);
    TEST_ASSERT_EQUAL_STRING("No model is set up for this chat.", s_last_text);
+   TEST_ASSERT_EQUAL_INT(0, s_touched); /* no exchange: the window stays */
 }
 
 /* Silent tools, a stop, an interrupt: nothing marked or sent, but the viewer
@@ -347,6 +362,7 @@ static void test_not_a_failure(void) {
    TEST_ASSERT_NULL(live_mark());
    TEST_ASSERT_EQUAL_INT(0, s_sent);
    TEST_ASSERT_EQUAL_INT(1, s_appended);
+   TEST_ASSERT_EQUAL_INT(0, s_touched);
 }
 
 /* A mark that can't be saved: the viewer is still told and the sender still

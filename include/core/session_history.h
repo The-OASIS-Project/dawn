@@ -755,10 +755,11 @@ int session_rollback_turn(session_t *session);
 /**
  * @brief session_rollback_turn() for a turn whose question is an envelope
  *
- * Takes back the running turn's envelope (as session_turn_envelope_id() finds
- * it, with the context sent just before it) and everything after it.  For a
- * turn whose envelope's row was just retracted, so the live history matches the
- * stored one.  Returns how many were removed.
+ * Takes back the envelope the running turn appended (found by identity, with
+ * the context sent just before it) and everything after it; nothing when the
+ * turn appended none or it is no longer there.  For a turn whose envelope's
+ * row was just retracted, so the live history matches the stored one.  Returns
+ * how many were removed.
  */
 int session_rollback_turn_envelope(session_t *session);
 
@@ -767,11 +768,9 @@ int session_rollback_turn_envelope(session_t *session);
  *  question (session_turn_envelope_id() names it).  For the turn's own code. */
 int64_t session_turn_question_id(session_t *session);
 
-/** The row id of the running turn's envelope (the input DAWN wrote for a turn
- *  it started): the newest question in its history, when that is an envelope
- *  with a saved row; else 0.  Once the turn has added its envelope, an earlier
- *  turn's is never named, saved or not (a turn that added nothing names the
- *  newest question it finds).  An envelope is request context, so
+/** The row id of the envelope the running turn appended (the input DAWN wrote
+ *  for a turn it started), or 0 when it appended none or it isn't saved.  Never
+ *  an earlier turn's.  An envelope is request context, so
  *  session_turn_question_id() doesn't name it.  For the turn's own code. */
 int64_t session_turn_envelope_id(session_t *session);
 

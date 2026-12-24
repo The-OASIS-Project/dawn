@@ -2819,8 +2819,9 @@ mqtt_disabled:
             // Mirrors the guard in llm_call_finalize.
             if (history_text[0] != '\0') {
                session_add_turn_message(local_session, "assistant", history_text);
-            } else if (llm_response_wordless && !stopped_by_user) {
-               /* The model ended without a word: told at the next question. */
+            } else if ((llm_response_wordless || response_text[0] != '\0') && !stopped_by_user) {
+               /* The model ended without a word, or with only tags (a local
+                * model's lone end-of-turn marker): told at the next question. */
                local_session->turn_failure = SESSION_TURN_FAILURE_NO_REPLY;
                (void)session_turn_mark_failed(local_session);
             }

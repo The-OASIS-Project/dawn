@@ -642,6 +642,7 @@ typedef struct session {
                                            // is stamped on this object, wherever it now sits
    struct json_object *turn_reply_mirror;  // its copy in a reloaded live history, if any
    struct json_object *turn_user_msg;      // the turn's latest user message (owned ref)
+   struct json_object *turn_envelope;      // the envelope the turn appended (owned ref), if any
    // An ended turn's unsaved exchange as history messages (owned refs), stamped
    // with their row ids once session_bind_created_conversation() hands them out.
    struct json_object *unclaimed_user_msg;
