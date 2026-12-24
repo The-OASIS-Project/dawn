@@ -703,9 +703,11 @@ static inbound_outcome_t process_inbound(inbound_item_t *item) {
       (void)session_prefix_take_back_changes(session);
       /* Marked while the turn still names its question; told once the
        * session is released, so a slow send never holds it.  Rows handed to
-       * the persist hook mean tools ran: steps may already have happened. */
-      const char *failure = messaging_noreply_record(session, item, conv_id, pctx.rows > 0,
-                                                     code_ran);
+       * the persist hook mean tools ran: steps may already have happened.  A
+       * refusal added nothing, so there is nothing to mark or refresh. */
+      const char *failure = refusal[0] != '\0' ? NULL
+                                               : messaging_noreply_record(session, item, conv_id,
+                                                                          pctx.rows > 0, code_ran);
       session_turn_end(session);
       session_release(session);
       free(response);
