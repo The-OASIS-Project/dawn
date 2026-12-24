@@ -134,7 +134,7 @@ static char *base64_encode(const unsigned char *buffer, size_t length) {
 
 tool_definition_t llm_tools_table[LLM_TOOLS_MAX_TOOLS];
 int llm_tools_count = 0;
-static int s_enabled_count = 0; /* Cached enabled count, updated by llm_tools_refresh() */
+static _Atomic int s_enabled_count = 0; /* Cached enabled count, set by llm_tools_refresh() */
 bool llm_tools_ready = false;
 
 /* Thread safety for tool state modifications */
@@ -691,6 +691,63 @@ void llm_tools_init(void) {
  * Tool Availability Refresh
  * ============================================================================= */
 
+/**
+ * @brief Whether a tool's capability is available now (hardware online, its config set)
+ *
+ * Called outside llm_tools_mutex: an armor tool's is_available() takes the HUD
+ * discovery lock, and the name/flags read here are fixed at init.
+ */
+static bool tool_capability_on(const tool_definition_t *t, bool hud_available) {
+   /* Armor/HUD tools require successful discovery (helmet must be connected).
+    * Also honor the tool's own availability gate (hud_control requires
+    * discovered elements; hud_mode requires >1 mode).  hud_available flips
+    * true when the HUD keepalive comes online, but discovery responses land a
+    * beat later: until they do there is nothing to control.  Discovery re-runs
+    * llm_tools_refresh() once it lists them, so this re-enables the tool. */
+   if (t->armor_feature) {
+      if (!hud_available) {
+         return false;
+      }
+      const tool_metadata_t *meta = tool_registry_find(t->name);
+      return meta == NULL || meta->is_available == NULL || meta->is_available();
+   }
+
+   /* Search requires configured endpoint */
+   if (strcmp(t->name, "search") == 0) {
+      return g_config.search.endpoint[0] != '\0';
+   }
+
+   /* Memory requires memory system to be enabled */
+   if (strcmp(t->name, "memory") == 0) {
+      return g_config.memory.enabled;
+   }
+
+   /* Deep research is opt-in (costs real tokens/time): the [research] master
+    * switch gates the schema here.  is_available() alone is NOT enough — it
+    * is consulted only for armor tools above, so a non-armor tool must be
+    * gated by name like search / memory or it stays advertised.
+    * deep_research_callback also refuses at execution as a backstop. */
+   if (strcmp(t->name, "deep_research") == 0) {
+      return g_config.research.enabled;
+   }
+
+   /* Stocks (Schwab) requires the OAuth client to be configured — gate the
+    * native schema by name (is_available is consulted only for armor tools,
+    * per the deep_research note above).  The callback refuses per-user with a
+    * "run dawn-admin schwab auth" message when the account isn't linked. */
+   if (strcmp(t->name, "stocks") == 0) {
+      return g_secrets.schwab_client_id[0] != '\0';
+   }
+
+   /* YouTube needs the Google OAuth client (the user's channel) or a Data API
+    * key (public lookups); the callback says which is missing per action. */
+   if (strcmp(t->name, "youtube") == 0) {
+      return g_secrets.google_client_id[0] != '\0' || g_secrets.youtube_api_key[0] != '\0';
+   }
+
+   return true;
+}
+
 void llm_tools_refresh(void) {
    if (!llm_tools_ready) {
       return;
@@ -699,72 +756,23 @@ void llm_tools_refresh(void) {
    /* Check if HUD/helmet hardware is available via status keepalive */
    bool hud_available = component_status_is_hud_online();
 
+   /* Decide first, then publish under the lock readers hold, so a turn building
+    * its tool list never sees a half-refreshed table. */
+   bool on[LLM_TOOLS_MAX_TOOLS];
    for (int i = 0; i < llm_tools_count; i++) {
-      tool_definition_t *t = &llm_tools_table[i];
-
-      /* Default: capability enabled (local/remote defaults set during init from JSON) */
-      t->enabled = true;
-
-      /* Armor/HUD tools require successful discovery (helmet must be connected) */
-      if (t->armor_feature) {
-         t->enabled = hud_available;
-
-         /* Also honor the tool's own availability gate (hud_control requires
-          * discovered elements; hud_mode requires >1 mode).  hud_available
-          * flips true when the HUD keepalive comes online, but discovery
-          * responses land a beat later: until they do there is nothing to
-          * control.  Discovery re-runs llm_tools_refresh() once it lists
-          * them, so this re-enables the tool automatically. */
-         const tool_metadata_t *meta = tool_registry_find(t->name);
-         if (meta != NULL && meta->is_available != NULL && !meta->is_available()) {
-            t->enabled = false;
-         }
-      }
-
-      /* Search requires configured endpoint */
-      if (strcmp(t->name, "search") == 0) {
-         t->enabled = (g_config.search.endpoint[0] != '\0');
-      }
-
-      /* Memory requires memory system to be enabled */
-      if (strcmp(t->name, "memory") == 0) {
-         t->enabled = g_config.memory.enabled;
-      }
-
-      /* Deep research is opt-in (costs real tokens/time): the [research] master
-       * switch gates the schema here.  is_available() alone is NOT enough — it
-       * is consulted only in the armor block above, so a non-armor tool must be
-       * gated by name like search / memory or it stays advertised.
-       * deep_research_callback also refuses at execution as a backstop. */
-      if (strcmp(t->name, "deep_research") == 0) {
-         t->enabled = g_config.research.enabled;
-      }
-
-      /* Stocks (Schwab) requires the OAuth client to be configured — gate the
-       * native schema by name (is_available is consulted only for armor tools,
-       * per the deep_research note above).  The callback refuses per-user with a
-       * "run dawn-admin schwab auth" message when the account isn't linked. */
-      if (strcmp(t->name, "stocks") == 0) {
-         t->enabled = (g_secrets.schwab_client_id[0] != '\0');
-      }
-
-      /* YouTube needs the Google OAuth client (the user's channel) or a Data API
-       * key (public lookups); the callback says which is missing per action. */
-      if (strcmp(t->name, "youtube") == 0) {
-         t->enabled = (g_secrets.google_client_id[0] != '\0' ||
-                       g_secrets.youtube_api_key[0] != '\0');
-      }
+      on[i] = tool_capability_on(&llm_tools_table[i], hud_available);
    }
 
-   /* Update cached enabled count (total capability-enabled) */
-   s_enabled_count = 0;
+   int enabled_count = 0;
+   pthread_mutex_lock(&llm_tools_mutex);
    for (int i = 0; i < llm_tools_count; i++) {
-      if (llm_tools_table[i].enabled) {
-         s_enabled_count++;
-      }
+      llm_tools_table[i].enabled = on[i];
+      enabled_count += on[i] ? 1 : 0;
    }
+   s_enabled_count = enabled_count;
+   pthread_mutex_unlock(&llm_tools_mutex);
 
-   OLOG_INFO("Refreshed tool availability: %d enabled (HUD %s)", s_enabled_count,
+   OLOG_INFO("Refreshed tool availability: %d enabled (HUD %s)", enabled_count,
              hud_available ? "available" : "unavailable");
 }
 
@@ -1034,6 +1042,7 @@ int llm_tools_get_all(tool_info_t *out, int max_tools) {
    }
 
    int count = 0;
+   pthread_mutex_lock(&llm_tools_mutex);
    for (int i = 0; i < llm_tools_count && count < max_tools; i++) {
       const tool_definition_t *t = &llm_tools_table[i];
       tool_info_t *info = &out[count++];
@@ -1046,6 +1055,7 @@ int llm_tools_get_all(tool_info_t *out, int max_tools) {
       info->armor_feature = t->armor_feature;
       info->dangerous = t->dangerous;
    }
+   pthread_mutex_unlock(&llm_tools_mutex);
 
    return count;
 }
@@ -1163,11 +1173,13 @@ int llm_tools_get_enabled_count_filtered(bool is_remote_session) {
    }
 
    int count = 0;
+   pthread_mutex_lock(&llm_tools_mutex);
    for (int i = 0; i < llm_tools_count; i++) {
       if (llm_tools_enabled_for_session(&llm_tools_table[i], is_remote_session)) {
          count++;
       }
    }
+   pthread_mutex_unlock(&llm_tools_mutex);
    return count;
 }
 
