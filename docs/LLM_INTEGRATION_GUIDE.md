@@ -59,9 +59,9 @@ type = "cloud"
 provider = "openai"    # "openai", "claude", "gemini", or "openrouter"
 
 # Model lists for quick switching via WebUI or voice command
-openai_models = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"]
-claude_models = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]
-gemini_models = ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"]
+openai_models = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
+claude_models = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"]
+gemini_models = ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-helium", "gemini-4-neon"]
 ```
 
 3. Run DAWN — it uses the model at the provider's `*_default_model_idx` (the first one when unset).
@@ -109,7 +109,7 @@ provider = "auto"    # Auto-detects llama.cpp vs Ollama
 |---------|-------|
 | API Key | `secrets.toml`: `openai_api_key = "sk-proj-..."` |
 | Endpoint | Default: `https://api.openai.com/v1` (configurable) |
-| Models | gpt-6-luna, gpt-6.1-terra, gpt-6.2-sol, gpt-6.2-astra |
+| Models | gpt-6-luna, gpt-6.1-terra, gpt-6.2-sol, gpt-6.3-astra |
 | Vision | Supported (enabled by default for cloud) |
 | Tools | Native function calling |
 | Thinking | Supported via `reasoning_effort` parameter (o-series and GPT-5) |
@@ -120,7 +120,7 @@ provider = "auto"    # Auto-detects llama.cpp vs Ollama
 |---------|-------|
 | API Key | `secrets.toml`: `claude_api_key = "sk-ant-..."` |
 | Endpoint | Default: `https://api.anthropic.com/v1` |
-| Models | claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2 |
+| Models | claude-haiku-5-5, claude-sonnet-5-6, claude-opus-5-6, claude-fable-5-2 |
 | Vision | Supported |
 | Tools | Native function calling |
 | Thinking | Adaptive thinking sized by `output_config.effort` on current models; `budget_tokens` on models that take only budget thinking (`models.toml` `[thinking.anthropic]`) |
@@ -131,10 +131,10 @@ provider = "auto"    # Auto-detects llama.cpp vs Ollama
 |---------|-------|
 | API Key | `secrets.toml`: `gemini_api_key = "AIza..."` |
 | Endpoint | OpenAI-compatible endpoint (auto-configured) |
-| Models | gemini-4-hydrogen, gemini-4-carbon, gemini-4-argon |
+| Models | gemini-4-hydrogen, gemini-4-carbon, gemini-4-argon, gemini-helium, gemini-4-neon |
 | Vision | Supported |
 | Tools | Native function calling |
-| Thinking | Supported via `reasoning_effort`, which Google maps to `thinking_level` (3.x) or `thinking_budget` (2.5); DAWN sends low/medium/high and never turns it off |
+| Thinking | Supported via `reasoning_effort`, which Google maps to `thinking_level` (Helium, 4 and 3.x) or `thinking_budget` (2.5); DAWN sends the levels each model's `[thinking.gemini]` row in `models.toml` lists (Helium minimal to xhigh, Hydrogen and Neon low to xhigh, the rest low to high) and never turns it off |
 
 ### OpenRouter (Provider)
 
@@ -178,13 +178,13 @@ Each provider has a configurable model list. The model at `*_default_model_idx` 
 provider = "openai"
 
 # Each list's *_default_model_idx entry is the default when switching to that provider
-openai_models = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"]
+openai_models = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 openai_default_model_idx = 0
 
-claude_models = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]
+claude_models = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"]
 claude_default_model_idx = 0
 
-gemini_models = ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"]
+gemini_models = ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-helium", "gemini-4-neon"]
 gemini_default_model_idx = 0
 
 # Custom endpoint (empty = use provider's default URL)
@@ -439,11 +439,11 @@ provider = "openai"             # "openai", "claude", "gemini", or "openrouter"
 endpoint = ""                   # Custom endpoint (empty = provider default)
 vision_enabled = true           # Cloud models support vision by default
 
-openai_models = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"]
+openai_models = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 openai_default_model_idx = 0
-claude_models = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]
+claude_models = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"]
 claude_default_model_idx = 0
-gemini_models = ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"]
+gemini_models = ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-helium", "gemini-4-neon"]
 gemini_default_model_idx = 0
 
 [llm.local]
