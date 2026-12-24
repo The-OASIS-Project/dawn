@@ -44,6 +44,7 @@
 #include "utils/string_utils.h"
 #include "webui/webui_email_ref.h"
 #include "webui/webui_internal.h"
+#include "webui/webui_message_frame.h"
 
 /* Default pagination limits */
 #define DEFAULT_MEMORY_LIMIT 20
@@ -240,6 +241,7 @@ static int source_msg_to_json(const conversation_message_t *msg, void *ctx) {
    if (msg->stopped) {
       json_object_object_add(obj, "stopped", json_object_new_boolean(1));
    }
+   webui_row_add_failed(obj, msg->failed_reason, NULL);
    json_object_array_add(arr, obj);
    return 0;
 }

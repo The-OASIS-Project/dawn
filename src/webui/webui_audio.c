@@ -1676,6 +1676,9 @@ static void *audio_worker_thread(void *arg) {
     * bound above (stream_conversation_id), which the hook reads live. */
    webui_turn_persist_scope_t voice_persist_scope;
    webui_turn_persist_arm(session, turn_user_id, &voice_persist_scope);
+   /* A specific error the provider layer sends for this turn is its only one
+    * (see the failure below). */
+   atomic_store(&session->turn_error_emitted, false);
    char *response = session_llm_call_with_tts_no_add(session, transcript, sentence_cb, session);
    webui_turn_persist_disarm(session, &voice_persist_scope);
    free(transcript);
@@ -1718,8 +1721,15 @@ static void *audio_worker_thread(void *arg) {
        * answered go back, as for a typed turn. */
       (void)session_prefix_take_back_changes(session);
       if (!superseded) {
-         OLOG_WARNING("WebUI: LLM call failed");
-         webui_send_error(session, "LLM_ERROR", "Failed to get response");
+         /* A failed call is said once; an empty one (the model's own, or
+          * silent tools) already showed what it had. */
+         if (!response) {
+            OLOG_WARNING("WebUI: LLM call failed");
+            if (!atomic_load(&session->turn_error_emitted)) {
+               webui_send_error(session, "LLM_ERROR", "Failed to get response");
+            }
+         }
+         webui_turn_failed_mark(session, turn_user_id, turn_conv);
       }
    }
 

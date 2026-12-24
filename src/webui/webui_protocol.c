@@ -127,6 +127,11 @@ static const char *const s_features[] = {
     * message_appended carries conversation_refs, the ones it may open now,
     * with their titles. */
    "conversation_refs",
+   /* A question whose turn ended with no reply the user didn't stop (the
+    * request failed, the model couldn't be reached, or it ended without a
+    * word) is marked: its rows carry failed {reason, reasoning?}, and
+    * turn_failed tells the user's browsers when a saved question is marked. */
+   "failed_turns_marked",
 };
 
 /* The email panel's check (webui_email_panel.c); a build without the panel has

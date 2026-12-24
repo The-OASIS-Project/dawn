@@ -2179,11 +2179,12 @@ int webui_server_get_port(void) {
  * @param role    Message role (see above)
  * @param text    Message content
  */
-void webui_send_transcript_ex(session_t *session,
-                              const char *role,
-                              const char *text,
-                              bool server_saved,
-                              int64_t message_id) {
+static void send_transcript(session_t *session,
+                            const char *role,
+                            const char *text,
+                            bool server_saved,
+                            int64_t message_id,
+                            bool empty_reply) {
    if (!session || (session->type != SESSION_TYPE_WEBUI && session->type != SESSION_TYPE_JOB)) {
       return;
    }
@@ -2196,6 +2197,7 @@ void webui_send_transcript_ex(session_t *session,
                               .server_saved = server_saved,
                               .conversation_id = session->stream_conversation_id,
                               .message_id = message_id,
+                              .empty_reply = empty_reply,
                           } };
    /* The user's own echo names the turn it echoes (its client_ref). */
    /* queue_response() takes ownership of the response strings (freed by free_response) */
@@ -2215,8 +2217,20 @@ void webui_send_transcript_ex(session_t *session,
    queue_response(&resp);
 }
 
+void webui_send_transcript_ex(session_t *session,
+                              const char *role,
+                              const char *text,
+                              bool server_saved,
+                              int64_t message_id) {
+   send_transcript(session, role, text, server_saved, message_id, false);
+}
+
 void webui_send_transcript(session_t *session, const char *role, const char *text) {
-   webui_send_transcript_ex(session, role, text, false, 0);
+   send_transcript(session, role, text, false, 0, false);
+}
+
+void webui_send_empty_reply_notice(session_t *session, const char *text) {
+   send_transcript(session, "assistant", text, false, 0, true);
 }
 
 void webui_send_state_with_detail(session_t *session, const char *state, const char *detail) {

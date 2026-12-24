@@ -67,40 +67,28 @@ add_definitions(-DPLATFORM_${PLATFORM})
 message(STATUS "Building for platform: ${PLATFORM}")
 
 # VERSION_NUMBER is the single source of truth in include/version.h — do NOT also
-# define it here (a -D would redefine the header's value and warn).  GIT_SHA,
-# computed at configure time, is compiled in through a generated file below.
-
-# GIT_SHA may be supplied externally with -DGIT_SHA=... — the Docker build does
-# this, since its build context excludes .git (so the git command below can't
-# resolve it and would otherwise stamp the image "unknown").  Only fall back to
-# deriving it from git when it was not passed in.
-if(NOT DEFINED GIT_SHA)
-    execute_process(
-        COMMAND git rev-parse --short HEAD
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        OUTPUT_VARIABLE GIT_SHA
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_QUIET
-        RESULT_VARIABLE GIT_SHA_RESULT
-    )
-    # Check if the command was successful
-    if(NOT GIT_SHA_RESULT EQUAL 0)
-        set(GIT_SHA "unknown")
-    endif()
-endif()
-
-# An empty override (e.g. --build-arg GIT_SHA= with no value) stamps "unknown".
-if(GIT_SHA STREQUAL "")
-    set(GIT_SHA "unknown")
-endif()
-
+# define it here (a -D would redefine the header's value and warn).
+#
 # The Git SHA goes into one generated source file (generated/git_sha.c, from
-# cmake/git_sha.c.in, declared in include/git_sha.h), not a -D:
-# a -D reaches every target defined after it, whisper.cpp and its CUDA kernels
-# included, so each new commit rebuilt all of them.  configure_file rewrites the
-# file only when the hash changes.  (VERSION_NUMBER lives in include/version.h.)
-configure_file(${CMAKE_SOURCE_DIR}/cmake/git_sha.c.in ${CMAKE_BINARY_DIR}/generated/git_sha.c
-               @ONLY)
+# cmake/git_sha.c.in, declared in include/git_sha.h), not a -D: a -D reaches
+# every target defined after it, whisper.cpp and its CUDA kernels included, so
+# each new commit rebuilt all of them.  cmake/git_sha.cmake writes it at
+# configure time and again on every build (the dawn_git_sha target below), so a
+# rebuild after a commit stamps the new hash; it rewrites the file only when
+# the text changes.  A tree with uncommitted changes stamps "<hash>-dirty".
+#
+# GIT_SHA may be supplied externally with -DGIT_SHA=... — the Docker build does
+# this, since its build context excludes .git; it is stamped as given (empty:
+# "unknown").
+set(DAWN_GIT_SHA_ARGS
+    -DSRC_DIR=${CMAKE_SOURCE_DIR}
+    -DIN=${CMAKE_SOURCE_DIR}/cmake/git_sha.c.in
+    -DOUT=${CMAKE_BINARY_DIR}/generated/git_sha.c)
+if(DEFINED GIT_SHA)
+    list(APPEND DAWN_GIT_SHA_ARGS -DGIT_SHA_GIVEN=1 -DGIT_SHA=${GIT_SHA})
+endif()
+execute_process(COMMAND ${CMAKE_COMMAND} ${DAWN_GIT_SHA_ARGS} -P
+                        ${CMAKE_SOURCE_DIR}/cmake/git_sha.cmake)
 
 # Include directories for new source layout
 include_directories(include)
@@ -880,6 +868,7 @@ list(APPEND DAWN_SOURCES
     src/core/turn_queue.c
     src/core/session_manager_llm.c
     src/core/session_stop.c
+    src/core/session_turn_failed.c
     src/core/job_manager.c
     src/core/job_worker.c
     src/core/job_reinvoke.c
@@ -1061,6 +1050,7 @@ list(APPEND DAWN_SOURCES
     src/auth/auth_db_migrations_v117.c
     src/auth/auth_db_migrations_v118.c
     src/auth/auth_db_migrations_v119.c
+    src/auth/auth_db_migrations_v120.c
     src/auth/auth_db_messages.c
     src/auth/auth_db_conv_prefix.c
     src/auth/auth_db_conv_refs.c
@@ -1227,6 +1217,12 @@ endif()
 list(APPEND DAWN_SOURCES ${CMAKE_BINARY_DIR}/generated/git_sha.c)
 
 add_executable(dawn ${DAWN_SOURCES})
+# The stamped hash, brought up to date on every build (see cmake/git_sha.cmake).
+add_custom_target(dawn_git_sha
+    COMMAND ${CMAKE_COMMAND} ${DAWN_GIT_SHA_ARGS} -P ${CMAKE_SOURCE_DIR}/cmake/git_sha.cmake
+    BYPRODUCTS ${CMAKE_BINARY_DIR}/generated/git_sha.c
+    VERBATIM)
+add_dependencies(dawn dawn_git_sha)
 add_dependencies(dawn models_toml_builtin)
 
 # Coding-harness CI invariant: forbid process-management primitives in the MCP

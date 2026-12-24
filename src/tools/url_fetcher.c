@@ -1830,8 +1830,6 @@ const char *url_fetch_error_string(int error_code) {
          return "Memory allocation error";
       case URL_FETCH_ERROR_EMPTY:
          return "Empty or invalid content";
-      case URL_FETCH_ERROR_TOO_LARGE:
-         return "Content too large";
       case URL_FETCH_ERROR_BLOCKED_URL:
          return "URL blocked (private/internal address)";
       case URL_FETCH_ERROR_INVALID_CONTENT_TYPE:
@@ -1911,12 +1909,6 @@ size_t url_fetch_error_describe(int error_code, char *out, size_t out_size) {
          n = snprintf(out, out_size,
                       "Empty or invalid content. The page returned no readable body. Try a "
                       "different URL.");
-         break;
-      case URL_FETCH_ERROR_TOO_LARGE:
-         n = snprintf(out, out_size,
-                      "Page exceeds the 24 KB cap. The head was preserved but the body was "
-                      "cut; this rarely matters since articles place the lead at the top. Use "
-                      "document_index if full text retention is needed.");
          break;
       case URL_FETCH_ERROR_BLOCKED_URL:
          n = snprintf(out, out_size,

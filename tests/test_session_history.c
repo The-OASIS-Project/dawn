@@ -33,6 +33,7 @@
 #include "auth/auth_db_messages.h"
 #include "core/conv_turn_lease.h"
 #include "core/session_manager.h"
+#include "core/session_turn_failed.h"
 #include "dawn_error.h"
 #include "llm/llm_history_kind.h"
 #include "llm/llm_turn_blocks.h"
@@ -2108,12 +2109,96 @@ void test_mid_turn_bind_catches_up(void) {
    session_turn_end(s);
 }
 
+/* ---- a turn that got no reply ------------------------------------------- */
+
+static const char *failed_key(struct json_object *msg) {
+   struct json_object *v = NULL;
+   return json_object_object_get_ex(msg, LLM_HISTORY_FAILED_KEY, &v) ? json_object_get_string(v)
+                                                                     : NULL;
+}
+
+/* Nothing is marked when the turn didn't fail, or when it has no question:
+ * never another message. */
+void test_mark_failed_needs_a_failure_and_a_question(void) {
+   load_live(3, 2);
+   session_turn_begin(s, 3, 1);
+   TEST_ASSERT_EQUAL_INT(SESSION_TURN_FAILURE_NONE, s->turn_failure);
+   TEST_ASSERT_TRUE(session_add_turn_message(s, "user", "hi"));
+   TEST_ASSERT_EQUAL_INT64(0, session_turn_mark_failed(s));
+   TEST_ASSERT_NULL(failed_key(s->turn_user_msg));
+   session_turn_end(s);
+
+   session_turn_begin(s, 3, 1); /* no question of its own */
+   s->turn_failure = SESSION_TURN_FAILURE_ERROR;
+   TEST_ASSERT_EQUAL_INT64(0, session_turn_mark_failed(s));
+   for (int i = 0; i < len(s->conversation_history); i++) {
+      TEST_ASSERT_NULL(failed_key(json_object_array_get_idx(s->conversation_history, i)));
+   }
+   session_turn_end(s);
+   /* A new turn starts with no failure. */
+   session_turn_begin(s, 3, 1);
+   TEST_ASSERT_EQUAL_INT(SESSION_TURN_FAILURE_NONE, s->turn_failure);
+}
+
+/* A saved question is marked and its row id given back. */
+void test_mark_failed_marks_the_question(void) {
+   load_live(3, 2);
+   session_turn_begin(s, 3, 1);
+   TEST_ASSERT_TRUE(session_add_turn_message(s, "user", "hi"));
+   session_stamp_last_message_id(s, "user", 42);
+   s->turn_failure = SESSION_TURN_FAILURE_UNAVAILABLE;
+   TEST_ASSERT_EQUAL_INT64(42, session_turn_mark_failed(s));
+   TEST_ASSERT_EQUAL_STRING("unavailable", failed_key(s->turn_user_msg));
+}
+
+/* A question saved as its turn finishes: marked before it has a row, then
+ * again by its writer once it does, which gets the row id. */
+void test_mark_failed_reaches_the_unsaved_question(void) {
+   load_live(3, 2);
+   session_turn_begin(s, 3, 1);
+   TEST_ASSERT_TRUE(session_add_turn_message(s, "user", "hi"));
+   session_turn_set_pending(s, "user", "hi");
+   s->turn_failure = SESSION_TURN_FAILURE_NO_REPLY;
+   TEST_ASSERT_EQUAL_INT64(0, session_turn_mark_failed(s));
+   session_turn_unsaved_t unsaved;
+   TEST_ASSERT_EQUAL_INT(SESSION_TURN_WRITE_UNSAVED, session_turn_finish(s, &unsaved));
+   TEST_ASSERT_EQUAL_STRING("hi", unsaved.user);
+   free(unsaved.user);
+   session_stamp_last_message_id(s, "user", 7);
+   TEST_ASSERT_EQUAL_INT(SESSION_TURN_FAILURE_NO_REPLY, s->turn_failure);
+   TEST_ASSERT_EQUAL_INT64(7, session_turn_mark_failed(s));
+   TEST_ASSERT_EQUAL_STRING("no_reply", failed_key(s->turn_user_msg));
+   TEST_ASSERT_EQUAL_INT(SESSION_TURN_ENDED, session_turn_finish(s, &unsaved));
+}
+
+/* A question that waits for its conversation keeps the mark to its claim. */
+void test_mark_failed_reaches_the_claimed_question(void) {
+   session_turn_begin(s, 0, 1);
+   session_turn_await_conversation(s);
+   TEST_ASSERT_TRUE(session_add_turn_message(s, "user", "hello"));
+   session_turn_set_pending(s, "user", "hello");
+   s->turn_failure = SESSION_TURN_FAILURE_ERROR;
+   (void)session_turn_mark_failed(s);
+   session_turn_end(s);
+   TEST_ASSERT_NULL(session_claimed_question_failed(s));
+   char *user = NULL, *reply = NULL;
+   TEST_ASSERT_TRUE(claim(9, &user, &reply));
+   TEST_ASSERT_EQUAL_STRING("error", session_claimed_question_failed(s));
+   session_stamp_claimed(s, 0, 0);
+   free(user);
+   free(reply);
+}
+
 int main(void) {
    UNITY_BEGIN();
    RUN_TEST(test_turn_on_loaded_conversation_uses_live_history);
    RUN_TEST(test_turn_for_other_conversation_runs_on_its_own_history);
    RUN_TEST(test_fresh_chat_adopts_new_conversation);
    RUN_TEST(test_claimed_reply_carries_its_own_blocks);
+   RUN_TEST(test_mark_failed_needs_a_failure_and_a_question);
+   RUN_TEST(test_mark_failed_marks_the_question);
+   RUN_TEST(test_mark_failed_reaches_the_unsaved_question);
+   RUN_TEST(test_mark_failed_reaches_the_claimed_question);
    RUN_TEST(test_reply_blocks_never_outlive_their_turn);
    RUN_TEST(test_replace_reply_text_in_the_turn);
    RUN_TEST(test_fresh_chat_does_not_adopt_conversation_with_history);

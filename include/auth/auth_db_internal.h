@@ -68,7 +68,7 @@
  * DAWN_ENABLE_MCP_BRIDGE_TOOL / DAWN_ENABLE_CODE_PROJECTS. Gating them on a
  * feature flag would fork the schema timeline across binaries; do not do it.
  * (arch-A2) */
-#define AUTH_DB_SCHEMA_VERSION 119
+#define AUTH_DB_SCHEMA_VERSION 120
 
 /* v90 llm_usage_log: in the base schema (created on every start) and repeated by
  * the v90 migration step, so the two can't drift.  The binding_* columns (v91)
@@ -175,8 +175,21 @@
 #define CONV_MSG_STOPPED_COL(t) \
    "EXISTS (SELECT 1 FROM message_stopped s WHERE s.message_id = " #t ".id)"
 
+/* A display read's failed mark, two columns: why the question's turn ended
+ * with no reply (message_failed.reason, NULL when it has none) and a wordless
+ * ending's thinking (display only).  Primary-key lookups; last in the select,
+ * so no fixed column index moves. */
+#define CONV_MSG_FAILED_COLS(t)                                               \
+   "(SELECT f.reason FROM message_failed f WHERE f.message_id = " #t ".id), " \
+   "(SELECT f.reasoning FROM message_failed f WHERE f.message_id = " #t ".id)"
+
+/* The replay read's failed mark: the reason only (the thinking is never sent). */
+#define CONV_MSG_FAILED_REASON_COL(t) \
+   "(SELECT f.reason FROM message_failed f WHERE f.message_id = " #t ".id)"
+
 /* messages has foreign-key children (message_unprompted, which DAWN's own posts are
- * recorded in, and message_stopped, the replies the user stopped), so a rebuild of messages must
+ * recorded in, message_stopped, the replies the user stopped, and message_failed, the
+ * questions whose turn ended with no reply), so a rebuild of messages must
  * keep every row id and run with foreign_keys OFF and legacy_alter_table ON, never dropping the
  * live table while children point at it (as v98 does): otherwise the children are cascade-deleted
  * or left pointing at a renamed table, silently.  The test test_messages_fk_children lists them. */
@@ -1395,6 +1408,10 @@ int auth_db_migrations_v118(sqlite3 *db);
 /** v119: every fact's normalized_hash recomputed from its stored text (the
  *  exact-repeat checks seek by it); the count repaired is logged. */
 int auth_db_migrations_v119(sqlite3 *db);
+
+/** v120: message_failed, questions whose turn ended with no reply (why, and a
+ *  wordless ending's thinking). */
+int auth_db_migrations_v120(sqlite3 *db);
 
 /**
  * @brief The v98 rebuild's room check: the bytes it needs free next to the
