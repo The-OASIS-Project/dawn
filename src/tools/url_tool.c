@@ -37,21 +37,12 @@
 
 /* ========== Constants ========== */
 
-/* Hard limit on the page text returned to the LLM, the truncation notice
- * included (the tool loop's WEB CONTENT frame is added around it). Sized to fit a typical
- * news/blog article body (8-15 KB) plus moderate site chrome (subscription
- * nag, nav menu) on heavy-chrome sites like TipRanks. Articles put their
- * lead at the start, so head-truncation preserves the informative part.
- *
- * 24 KB ≈ ~6000 tokens — well inside Claude's 200 KB / GPT's 128 KB context
- * for a single tool result. */
-#define URL_CONTENT_MAX_CHARS 24000
-
-#define URL_CONTENT_TRUNCATION_NOTICE_LEN 50
-#define URL_CONTENT_TRUNCATION_NOTICE "\n\n[Content truncated - original was too large]"
-_Static_assert(sizeof(URL_CONTENT_TRUNCATION_NOTICE) - 1 <= URL_CONTENT_TRUNCATION_NOTICE_LEN,
-               "the truncation notice must fit the room reserved for it");
-#define URL_CONTENT_BODY_BUDGET (URL_CONTENT_MAX_CHARS - URL_CONTENT_TRUNCATION_NOTICE_LEN)
+/* How much of a page's head the chrome check reads (a detection sample, not
+ * what a model is shown: that is the view stage's to size).  The page's whole text goes back (the
+ * download is capped at URL_FETCH_MAX_SIZE, or the FlareSolverr response limit when that fallback
+ * runs); the tool loop's view stage sizes what the model sees of a long one to its window and keeps
+ * the rest readable by handle (result_read), so a table deep in a paper is still in reach. */
+#define URL_CHROME_SAMPLE_CHARS 24000
 
 /* ========== Forward Declarations ========== */
 
@@ -82,9 +73,8 @@ static const tool_metadata_t url_metadata = {
    .alias_count = 2,
 
    .description = "Fetch and extract readable content from a web page URL. "
-                  "Returns the page content as structured Markdown text, capped at "
-                  "24 KB after head-truncation (article body and headlines preserved; "
-                  "footer/comments/related-links cut). "
+                  "Returns the page content as structured Markdown text; a long page comes "
+                  "back shortened, with how to read the rest. "
                   "Use this to get full details from search result URLs when the "
                   "search snippets don't contain enough to answer. "
                   "SKIP this tool if the search snippet already answered the question — "
@@ -167,68 +157,51 @@ static char *url_tool_callback(const char *action, char *value, int *should_resp
     *   - Result: the LLM gets "55% Off Premium / Click Here" instead of
     *     the actual article body
     *
-    * For single-document content, head-truncation at URL_CONTENT_MAX_CHARS
-    * is correct — news/blog articles put their most informative content
-    * (headline + lead paragraphs + key facts) at the start. The 24 KB cap
-    * gives enough room for moderate site chrome (~5 KB) plus article body
-    * (~15 KB) on the worst-offender sites, while staying well inside any
-    * mainstream LLM's context window. */
-
-   /* Truncate body FIRST so chrome detection (below) runs on the slice the
-    * LLM actually receives. If full content is large with chrome at the top
-    * and article body at the bottom, running detection pre-truncation
-    * dilutes the chrome signal with later prose and misses the case —
-    * even though the LLM only ever sees the chrome-heavy head.
-    * Live-observed 2026-05-13: TipRanks 56 KB fetch had article body
-    * lower in the document; detection on full content returned false,
-    * then truncation kept only the chrome top. Fix: detect after truncate. */
-   if (content && content_size > URL_CONTENT_BODY_BUDGET) {
-      OLOG_WARNING("url_tool: Content too large (%zu bytes), truncating to %d", content_size,
-                   URL_CONTENT_BODY_BUDGET);
-      char *truncated = malloc(URL_CONTENT_BODY_BUDGET + URL_CONTENT_TRUNCATION_NOTICE_LEN + 1);
-      if (truncated) {
-         memcpy(truncated, content, URL_CONTENT_BODY_BUDGET);
-         memcpy(truncated + URL_CONTENT_BODY_BUDGET, URL_CONTENT_TRUNCATION_NOTICE,
-                sizeof(URL_CONTENT_TRUNCATION_NOTICE));
-         free(content);
-         content = truncated;
-         content_size = strlen(content);
-      } else {
-         /* If malloc fails, just truncate in place */
-         content[URL_CONTENT_BODY_BUDGET] = '\0';
-         content_size = URL_CONTENT_BODY_BUDGET;
-      }
-   }
+    * The page's text goes back whole: the tool loop's view stage decides what
+    * of a long one the model sees first. */
 
    /* Chrome-substitution: heavy-chrome sites (PitchBook, Investors.com,
     * TipRanks, etc.) put their nav menus before the article body in DOM
-    * order, so head-truncation keeps the chrome and drops the article.
-    * When detection fires on the post-truncation slice AND we have a cached
-    * Tavily search snippet for this URL, replace the chrome-bloated content
-    * with the snippet. Worst case (no snippet cached) we keep today's
-    * behavior. */
+    * order, so a page's head is chrome.  When detection
+    * fires on that head AND we have a cached Tavily search snippet for this
+    * URL, the snippet goes in front of the page: the model reads the gist first,
+    * and the body below the chrome stays in the result.  Detection
+    * reads the head only: on the whole of a long page later prose dilutes the
+    * signal (live-observed 2026-05-13: a TipRanks 56 KB fetch with its body
+    * low in the page read as not chrome).  Worst case (no snippet cached) the
+    * page goes back as it is. */
    if (content && content_size > 0) {
       chrome_metrics_t metrics;
-      bool is_chrome = markdown_is_chrome_dominated(content, content_size, &metrics);
+      const size_t sample = content_size < URL_CHROME_SAMPLE_CHARS ? content_size
+                                                                   : URL_CHROME_SAMPLE_CHARS;
+      bool is_chrome = markdown_is_chrome_dominated(content, sample, &metrics);
       if (is_chrome) {
          char snippet[1024];
          if (url_snippet_cache_get(value, snippet, sizeof(snippet))) {
             OLOG_INFO("url_tool: chrome-dominated fetch (link_density=%.2f/KB, "
-                      "paragraph_density=%.2f/KB) — substituting cached snippet",
+                      "paragraph_density=%.2f/KB) — cached snippet put first",
                       metrics.link_density, metrics.paragraph_density);
             const char *sub_prefix = "Source page is heavy-chrome; concise summary from "
-                                     "the search index follows:\n\n";
-            size_t sub_prefix_len = strlen(sub_prefix);
-            size_t snippet_len = strlen(snippet);
-            char *replacement = malloc(sub_prefix_len + snippet_len + 1);
+                                     "the search index first, then the page:\n\n";
+            const char *sub_sep = "\n\n---\n\n";
+            const size_t sub_prefix_len = strlen(sub_prefix);
+            const size_t snippet_len = strlen(snippet);
+            const size_t sep_len = strlen(sub_sep);
+            const size_t total = sub_prefix_len + snippet_len + sep_len + content_size;
+            char *replacement = malloc(total + 1);
             if (replacement) {
-               /* the next memcpy copies snippet_len + 1 bytes, NUL included */
-               // NOLINTNEXTLINE(bugprone-not-null-terminated-result)
-               memcpy(replacement, sub_prefix, sub_prefix_len);
-               memcpy(replacement + sub_prefix_len, snippet, snippet_len + 1);
+               char *at = replacement;
+               memcpy(at, sub_prefix, sub_prefix_len);
+               at += sub_prefix_len;
+               memcpy(at, snippet, snippet_len);
+               at += snippet_len;
+               memcpy(at, sub_sep, sep_len);
+               at += sep_len;
+               memcpy(at, content, content_size);
+               replacement[total] = '\0';
                free(content);
                content = replacement;
-               content_size = sub_prefix_len + snippet_len;
+               content_size = total;
             }
             /* On allocation failure: keep the original chrome content
              * rather than dropping the result. */

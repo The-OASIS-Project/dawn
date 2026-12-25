@@ -123,6 +123,9 @@
 #ifdef DAWN_ENABLE_SCHWAB_TOOL
 #include "tools/schwab_tool.h"
 #endif
+#ifdef DAWN_ENABLE_YOUTUBE_TOOL
+#include "tools/youtube_tool.h"
+#endif
 
 #ifdef DAWN_ENABLE_RENDER_VISUAL_TOOL
 #include "tools/render_visual_tool.h"
@@ -355,6 +358,12 @@ int tools_register_all(void) {
 #ifdef DAWN_ENABLE_SCHWAB_TOOL
    if (schwab_tool_register() != 0) {
       OLOG_WARNING("Failed to register schwab tool");
+   }
+#endif
+
+#ifdef DAWN_ENABLE_YOUTUBE_TOOL
+   if (youtube_tool_register() != 0) {
+      OLOG_WARNING("Failed to register youtube tool");
    }
 #endif
 

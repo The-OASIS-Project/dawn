@@ -216,6 +216,20 @@ typedef enum {
    COMPACTION_READY = 2,
 } compaction_state_t;
 
+/**
+ * @brief How the running turn's LLM call ended with no reply the user didn't
+ *        stop (session_t.turn_failure; session_turn_failed.h)
+ */
+typedef enum {
+   SESSION_TURN_FAILURE_NONE = 0,
+   /* A transient error or an unreachable provider, retries spent */
+   SESSION_TURN_FAILURE_UNAVAILABLE,
+   /* Any other failed call (4xx, parse, out of memory) */
+   SESSION_TURN_FAILURE_ERROR,
+   /* A clean call that ended without a word */
+   SESSION_TURN_FAILURE_NO_REPLY,
+} session_turn_failure_t;
+
 /* Maximum [M#] ordinals stashed per turn.  Sized to the focus-injection top_k
  * validation ceiling (memory.focus_injection.top_k is clamped to [1,64] in
  * config_validate.c), so every surfaced-and-numbered candidate can be stashed —
@@ -524,6 +538,12 @@ typedef struct session {
     * contract to a delivery-status return. */
    atomic_bool turn_error_emitted;
 
+   /* How the running turn's LLM call ended with no reply, when it did and the
+    * user didn't stop it: decided once, by llm_call_finalize, on the turn's
+    * thread (a surface without it, the local mic, sets it itself).  Reset at
+    * turn begin; read by session_turn_mark_failed() on the same thread. */
+   session_turn_failure_t turn_failure;
+
    /* Idle-timeout-sweep exemption.
     *
     * Set by subsystems that retain a long-lived reference to this
@@ -622,6 +642,7 @@ typedef struct session {
                                            // is stamped on this object, wherever it now sits
    struct json_object *turn_reply_mirror;  // its copy in a reloaded live history, if any
    struct json_object *turn_user_msg;      // the turn's latest user message (owned ref)
+   struct json_object *turn_envelope;      // the envelope the turn appended (owned ref), if any
    // An ended turn's unsaved exchange as history messages (owned refs), stamped
    // with their row ids once session_bind_created_conversation() hands them out.
    struct json_object *unclaimed_user_msg;

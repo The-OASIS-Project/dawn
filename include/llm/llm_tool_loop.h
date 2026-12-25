@@ -113,6 +113,8 @@ typedef struct {
    bool pinned;                              /**< Stay on this provider for the whole turn (don't
                                               *   follow a switch_llm made during it). */
    bool tools_ran;                           /**< Out: a tool batch ran in this loop. */
+   bool ended_wordless;                      /**< Internal to the loop (it resets it): read
+                                              *   llm_tool_loop_ended_wordless() instead. */
    int max_steps;                            /**< Tool steps before the last call (0 =
                                               *   LLM_TOOLS_MAX_ITERATIONS). */
    const char *save_note;                    /**< What the turn's last call is for.  NULL
@@ -150,6 +152,18 @@ char *llm_tool_iteration_loop(llm_tool_loop_params_t *params);
  * @return true if the last tool loop skipped follow-up
  */
 bool llm_tool_loop_did_skip_followup(void);
+
+/**
+ * @brief Whether the last tool loop on this thread ended without a word
+ *
+ * Thread-local, like llm_tool_loop_did_skip_followup(): set when the loop's
+ * "" comes from a clean provider call (rc == 0) that brought no text, the
+ * model's own wordless ending (after asking for the outcome too), not from a
+ * failed call, silent tools, a save step or a stop the loop made itself.
+ * That ending's reasoning, when it had any, is in the session's
+ * final_answer.reasoning_json.
+ */
+bool llm_tool_loop_ended_wordless(void);
 
 #ifdef __cplusplus
 }

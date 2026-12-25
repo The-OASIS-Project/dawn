@@ -54,6 +54,7 @@
 #include "llm/llm_local_provider.h"
 #include "llm/llm_rate_limit.h"
 #include "llm/llm_selection.h"
+#include "llm/llm_tools.h"
 #include "logging.h"
 #include "memory/memory_embeddings.h"
 #include "tools/messaging_tool.h"
@@ -1555,6 +1556,12 @@ void handle_set_secrets(ws_connection_t *conn, struct json_object *payload) {
          safe_strscpy(mutable_secrets->tavily_api_key, str);
       }
    }
+   if (json_object_object_get_ex(payload, "youtube_api_key", &val)) {
+      const char *str = json_object_get_string(val);
+      if (str) {
+         safe_strscpy(mutable_secrets->youtube_api_key, str);
+      }
+   }
    if (json_object_object_get_ex(payload, "mqtt_username", &val)) {
       const char *str = json_object_get_string(val);
       if (str) {
@@ -1666,6 +1673,11 @@ void handle_set_secrets(ws_connection_t *conn, struct json_object *payload) {
        * Telegram/Discord/Slack channel works without a daemon restart.  Additive
        * only — rotating/removing a token is still restart-to-apply. */
       messaging_tool_refresh_drivers();
+
+      /* Tools offered by a key (youtube, stocks) are offered as soon as it's
+       * saved, not at the next restart */
+      llm_tools_refresh();
+      llm_tools_invalidate_cache();
 
       if (llm_selection_problem(&def, NULL, 0) != default_problem_before) {
          llm_announce_selection(); /* e.g. the selected provider's key was just added */

@@ -565,7 +565,7 @@ knob (`round_digest_max_chars`, default ~6 KB):
 - the **last revision's prose only** (not every revision).
 
 The full claim set is materialized **once, at synthesis**, straight from `research_claims`. Raw fetched pages
-(24 KB each, `URL_CONTENT_MAX_CHARS`) live only inside that one round's tool loop and are dropped at the next
+(each shown at the size the tool loop's view stage gives it, the rest readable by handle) live only inside that one round's tool loop and are dropped at the next
 reset — their distilled claims survive in SQLite. This is what keeps context bounded across 50+ tool calls.
 
 **(3) The per-turn prompt rebuild is skipped — `skip_prompt_rebuild`, not "suppress focus" (arch HIGH-2, sec).**

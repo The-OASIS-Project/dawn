@@ -211,10 +211,13 @@ char *llm_compaction_deterministic(struct json_object *to_summarize, int token_b
              ((unsigned char)content[snippet_len] & 0xC0) == 0x80)
          snippet_len--;
 
-      /* Said on the role: the snippet is cut long before a note at the reply's end. */
-      written = snprintf(buf + offset, remaining, "- %s%s: %.*s%s\n", role,
+      /* A stop is said on the role: the snippet is cut long before a note at the
+       * reply's end.  A question that got no reply has its note after the snippet. */
+      const char *failed = llm_history_failed_note(llm_history_failed_reason(msg), false);
+      written = snprintf(buf + offset, remaining, "- %s%s: %.*s%s%s%s\n", role,
                          llm_history_is_stopped(msg) ? " (stopped by the user)" : "", snippet_len,
-                         content, (content_len > snippet_len) ? "..." : "");
+                         content, (content_len > snippet_len) ? "..." : "", failed ? " " : "",
+                         failed ? failed : "");
       if (written >= remaining) {
          buf[offset] = '\0';
          break;
@@ -235,11 +238,12 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
                                void *ctx,
                                const atomic_bool *cancel,
                                llm_compaction_level_t *level_out) {
-   /* A reply the user stopped reads as cut off, not as a whole answer, at
-    * every level. */
+   /* A reply the user stopped reads as cut off, not as a whole answer, and a
+    * question that got no reply as unanswered, at every level. */
    struct json_object *marked = llm_history_stopped_marked(to_summarize);
    if (!marked) {
-      OLOG_ERROR("llm_compaction: out of memory marking stopped replies; not summarizing");
+      OLOG_ERROR("llm_compaction: out of memory marking stopped and failed turns; not "
+                 "summarizing");
       return NULL;
    }
    to_summarize = marked;

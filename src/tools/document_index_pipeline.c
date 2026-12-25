@@ -121,6 +121,27 @@ int document_index_text(int user_id,
       return DOC_INDEX_ERROR_TOO_LARGE;
    }
 
+   /* Compute file hash for dedup */
+   char file_hash[65];
+   sha256_hex(text, text_len, file_hash);
+
+   /* Check for duplicate: before the limit and the embedding engine, since
+    * content already in the index needs neither and a caller is pointed at
+    * the copy it has. */
+   int64_t existing = 0;
+   document_db_find_by_hash(file_hash, user_id, &existing);
+   if (existing > 0) {
+      char msg[128];
+      snprintf(msg, sizeof(msg), "Document already indexed (id=%lld)", (long long)existing);
+      set_error(out, DOC_INDEX_ERROR_DUPLICATE, msg);
+      /* Expose the existing doc id (set_error zeroes it to -1) so a caller that
+       * wants the already-stored copy can recover it rather than only learning
+       * one exists — used by the deep-research report save to point the run at a
+       * byte-identical prior report instead of failing. */
+      out->doc_id = existing;
+      return DOC_INDEX_ERROR_DUPLICATE;
+   }
+
    /* Check user document count limit */
    int user_doc_count = 0;
    document_db_count_user(user_id, &user_doc_count);
@@ -136,25 +157,6 @@ int document_index_text(int user_id,
    if (!embedding_engine_available()) {
       set_error(out, DOC_INDEX_ERROR_NO_EMBEDDING, "Embedding engine not available");
       return DOC_INDEX_ERROR_NO_EMBEDDING;
-   }
-
-   /* Compute file hash for dedup */
-   char file_hash[65];
-   sha256_hex(text, text_len, file_hash);
-
-   /* Check for duplicate */
-   int64_t existing = 0;
-   document_db_find_by_hash(file_hash, user_id, &existing);
-   if (existing > 0) {
-      char msg[128];
-      snprintf(msg, sizeof(msg), "Document already indexed (id=%lld)", (long long)existing);
-      set_error(out, DOC_INDEX_ERROR_DUPLICATE, msg);
-      /* Expose the existing doc id (set_error zeroes it to -1) so a caller that
-       * wants the already-stored copy can recover it rather than only learning
-       * one exists — used by the deep-research report save to point the run at a
-       * byte-identical prior report instead of failing. */
-      out->doc_id = existing;
-      return DOC_INDEX_ERROR_DUPLICATE;
    }
 
    /* Chunk the text */

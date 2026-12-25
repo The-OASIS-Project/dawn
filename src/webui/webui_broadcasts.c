@@ -61,6 +61,7 @@
 #include "core/session_compaction.h"
 #include "core/session_focus.h"
 #include "core/session_stop.h"
+#include "core/session_turn_failed.h"
 #include "dawn_error.h"
 #include "image_store.h"
 #include "llm/llm_cache_monitor.h"
@@ -77,6 +78,7 @@
 #include "webui/webui_message_frame.h"
 #include "webui/webui_send.h" /* webui_sentence_audio_callback, webui_send_audio_end/_state */
 #include "webui/webui_server.h"
+#include "webui/webui_turn_ref.h"
 
 /* =============================================================================
  * Scheduler Notification Broadcast
@@ -912,6 +914,48 @@ int webui_persist_final_answer(session_t *session,
    free(stored_blocks);
    free(reasoning);
    return rc;
+}
+
+void webui_turn_failed_save(session_t *session,
+                            int user_id,
+                            int64_t conv_id,
+                            int64_t msg_id,
+                            const char *reason,
+                            const char *reasoning) {
+   if (!reason || user_id <= 0 || conv_id <= 0 || msg_id <= 0) {
+      return;
+   }
+   if (conv_db_mark_failed(msg_id, user_id, reason, reasoning) != AUTH_DB_SUCCESS) {
+      OLOG_WARNING("WebUI: could not mark question %lld of conv %lld as unanswered",
+                   (long long)msg_id, (long long)conv_id);
+      return;
+   }
+   json_object *root = json_object_new_object();
+   json_object *p = json_object_new_object();
+   json_object_object_add(root, "type", json_object_new_string("turn_failed"));
+   json_object_object_add(p, "conversation_id", json_object_new_int64(conv_id));
+   json_object_object_add(p, "message_id", json_object_new_int64(msg_id));
+   json_object_object_add(p, "reason", json_object_new_string(reason));
+   json_object_object_add(root, "payload", p);
+   /* As message_appended: the sender's copy names its turn, which a question
+    * whose echo was lost is found by; other connections get the plain frame. */
+   char *origin_json = webui_message_appended_origin_json(root, session, webui_turn_ref_get());
+   broadcast_json_to_user_origin(user_id, root, /*browsers_only=*/true, session, origin_json);
+   free(origin_json);
+}
+
+void webui_turn_failed_mark(session_t *session, int user_id, int64_t conv_id) {
+   if (!session) {
+      return;
+   }
+   const char *reason = session_turn_failure_reason(session->turn_failure);
+   /* The thinking of a wordless ending, the tool loop's stash (single writer in
+    * dispatch, read after it on this thread, as webui_persist_final_answer does). */
+   const char *reasoning = session->turn_failure == SESSION_TURN_FAILURE_NO_REPLY
+                               ? session->final_answer.reasoning_json
+                               : NULL;
+   const int64_t row = session_turn_mark_failed(session);
+   webui_turn_failed_save(session, user_id, conv_id, row, reason, reasoning);
 }
 
 void webui_broadcast_conversation_messages_appended(int user_id, int64_t conv_id) {

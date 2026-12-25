@@ -747,6 +747,13 @@ void llm_tools_refresh(void) {
       if (strcmp(t->name, "stocks") == 0) {
          t->enabled = (g_secrets.schwab_client_id[0] != '\0');
       }
+
+      /* YouTube needs the Google OAuth client (the user's channel) or a Data API
+       * key (public lookups); the callback says which is missing per action. */
+      if (strcmp(t->name, "youtube") == 0) {
+         t->enabled = (g_secrets.google_client_id[0] != '\0' ||
+                       g_secrets.youtube_api_key[0] != '\0');
+      }
    }
 
    /* Update cached enabled count (total capability-enabled) */
@@ -1512,6 +1519,7 @@ static int llm_tools_execute_from_treg(const tool_call_t *call,
    }
    const char *action = verdict.action;
    const tool_action_kind_t kind = verdict.kind;
+   result->kind = kind;
 
    /* Values that change at runtime aren't in the schema: checked here. */
    if (meta->validate_call) {

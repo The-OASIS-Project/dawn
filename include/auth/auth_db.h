@@ -1189,6 +1189,11 @@ typedef struct {
    char *email_ref; /**< user rows: the email the question was asked about (a JSON object), else
                          NULL (borrowed) */
    bool stopped;    /**< assistant rows: a reply the user stopped before it finished */
+   const char *failed_reason;    /**< user rows: why its turn ended with no reply
+                                      (message_failed: "unavailable", "error" or "no_reply"),
+                                      else NULL (borrowed) */
+   const char *failed_reasoning; /**< with failed_reason: a wordless ending's display-only
+                                      reasoning JSON, else NULL (borrowed) */
 } conversation_message_t;
 
 /**

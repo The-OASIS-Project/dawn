@@ -801,6 +801,7 @@ static void test_mcp_secrets_survive_and_file_stays_private(void) {
    memset(&w, 0, sizeof(w));
    memset(&r, 0, sizeof(r));
    safe_strscpy(w.claude_api_key, "sk-ant-x");
+   safe_strscpy(w.youtube_api_key, "AIza-yt-key");
    w.mcp_count = 2;
    safe_strscpy(w.mcp[0].name, "agents");
    safe_strscpy(w.mcp[0].token, "tok-\"quoted\"-1");
@@ -819,6 +820,7 @@ static void test_mcp_secrets_survive_and_file_stays_private(void) {
 
    TEST_ASSERT_EQUAL_INT(0, config_parse_secrets(path, &r));
    TEST_ASSERT_EQUAL_STRING("sk-ant-x", r.claude_api_key);
+   TEST_ASSERT_EQUAL_STRING("AIza-yt-key", r.youtube_api_key);
    TEST_ASSERT_EQUAL_INT(2, r.mcp_count);
    TEST_ASSERT_EQUAL_STRING("agents", r.mcp[0].name);
    TEST_ASSERT_EQUAL_STRING("tok-\"quoted\"-1", r.mcp[0].token);

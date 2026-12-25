@@ -272,6 +272,10 @@ void webui_send_stream_end(struct session *session, const char *reason) {
 void webui_send_transcript(struct session *session, const char *role, const char *text) {
    (void)session, (void)role, (void)text;
 }
+void webui_send_empty_reply_notice(struct session *session, const char *text) {
+   (void)session;
+   (void)text;
+}
 void webui_send_transcript_ex(struct session *session,
                               const char *role,
                               const char *text,

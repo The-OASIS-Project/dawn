@@ -160,10 +160,17 @@ bool engine_take_reply_code(const inbound_item_t *item, tool_redeemed_t *out) {
    }
 }
 
+const char *engine_reply_code_outcome(bool ran) {
+   return ran ? "Done: the request you approved by code ran."
+              : "The request you approved by code did not complete.";
+}
+
 char *engine_run_reply_code(const inbound_item_t *item,
                             struct session *session,
                             tool_redeemed_t *taken,
-                            bool tell_user) {
+                            bool tell_user,
+                            bool *ran_out) {
+   *ran_out = false;
    tool_result_t *result = calloc(1, sizeof(*result));
    if (!result) {
       free(taken->args);
@@ -197,6 +204,7 @@ char *engine_run_reply_code(const inbound_item_t *item,
       cut = true;
    }
    const bool ran = result->success && !result->is_error;
+   *ran_out = ran;
    const size_t len = 512 + (safe_description ? strlen(safe_description) : 0) + outcome_len;
    char *envelope = tell_user ? NULL : malloc(len);
    if (envelope) {
@@ -220,10 +228,7 @@ char *engine_run_reply_code(const inbound_item_t *item,
              (long long)item->ref.channel_id, ran ? "ran" : "did not complete");
    if (!envelope) {
       /* The model can't be told, so the user is, directly. */
-      send_now(item,
-               ran ? "Done: the request you approved by code ran."
-                   : "The request you approved by code did not complete.",
-               NULL);
+      send_now(item, engine_reply_code_outcome(ran), NULL);
    }
    return envelope;
 }

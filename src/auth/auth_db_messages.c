@@ -95,10 +95,11 @@ static const auth_db_stmt_def_t s_msg_stmts[] = {
      "AND m.llm_blocks_len IS NOT NULL "
      "THEN m.llm_blocks END, "
      "m.created_at, m.is_error, m.kind, m.context_of, m.images, " CONV_MSG_STOPPED_COL(
-         m) " FROM messages m "
-            "INNER JOIN conversations c ON m.conversation_id = c.id "
-            "WHERE m.conversation_id = ?1 AND c.user_id = ?2 AND m.id > ?3 " NOT_POSTED_SQL
-            "ORDER BY m.id ASC",
+         m) ", " CONV_MSG_FAILED_REASON_COL(m) " FROM messages m "
+                                               "INNER JOIN conversations c ON m.conversation_id = "
+                                               "c.id "
+                                               "WHERE m.conversation_id = ?1 AND c.user_id = ?2 "
+                                               "AND m.id > ?3 " NOT_POSTED_SQL "ORDER BY m.id ASC",
      &s_db.stmt_msg_get_llm },
    { "msg_bind_images", IMAGES_BIND_SQL, &s_db.stmt_msg_bind_images },
    { "msg_ref_captures", IMAGES_REF_SQL("source = 5"), &s_db.stmt_msg_ref_captures },
@@ -760,6 +761,41 @@ int conv_db_add_message(int64_t conv_id, int user_id, const char *role, const ch
    return conv_db_add_message_ex(conv_id, user_id, role, content, NULL);
 }
 
+int conv_db_mark_failed(int64_t msg_id, int user_id, const char *reason, const char *reasoning) {
+   if (msg_id <= 0 || user_id <= 0 || !reason ||
+       (strcmp(reason, CONV_FAILED_UNAVAILABLE) != 0 && strcmp(reason, CONV_FAILED_ERROR) != 0 &&
+        strcmp(reason, CONV_FAILED_NO_REPLY) != 0)) {
+      return AUTH_DB_INVALID;
+   }
+
+   AUTH_DB_LOCK_OR_FAIL();
+
+   sqlite3_stmt *st = NULL;
+   int result = AUTH_DB_FAILURE;
+   if (sqlite3_prepare_v2(
+           s_db.db,
+           "INSERT OR REPLACE INTO message_failed (message_id, reason, reasoning) "
+           "SELECT m.id, ?2, ?3 FROM messages m "
+           "INNER JOIN conversations c ON m.conversation_id = c.id "
+           "WHERE m.id = ?1 AND c.user_id = ?4 AND m.role = 'user' AND m.kind IS NULL",
+           -1, &st, NULL) == SQLITE_OK) {
+      sqlite3_bind_int64(st, 1, msg_id);
+      sqlite3_bind_text(st, 2, reason, -1, SQLITE_STATIC);
+      bind_text_or_null(st, 3, reasoning);
+      sqlite3_bind_int(st, 4, user_id);
+      if (sqlite3_step(st) == SQLITE_DONE) {
+         result = sqlite3_changes(s_db.db) > 0 ? AUTH_DB_SUCCESS : AUTH_DB_NOT_FOUND;
+      }
+   }
+   if (result == AUTH_DB_FAILURE) {
+      OLOG_ERROR("conv_db_mark_failed: marking row %lld failed: %s", (long long)msg_id,
+                 sqlite3_errmsg(s_db.db));
+   }
+   sqlite3_finalize(st);
+   AUTH_DB_UNLOCK();
+   return result;
+}
+
 /* The id at or below which rows load without blocks: walking back from the
  * newest row, the first whose blocks would pass the budget. 0 = all fit. */
 static int64_t budget_cutoff_locked(int64_t conv_id, int user_id, int64_t after_id) {
@@ -826,6 +862,7 @@ int conv_db_get_messages_for_llm(int64_t conv_id,
       row.context_of = sqlite3_column_int64(st, 9);
       row.images = (const char *)sqlite3_column_text(st, 10);
       row.stopped = sqlite3_column_int(st, 11) != 0;
+      row.failed_reason = (const char *)sqlite3_column_text(st, 12);
       char *stored = tool_change_blob_locked(&row);
       if (stored) {
          row.content = stored;
