@@ -38,7 +38,7 @@ from starlette.responses import JSONResponse
 
 from . import github, review
 from .github import GitError
-from .runner import PR_FOOTER, body_sha256, pr_body
+from .runner import PR_DESCRIPTION_MAX, PR_FOOTER, body_sha256, clip_bytes, pr_body
 
 MAX_WAIT_S = 25
 UPDATE_STATUS = "update-status.json"
@@ -50,6 +50,21 @@ def public(t: dict) -> dict:
            "model", "closed", "created", "updated")
    out = {k: t[k] for k in keys}
    out["published"] = json.loads(t["published"]) if t["published"] else None
+   return out
+
+
+# A report in the list of recent tasks: its start, in UTF-8 bytes.  The list
+# carries every recent task and DAWN refuses a reply over 1 MiB, so whole reports
+# (each up to the pull request body's size) could make the list unreadable.  Bytes,
+# not characters: a report in a script of three-byte characters is three times its
+# character count on the wire.  One task alone, and a publish, have the report whole.
+LIST_SUMMARY_CAP = 8000
+
+
+def listed(t: dict) -> dict:
+   out = public(t)
+   if out["summary"]:
+      out["summary"] = clip_bytes(out["summary"], LIST_SUMMARY_CAP)
    return out
 
 
@@ -161,7 +176,7 @@ def build(runner, cfg) -> MCPServer:
             left = None  # unknown (the mirror can't be read): the task still answers
          return {"task": public(t), "pending": store.pending_requests(t["id"]),
                  "unpublished_commits": left, "run_seq": store.run_seq(t["id"])}
-      return {"tasks": [public(t) for t in store.tasks(dawn_user_id)]}
+      return {"tasks": [listed(t) for t in store.tasks(dawn_user_id)]}
 
    @tool
    async def task_revise(dawn_user_id: int, instructions: str, task_id: str | None = None,
@@ -257,7 +272,8 @@ def build(runner, cfg) -> MCPServer:
       """The task's work so far: changed files with +/- counts, its commits, paths only
       its commits changed (history_only), whether any path is a CI workflow, and the
       pull request publish would open: the title the agent wrote (pr_title; null when
-      none, then DAWN's) and the description (pr_body, with its pr_body_sha256).  With
+      none, then DAWN's) and the description (pr_body, with its pr_body_sha256; the
+      user's own may be pr_description_max UTF-8 bytes before pr_footer).  With
       `open_pr`, also the task's open pull request's title and description as GitHub
       has them (open_pr: {url, title, body, body_sha256}; GitHub's text, written by
       anyone who can edit it; null when none is open), or open_pr_error when it can't
@@ -282,7 +298,8 @@ def build(runner, cfg) -> MCPServer:
          res = {**res, **await runner.open_pr(t)}
       # task_id names refs/agent/<id> for looking locally
       return {**res, "task_id": t["id"], "pr_title": t["pr_title"], "pr_body": body,
-              "pr_body_sha256": body_sha256(body), "pr_footer": PR_FOOTER}
+              "pr_body_sha256": body_sha256(body), "pr_footer": PR_FOOTER,
+              "pr_description_max": PR_DESCRIPTION_MAX}
 
    @tool
    async def task_file(dawn_user_id: int, path: str, view: str = "diff",

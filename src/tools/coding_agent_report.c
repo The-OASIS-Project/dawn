@@ -125,7 +125,8 @@ static char *framed_report(struct json_object *data) {
        !(checks && memory_filter_check_injection_commands(checks))) {
       strbuf_t sb;
       strbuf_init(&sb, strlen(summary) + 256);
-      strbuf_appendf(&sb, "Report:\n%s\n", summary);
+      /* The gateway's bounded lists first, the report last: the cut below then
+       * takes only the report's end, never what was committed and run. */
       if (commits && commits[0] != '\0') {
          strbuf_appendf(&sb, "Commits:\n%s\n", commits);
       }
@@ -135,6 +136,7 @@ static char *framed_report(struct json_object *data) {
       if (checks && checks[0] != '\0') {
          strbuf_appendf(&sb, "Build and test commands it ran:\n%s", checks);
       }
+      strbuf_appendf(&sb, "Report:\n%s\n", summary);
       char *body = strbuf_steal(&sb);
       if (body != NULL && strlen(body) > CR_REPORT_MAX) {
          body[CR_REPORT_MAX] = '\0';

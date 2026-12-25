@@ -407,9 +407,11 @@ hash) and `pr_body_sha256` (the preview's) bind the click to that preview; the g
 refuses when the branch moved or the description changed since. The user's own coding
 job, finished (`done`). The title is the agent's, else the job's name (set by the server).
 Optional `pr_title` and `pr_description` are the user's own text for a new pull request,
-sent instead of the agent's: the title as one line (up to 120 bytes), the description up
-to 5900 bytes with the preview's `pr_footer` appended by the gateway; with
-`pr_description`, `pr_body_sha256` may be left out. The user's own text is refused when
+sent instead of the agent's: the title as one line, the description with the preview's
+`pr_footer` appended by the gateway, each up to the preview's `pr_title_max` and
+`pr_description_max` UTF-8 bytes (120 and 5900 when a preview leaves them out: a server
+that sends neither predates them); with `pr_description`, `pr_body_sha256` may be left
+out. The user's own text is refused when
 the job already has an open pull request (its text is edited on GitHub); its new commits
 still go there. On success DAWN
 posts its line to the job's parent conversation and drops any publish staged in chat for
@@ -5144,8 +5146,10 @@ token can't push; offer no Publish), `pr_title` (the title the agent wrote when
 `pr_title_by_agent`, else the job's name), `pr_body` (exactly the description the
 gateway will send) with `pr_body_sha256`, `mentions` (@handles in it), `closes` (issues
 its closing keywords close on merge), `pr_footer` (what the gateway appends to a
-description the user writes), and `pr_url` (an open pull request the job already
-has; absent if none). The strings are raw, and the paths, title and description are the
+description the user writes), `pr_title_max` and `pr_description_max` (the limits in
+effect for this publish on the user's own title and description, in UTF-8 bytes, the
+description before `pr_footer`; the second is the agent gateway's, which an older gateway
+keeps at 5900), and `pr_url` (an open pull request the job already has; absent if none). The strings are raw, and the paths, title and description are the
 agent's: show them as text, with invisible and direction-changing characters visible.
 ```json
 {
@@ -5157,6 +5161,7 @@ agent's: show them as text, with invisible and direction-changing characters vis
          "commits": 2, "commits_more": false, "files": 3, "files_total": 3,
          "to_check": [], "history_only": [ { "path": "notes.txt", "to_check": false } ],
          "workflows": false, "pr_title": "Fix the parser", "pr_title_by_agent": true, "pr_body": "…", "pr_body_sha256": "9a0b…",
+         "pr_footer": "\n\nMade by a coding agent for DAWN.", "pr_title_max": 120, "pr_description_max": 65502,
          "mentions": [], "closes": [ "#41" ]
       }
    }

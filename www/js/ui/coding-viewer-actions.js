@@ -31,8 +31,8 @@
    const SENT_MAX = 16; /* action answers remembered for a toast after the panel closed */
    const TOAST_MS = 5000;
    const TOAST_LINK_MS = 10000; /* a toast with a pull request link stays longer */
-   /* The user's own pull request text: CODING_PR_TITLE_MAX / CODING_PR_DESC_MAX in
-    * include/tools/coding_agent_card.h (bytes; the gateway checks its own limits too). */
+   /* The user's own pull request text, in UTF-8 bytes: the preview's pr_title_max /
+    * pr_description_max, else these (a server that sends neither checks these). */
    const PR_TITLE_MAX = 120;
    const PR_DESC_MAX = 5900;
    const CLIPPED = ' [...]'; /* the gateway's mark on a description it cut to its limit */
@@ -376,6 +376,8 @@
                   ? body.slice(0, -footer.length)
                   : '',
             footer: footer,
+            titleMax: v.pr_title_max > 0 ? v.pr_title_max : PR_TITLE_MAX,
+            descMax: v.pr_description_max > 0 ? v.pr_description_max : PR_DESC_MAX,
             edit: null /* {title, desc}: the fields, once the user chose to edit */,
          };
          const nodes = [heading('Publish to GitHub')];
@@ -550,7 +552,7 @@
          const startDesc = 'desc' in draft ? draft.desc : preview.desc;
          const title = elem('input', 'dawn-input');
          title.type = 'text';
-         title.maxLength = PR_TITLE_MAX;
+         title.maxLength = preview.titleMax;
          title.value = startTitle;
          title.id = 'cv-pr-title';
          title.setAttribute('dir', 'auto');
@@ -641,12 +643,12 @@
          const e = preview.edit;
          /* Sent when it differs from the agent's text as the gateway has it. */
          if (e && e.title.value !== preview.title) {
-            const bad = fieldProblem(e.title.value, PR_TITLE_MAX, 'title');
+            const bad = fieldProblem(e.title.value, preview.titleMax, 'title');
             if (bad) return setFieldError(e.title, bad);
             args.pr_title = e.title.value;
          }
          if (e && e.desc.value !== preview.desc) {
-            const bad = fieldProblem(e.desc.value, PR_DESC_MAX, 'description');
+            const bad = fieldProblem(e.desc.value, preview.descMax, 'description');
             if (bad) return setFieldError(e.desc, bad);
             args.pr_description = e.desc.value;
          }

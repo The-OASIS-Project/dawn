@@ -68,6 +68,12 @@ typedef struct {
    int count;
    int ttl_sec;     /* an item older than this has expired */
    int later_turns; /* 0: confirmed in the user's next turn; N: in any of the next N */
+   /* NULL, or frees what an item owns beyond its struct.  Every clear calls it
+    * (expired, replaced, dropped, pending_slots_clear); a take does not: the
+    * taker's copy owns that then.  It runs with the owning table's lock held (the
+    * caller's: these functions take none of their own), so it must not call back
+    * into pending_slots_* or take that lock. */
+   void (*release)(pending_slot_t *slot);
 } pending_slots_t;
 
 /** A pending_slots_t over the array @p arr (whose element type passed
@@ -154,7 +160,8 @@ pending_find_rc_t pending_slots_find(const pending_slots_t *slots,
 
 /**
  * @brief Take this session's item for its confirm: found, checked against the
- *        turn that made it, copied to @p out (the whole struct) and cleared
+ *        turn that made it, copied to @p out (the whole struct, with what it
+ *        owns: the table's release is not called) and cleared
  *
  * @param out      Receives the item (stride bytes) on PENDING_FOUND
  * @param out_size Size of @p out (at least the table's stride)
@@ -177,7 +184,7 @@ void pending_slots_drop(const pending_slots_t *slots,
                         int user_id,
                         int kind);
 
-/** Clear one slot and the struct it heads. */
+/** Clear one slot and the struct it heads (its release first). */
 void pending_slots_clear(const pending_slots_t *slots, pending_slot_t *slot);
 
 /**
