@@ -166,7 +166,8 @@ static void print_usage(const char *prog) {
    fprintf(stderr, "\nYouTube (read-only channel analytics):\n");
    fprintf(stderr,
            "  youtube auth [--user <id>]           Link a YouTube channel (paste-the-redirect).\n"
-           "  youtube status [--user <id>]         Show link state + what the grant can read.\n");
+           "  youtube status [--user <id>]         Show link state + what the grant can read.\n"
+           "  youtube unlink [--user <id>]         Delete the stored channel link.\n");
    fprintf(stderr, "\nPrompt cache:\n");
    fprintf(stderr,
            "  cache stats [--since 24h|7d] [--provider <p>]\n"
@@ -1430,7 +1431,7 @@ static admin_resp_code_t invoke_entity_link_user_self(int fd,
                                                     resp_len);
 }
 
-/* A paste-the-redirect OAuth link (`<cmd> auth|status [--user <id>]`): the
+/* A paste-the-redirect OAuth link (`<cmd> auth|status[|unlink] [--user <id>]`): the
  * daemon mints the authorize URL, the operator approves in a browser and pastes
  * the redirect URL back. */
 typedef struct {
@@ -1444,6 +1445,7 @@ typedef struct {
                                       char *response,
                                       size_t resp_len);
    admin_resp_code_t (*status)(int fd, int user_id, char *response, size_t resp_len);
+   admin_resp_code_t (*unlink)(int fd, int user_id, char *response, size_t resp_len); /* or NULL */
 } paste_oauth_ops_t;
 
 static int cmd_paste_oauth(int argc, char **argv, const paste_oauth_ops_t *ops) {
@@ -1451,6 +1453,9 @@ static int cmd_paste_oauth(int argc, char **argv, const paste_oauth_ops_t *ops) 
       fprintf(stderr, "Error: Missing %s subcommand\n", ops->cmd);
       fprintf(stderr, "Usage: %s %s auth [--user <id>]\n", argv[0], ops->cmd);
       fprintf(stderr, "       %s %s status [--user <id>]\n", argv[0], ops->cmd);
+      if (ops->unlink) {
+         fprintf(stderr, "       %s %s unlink [--user <id>]\n", argv[0], ops->cmd);
+      }
       return 1;
    }
    const char *subcmd = argv[2];
@@ -1468,13 +1473,15 @@ static int cmd_paste_oauth(int argc, char **argv, const paste_oauth_ops_t *ops) 
       return 1;
    }
 
-   if (strcmp(subcmd, "status") == 0) {
+   const bool is_unlink = ops->unlink && strcmp(subcmd, "unlink") == 0;
+   if (strcmp(subcmd, "status") == 0 || is_unlink) {
       int fd = admin_client_connect();
       if (fd < 0) {
          return 1;
       }
       char response[512] = "";
-      admin_resp_code_t resp = ops->status(fd, user_id, response, sizeof(response));
+      admin_resp_code_t resp = (is_unlink ? ops->unlink : ops->status)(fd, user_id, response,
+                                                                       sizeof(response));
       admin_client_disconnect(fd);
       if (resp == ADMIN_RESP_SUCCESS) {
          printf("%s\n", response);
@@ -2512,7 +2519,8 @@ int main(int argc, char *argv[]) {
                                                 "expected",
                                                 admin_client_schwab_auth_url,
                                                 admin_client_schwab_auth_complete,
-                                                admin_client_schwab_status };
+                                                admin_client_schwab_status,
+                                                NULL };
       return cmd_paste_oauth(argc, argv, &schwab);
    }
 
@@ -2523,7 +2531,8 @@ int main(int argc, char *argv[]) {
                                                  "or fail to load; do not close it before copying",
                                                  admin_client_youtube_auth_url,
                                                  admin_client_youtube_auth_complete,
-                                                 admin_client_youtube_status };
+                                                 admin_client_youtube_status,
+                                                 admin_client_youtube_unlink };
       return cmd_paste_oauth(argc, argv, &youtube);
    }
 

@@ -310,7 +310,8 @@ typedef enum {
    ADMIN_MSG_YOUTUBE_AUTH_URL = 0xE8,      /**< generate the read-only Google authorize URL */
    ADMIN_MSG_YOUTUBE_AUTH_COMPLETE = 0xE9, /**< link from the pasted redirect URL */
    ADMIN_MSG_YOUTUBE_STATUS = 0xEA,        /**< linked state + what the grant can read */
-   /* Next free operator opcode: 0xEB.  (Range ends 0xEF.) */
+   ADMIN_MSG_YOUTUBE_UNLINK = 0xEB,        /**< delete the stored channel tokens */
+   /* Next free operator opcode: 0xEC.  (Range ends 0xEF.) */
 } admin_msg_type_t;
 
 /**

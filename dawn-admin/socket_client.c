@@ -2038,6 +2038,13 @@ admin_resp_code_t admin_client_youtube_status(int fd,
    return paste_oauth_user_cmd(fd, ADMIN_MSG_YOUTUBE_STATUS, user_id, response, resp_len);
 }
 
+admin_resp_code_t admin_client_youtube_unlink(int fd,
+                                              int user_id,
+                                              char *response,
+                                              size_t resp_len) {
+   return paste_oauth_user_cmd(fd, ADMIN_MSG_YOUTUBE_UNLINK, user_id, response, resp_len);
+}
+
 admin_resp_code_t admin_client_ota_list(int fd, char *response, size_t resp_len) {
    if (send_message(fd, ADMIN_MSG_OTA_LIST, NULL, 0) != 0) {
       return ADMIN_RESP_SERVICE_ERROR;

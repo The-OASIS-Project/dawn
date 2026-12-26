@@ -2349,6 +2349,8 @@ static int handle_client(int client_fd) {
          return handle_youtube_auth_complete_cmd(client_fd, payload, header.payload_len);
       case ADMIN_MSG_YOUTUBE_STATUS:
          return handle_youtube_status_cmd(client_fd, payload, header.payload_len);
+      case ADMIN_MSG_YOUTUBE_UNLINK:
+         return handle_youtube_unlink_cmd(client_fd, payload, header.payload_len);
 #endif
 
 #ifdef DAWN_ENABLE_MCP_BRIDGE_TOOL
