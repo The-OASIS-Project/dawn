@@ -55,6 +55,8 @@ WebUI browser clients, and DAP2 satellite devices. All connections use the
   login gets `force_logout` and is closed with **`4002`**, its music socket is closed
   by the server, and its sessions are destroyed, connected or not. A login over an
   existing one of the same app in the same browser ends the old one the same way.
+  Any other method (`GET`, `HEAD`, ...) gets `405` with `Allow: POST` and changes
+  nothing, so an image or link that loads the path can't end a login.
 - **When the login can't be checked** (the daemon's database is down or busy, as
   in a restart): it isn't reported as ended. An authenticated request draws the
   error `SERVICE_UNAVAILABLE` ("Couldn't check the login; try again") and the
@@ -5027,6 +5029,17 @@ What a client does with them:
 
 `get_memory_fact_source_response` messages and exports carry no `conversation_refs`: their text
 keeps its links, shown as words.
+
+#### Images in message text
+
+Message text (a user row, which may be an SMS or a channel message, and a reply, which may repeat
+an email, a web page or a document) can name any address as an image. An image, video, audio,
+poster or background loads as it renders, with the login cookie and no click, so a client must
+not load one from the daemon's own origin unless its path is the image store's,
+`/api/images/img_` followed by 12 letters or digits: judge the address as the browser resolves
+it (case, `//host`, backslashes, `..`, percent-encoded dots, white space and control
+characters), never as written. Show a refused image as its alt text. Links stay links: following
+one takes a click.
 
 ### Background-Job List Frames (Phase 2)
 

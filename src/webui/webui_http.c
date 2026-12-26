@@ -1057,10 +1057,37 @@ bool webui_is_same_origin_request(struct lws *wsi) {
  * connected or not.  Nothing here waits, so the reply comes at once; it
  * clears the cookie and isn't cached.
  *
+ * Only a POST ends a login.  Any other method gets 405 and changes nothing:
+ * an image or link that loads this path (markdown in a rendered message) is
+ * a GET with no Origin and, under no-referrer, no Referer, which the
+ * same-origin check below lets through as a non-browser client.
+ *
  * @param wsi HTTP connection
+ * @param is_post Whether the request's method is POST
  * @return LWS_CLOSE_CONNECTION to close connection after response
  */
-static int handle_auth_logout(struct lws *wsi) {
+static int handle_auth_logout(struct lws *wsi, bool is_post) {
+   if (!is_post) {
+      OLOG_WARNING("WebUI: Refused logout by a method other than POST");
+      static const char body[] = "{\"success\":false,\"error\":\"method not allowed\"}";
+      unsigned char buffer[LWS_PRE + 1024];
+      unsigned char *start = &buffer[LWS_PRE];
+      unsigned char *p = start;
+      unsigned char *end = &buffer[sizeof(buffer) - 1];
+      if (lws_add_http_header_status(wsi, HTTP_STATUS_METHOD_NOT_ALLOWED, &p, end) ||
+          lws_add_http_header_by_name(wsi, (unsigned char *)"Allow:", (unsigned char *)"POST", 4,
+                                      &p, end) ||
+          lws_add_http_header_by_token(wsi, WSI_TOKEN_HTTP_CONTENT_TYPE,
+                                       (unsigned char *)"application/json", 16, &p, end) ||
+          lws_add_http_header_content_length(wsi, sizeof(body) - 1, &p, end) ||
+          webui_add_security_headers(wsi, &p, end) || lws_finalize_http_header(wsi, &p, end) ||
+          lws_write(wsi, start, (size_t)(p - start), LWS_WRITE_HTTP_HEADERS) < 0) {
+         return LWS_CLOSE_CONNECTION;
+      }
+      lws_write(wsi, (unsigned char *)body, sizeof(body) - 1, LWS_WRITE_HTTP_FINAL);
+      return LWS_CLOSE_CONNECTION;
+   }
+
    /* CSRF protection: verify request is same-origin */
    if (!webui_is_same_origin_request(wsi)) {
       OLOG_WARNING("WebUI: Blocked cross-origin logout attempt");
@@ -1459,7 +1486,7 @@ int callback_http(struct lws *wsi,
          }
 
          if (strcmp(path, "/api/auth/logout") == 0) {
-            return handle_auth_logout(wsi);
+            return handle_auth_logout(wsi, pss && pss->is_post);
          }
 
          /* POST /api/auth/login - defer to body completion */

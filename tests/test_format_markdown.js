@@ -41,6 +41,7 @@ const ctx = {
          sanitizeOpts = opts;
          return html;
       },
+      addHook: () => {},
    },
 };
 ctx.window = ctx;

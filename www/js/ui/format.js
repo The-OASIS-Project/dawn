@@ -144,6 +144,65 @@
       FORBID_ATTR: ['style', 'class', 'id'],
    };
 
+   // An image, video or poster loads when it renders, with the login cookie and
+   // no click, so text from outside (an SMS, or an email or page a reply
+   // repeats) could make the browser call any GET route on this server.  Of
+   // this server's addresses, rendered content loads only the image store's
+   // (uploaded, generated and image-search pictures).  Other origins are left
+   // to the Content-Security-Policy; data: to DOMPurify's own rules.
+   const MESSAGE_MEDIA_PATH_RE = /^\/api\/images\/img_[A-Za-z0-9]{12}$/;
+   const MEDIA_SRC_ATTRS = ['src', 'poster', 'background'];
+   const SVG_IMAGE_ATTRS = ['href', 'xlink:href'];
+   const SVG_IMAGE_TAGS = new Set(['image', 'feimage']);
+   // In a drawing, a paint, filter, mask or marker may name its source as
+   // url(...), and a pattern, gradient or text path by href: some browsers fetch
+   // one that names a document.  Only a part of the same drawing (#id) is left.
+   // A backslash goes too: CSS reads \75rl( as url(.
+   const SVG_NS = 'http://www.w3.org/2000/svg';
+   const SVG_OUTSIDE_URL_RE = /\\|url\(\s*(?!['"]?\s*#)/i;
+
+   function mayLoadMessageMedia(src) {
+      let url;
+      try {
+         url = new URL(src, global.location.href); // the browser's own parse
+      } catch (e) {
+         return false;
+      }
+      if (!/^https?:$/.test(url.protocol) || url.origin !== global.location.origin) return true;
+      return MESSAGE_MEDIA_PATH_RE.test(url.pathname);
+   }
+
+   // A refused image shows as its alt text (or its address), as text.  srcset
+   // goes: a candidate list no message uses, and a second way to name a source.
+   function holdBackMedia(node) {
+      node.removeAttribute('srcset');
+      const svgImage = SVG_IMAGE_TAGS.has(node.localName.toLowerCase());
+      if (node.namespaceURI === SVG_NS) {
+         for (const attr of Array.from(node.attributes)) {
+            const ref = attr.name === 'href' || attr.name === 'xlink:href';
+            // A link in a drawing is a click; an image's source is judged below.
+            const linked = ref && !svgImage && node.localName !== 'a';
+            if (
+               (!ref && SVG_OUTSIDE_URL_RE.test(attr.value)) ||
+               (linked && !attr.value.trim().startsWith('#'))
+            ) {
+               node.removeAttribute(attr.name);
+            }
+         }
+      }
+      for (const name of svgImage ? SVG_IMAGE_ATTRS : MEDIA_SRC_ATTRS) {
+         const src = node.getAttribute(name);
+         if (src === null || mayLoadMessageMedia(src)) continue;
+         if (node.localName === 'img') {
+            const alt = node.getAttribute('alt') || src;
+            node.replaceWith(node.ownerDocument.createTextNode(alt));
+            return;
+         }
+         node.removeAttribute(name);
+      }
+   }
+   DOMPurify.addHook('afterSanitizeAttributes', holdBackMedia);
+
    /**
     * @param {string} text - Markdown to render
     * @param {{user?: boolean, inner?: boolean}} [opts] - user: text the user
