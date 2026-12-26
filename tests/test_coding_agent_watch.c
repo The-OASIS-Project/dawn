@@ -580,12 +580,12 @@ static void test_agent_payload(void) {
    memcpy(big + 4094, "\xe2\x80\x94", 3); /* a dash across the cap */
    big[sizeof(big) - 1] = '\0';
    struct json_object *data = json_object_new_object();
-   json_object_object_add(data, "summary", json_object_new_string(big));
+   json_object_object_add(data, "error", json_object_new_string(big));
    struct json_object *commits = json_object_new_array();
    json_object_array_add(commits, json_object_new_string("abc fix"));
    json_object_array_add(commits, json_object_new_string("def test"));
    json_object_object_add(data, "commits", commits);
-   static const char *const fields[] = { "summary", "commits", "request_ids", "input", NULL };
+   static const char *const fields[] = { "error", "commits", "request_ids", "input", NULL };
    static const char *const scrubbed[] = { "input", NULL };
    struct json_object *ids = json_object_new_array();
    json_object_array_add(ids, json_object_new_int(3));
@@ -598,8 +598,8 @@ static void test_agent_payload(void) {
    json_object_put(data);
    struct json_object *o = json_tokener_parse(p);
    TEST_ASSERT_NOT_NULL(o);
-   const char *summary = json_object_get_string(json_object_object_get(o, "summary"));
-   TEST_ASSERT_EQUAL_INT(4094, (int)strlen(summary));
+   const char *error = json_object_get_string(json_object_object_get(o, "error"));
+   TEST_ASSERT_EQUAL_INT(4094, (int)strlen(error));
    TEST_ASSERT_EQUAL_STRING("abc fix\ndef test",
                             json_object_get_string(json_object_object_get(o, "commits")));
    TEST_ASSERT_TRUE(json_object_is_type(json_object_object_get(o, "request_ids"), json_type_array));
@@ -651,6 +651,66 @@ static void test_agent_payload(void) {
    TEST_ASSERT_EQUAL_HEX8(0x94, (unsigned char)joined[clen - 1]);
    TEST_ASSERT_EQUAL_INT(9, json_object_get_int(json_object_object_get(o, "gw_seq")));
    json_object_put(o);
+   free(p);
+}
+
+/* The report at a job's end, as an end's payload keeps it from @p len bytes of
+ * 'r' with a dash across @p dash_at (0: none); another field of the same
+ * length is cut at the usual cap. */
+static char *report_payload(size_t len, size_t dash_at) {
+   char *big = malloc(len + 1);
+   TEST_ASSERT_NOT_NULL(big);
+   memset(big, 'r', len);
+   if (dash_at > 0) {
+      memcpy(big + dash_at, "\xe2\x80\x94", 3);
+   }
+   big[len] = '\0';
+   struct json_object *data = json_object_new_object();
+   json_object_object_add(data, EVENT_AGENT_REPORT_FIELD, json_object_new_string(big));
+   json_object_object_add(data, "error", json_object_new_string(big));
+   static const char *const fields[] = { EVENT_AGENT_REPORT_FIELD, "error", NULL };
+   char *p = event_payload_agent("completed", 1, 0, data, fields, NULL);
+   json_object_put(data);
+   free(big);
+   TEST_ASSERT_NOT_NULL(p);
+   return p;
+}
+
+static size_t field_len(const char *payload, const char *key, const char **text_out) {
+   struct json_object *o = json_tokener_parse(payload);
+   TEST_ASSERT_NOT_NULL(o);
+   static char last[4];
+   const char *t = json_object_get_string(json_object_object_get(o, key));
+   const size_t n = t ? strlen(t) : 0;
+   snprintf(last, sizeof(last), "%s", n >= 3 ? t + n - 3 : "");
+   if (text_out) {
+      *text_out = last; /* its last three bytes */
+   }
+   json_object_put(o);
+   return n;
+}
+
+/* The agent's report is kept whole for the job's view, to its own cap and on a
+ * whole character past it; every other field still stops at the usual cap. */
+static void test_agent_report_kept_whole(void) {
+   const size_t sizes[] = { EVENT_AGENT_TEXT_CAP + 1, 20000 };
+   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+      char *p = report_payload(sizes[i], 0);
+      TEST_ASSERT_EQUAL_size_t(sizes[i], field_len(p, EVENT_AGENT_REPORT_FIELD, NULL));
+      TEST_ASSERT_EQUAL_size_t(EVENT_AGENT_TEXT_CAP, field_len(p, "error", NULL));
+      free(p);
+   }
+   /* Over its cap, with a dash across the cut: the dash goes, whole. */
+   char *p = report_payload(EVENT_AGENT_REPORT_CAP + 100, EVENT_AGENT_REPORT_CAP - 1);
+   const char *tail = NULL;
+   TEST_ASSERT_EQUAL_size_t(EVENT_AGENT_REPORT_CAP - 1,
+                            field_len(p, EVENT_AGENT_REPORT_FIELD, &tail));
+   TEST_ASSERT_EQUAL_STRING("rrr", tail);
+   free(p);
+   /* A dash ending right at the cap stays. */
+   p = report_payload(EVENT_AGENT_REPORT_CAP + 100, EVENT_AGENT_REPORT_CAP - 3);
+   TEST_ASSERT_EQUAL_size_t(EVENT_AGENT_REPORT_CAP, field_len(p, EVENT_AGENT_REPORT_FIELD, &tail));
+   TEST_ASSERT_EQUAL_STRING("\xe2\x80\x94", tail);
    free(p);
 }
 
@@ -719,6 +779,7 @@ int main(void) {
    RUN_TEST(test_unreadable_job_is_left_alone);
    RUN_TEST(test_not_ours);
    RUN_TEST(test_agent_payload);
+   RUN_TEST(test_agent_report_kept_whole);
    RUN_TEST(test_thread_catches_up_then_saves_the_cursor);
    return UNITY_END();
 }

@@ -136,6 +136,17 @@ struct json_object;
 /** An agent event's longest kept string, in bytes. */
 #define EVENT_AGENT_TEXT_CAP 4096
 
+/** The agent's report at a job's end: the one field a person reads in full in
+ *  the job's view, so it is kept up to EVENT_AGENT_REPORT_CAP instead.  No model
+ *  reads it from the stored event (the end's report-back and the coding tool's
+ *  status read the gateway's copy, under their own bounds). */
+#define EVENT_AGENT_REPORT_FIELD "summary"
+
+/** The gateway keeps a report up to a pull request body's 65,536 characters
+ *  (less its footer, plus its own cut mark), so a report it kept arrives whole
+ *  unless it is that long in mostly non-ASCII text. */
+#define EVENT_AGENT_REPORT_CAP (64 * 1024)
+
 /** An agent-gateway event's payload key for its kind, and the kind saying its
  *  task was closed: read back in SQL (conv_db_job_holds_agent_work), so one
  *  definition. */
@@ -149,11 +160,11 @@ struct json_object;
  *
  * Copies only @p fields (NULL-terminated) from @p data: numbers and lists of
  * numbers as they are, strings cut at EVENT_AGENT_TEXT_CAP bytes on a whole
- * character, lists of strings one per line (a {path, why} object as its path,
- * then a tab and its why when it has one).  In @p scrubbed fields (may be
- * NULL), runs that look like credentials become EVENT_REDACTED_MARKER.  The
- * text is the agent's (outside text): consumers render it as text, never
- * markup or instructions.
+ * character (EVENT_AGENT_REPORT_FIELD at EVENT_AGENT_REPORT_CAP), lists of
+ * strings one per line (a {path, why} object as its path, then a tab and its
+ * why when it has one).  In @p scrubbed fields (may be NULL), runs that look
+ * like credentials become EVENT_REDACTED_MARKER.  The text is the agent's
+ * (outside text): consumers render it as text, never markup or instructions.
  * @return malloc'd JSON, or NULL on OOM. Caller frees.
  */
 char *event_payload_agent(const char *gw_kind,

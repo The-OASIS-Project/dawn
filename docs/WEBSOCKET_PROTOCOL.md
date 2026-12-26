@@ -5233,7 +5233,10 @@ published); `closed` with `reason`: `user` or `merged`) and `agent_end` (`gw`:
 `uncommitted`, `to_check` with `to_check_count` (files to check before publishing, one per
 line: the path, then a tab and the reason when there is one; `protected` and
 `protected_count` from an older gateway), `error`, `cost_usd`; lists arrive joined by
-newlines). All of it is the agent's text except `line`: render it as text
+newlines). Each text field is cut at 4,096 bytes on a whole character, except
+`agent_end`'s `summary`, the agent's report, kept up to 65,536 bytes (a report the
+gateway itself cut ends with ` [...]`): show it whole, scrolling in place. An older
+DAWN cut it at 4,096 too. All of it is the agent's text except `line`: render it as text
 only (show `pr_url` only in GitHub's form, `https://github.com/<o>/<r>/pull/<n>`).
 
 #### `job_action_response`

@@ -760,6 +760,10 @@
    color: var(--text-primary);
    margin: 0.5rem 0;
    unicode-bidi: isolate;
+   /* A report runs to tens of KB: it scrolls in place, so the facts after it
+    * (commits, files to check) stay a short scroll away. */
+   max-height: 60vh;
+   overflow-y: auto;
 }
 
 .coding-facts {
