@@ -37,7 +37,7 @@ const ORIGIN = 'https://dawn.local:3000';
 let hook = null;
 const ctx = {
    URL,
-   location: { href: ORIGIN + '/', origin: ORIGIN },
+   location: { href: ORIGIN + '/', origin: ORIGIN, host: 'dawn.local:3000' },
    marked: { Renderer: function () {} },
    DOMPurify: {
       addHook: (name, fn) => {
@@ -88,6 +88,10 @@ assert.ok(loads('data:image/png;base64,iVBORw0KGgo='));
 /* Another origin is the Content-Security-Policy's call, as before. */
 assert.ok(loads('https://example.com/cat.png'));
 assert.ok(loads('https://192.168.1.10:3000/api/memory/export'));
+/* Another port is another server; the image store by the other scheme is still the image store. */
+assert.ok(loads('http://dawn.local:8080/api/memory/export'));
+assert.ok(loads('http://dawn.local/api/memory/export'));
+assert.ok(loads('http://dawn.local:3000' + IMAGE));
 
 for (const src of [
    '/api/memory/export',
@@ -108,6 +112,9 @@ for (const src of [
    ' /api/memory/export',
    '/api/mem\tory/export',
    '/api/mem\nory/export',
+   /* The other scheme, same host and port: a browser upgrades it to this origin. */
+   'http://dawn.local:3000/api/memory/export',
+   'HTTP://DAWN.LOCAL:3000/api/auth/status',
    'http://[',
 ]) {
    assert.ok(!loads(src), 'refused: ' + JSON.stringify(src));

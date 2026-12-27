@@ -168,7 +168,9 @@
       } catch (e) {
          return false;
       }
-      if (!/^https?:$/.test(url.protocol) || url.origin !== global.location.origin) return true;
+      // This server by host and port, whichever of http and https is written: a
+      // browser upgrades an http image on an https page, and it is then ours.
+      if (!/^https?:$/.test(url.protocol) || url.host !== global.location.host) return true;
       return MESSAGE_MEDIA_PATH_RE.test(url.pathname);
    }
 

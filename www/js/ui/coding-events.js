@@ -636,6 +636,10 @@
       if (p.summary) {
          const rep = elem('div', 'coding-report', p.summary);
          rep.setAttribute('dir', 'auto');
+         // A long report scrolls in its own box: reachable and scrollable by keyboard.
+         rep.tabIndex = 0;
+         rep.setAttribute('role', 'region');
+         rep.setAttribute('aria-label', "The agent's report");
          box.appendChild(rep);
       }
       const facts = elem('div', 'coding-facts');
