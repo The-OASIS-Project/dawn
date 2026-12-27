@@ -161,6 +161,12 @@
    const SVG_NS = 'http://www.w3.org/2000/svg';
    const SVG_OUTSIDE_URL_RE = /\\|url\(\s*(?!['"]?\s*#)/i;
 
+   // A URL's port, with http's and https's defaults as the same one.
+   function mediaPort(u) {
+      const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+      return port === '80' || port === '443' ? '' : port;
+   }
+
    function mayLoadMessageMedia(src) {
       let url;
       try {
@@ -168,9 +174,13 @@
       } catch (e) {
          return false;
       }
-      // This server by host and port, whichever of http and https is written: a
-      // browser upgrades an http image on an https page, and it is then ours.
-      if (!/^https?:$/.test(url.protocol) || url.host !== global.location.host) return true;
+      // This server by host name and port, whichever of http and https is
+      // written: a browser upgrades an http image on an https page, and it is
+      // then ours.  The two default ports count as one: the upgrade turns 80
+      // into 443, and http://host:443 writes a port the page's address omits.
+      if (!/^https?:$/.test(url.protocol)) return true;
+      const loc = global.location;
+      if (url.hostname !== loc.hostname || mediaPort(url) !== mediaPort(loc)) return true;
       return MESSAGE_MEDIA_PATH_RE.test(url.pathname);
    }
 

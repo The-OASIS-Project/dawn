@@ -37,7 +37,7 @@ const ORIGIN = 'https://dawn.local:3000';
 let hook = null;
 const ctx = {
    URL,
-   location: { href: ORIGIN + '/', origin: ORIGIN, host: 'dawn.local:3000' },
+   location: new URL(ORIGIN + '/'),
    marked: { Renderer: function () {} },
    DOMPurify: {
       addHook: (name, fn) => {
@@ -179,5 +179,24 @@ assert.deepStrictEqual(Object.keys(el.attrs), []);
 /* Outside a drawing the same words are only text in an attribute. */
 el = run('td', { title: 'url(/api/memory/export)' });
 assert.strictEqual(el.attrs.title, 'url(/api/memory/export)');
+
+/* A page on the default https port: http://host:443 keeps its port in the
+ * address though the page's has none, and is this server once upgraded; so are
+ * the other spellings of the two default ports.  Another port is another server. */
+ctx.location = new URL('https://dawn.example/');
+for (const src of [
+   'http://dawn.example:443/api/memory/export',
+   'http://dawn.example/api/memory/export',
+   'http://dawn.example:80/api/memory/export',
+   'https://dawn.example:443/api/memory/export',
+   'https://dawn.example/api/memory/export',
+   '/api/memory/export',
+]) {
+   assert.ok(!loads(src), 'refused on a default-port page: ' + src);
+}
+assert.ok(loads('http://dawn.example:8080/api/memory/export'));
+assert.ok(loads('https://other.example/api/memory/export'));
+assert.ok(loads('http://dawn.example:443' + IMAGE));
+assert.ok(loads(IMAGE));
 
 console.log('test_format_media_sources: OK');
