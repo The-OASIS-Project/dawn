@@ -443,6 +443,30 @@ static void test_search_follows_the_lineage(void) {
    free(out);
 }
 
+/* The continued conversation's strong match is ranked with the turn's, not
+ * crowded out by its weaker ones. */
+static void test_search_ranks_across_the_lineage(void) {
+   const int64_t parent = new_conv(alice);
+   const int64_t both = add(parent, alice, "user", "the keen atari plan");
+   const int64_t child = new_conv(alice);
+   char sql[128];
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
+            (long long)parent, (long long)child);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   for (int i = 0; i < 25; i++) {
+      add(child, alice, "user", "keen again");
+   }
+   s_turn_conv = child;
+   char *out = call("expand::query::keen atari");
+   char hit[64];
+   snprintf(hit, sizeof(hit), "#%lld (conversation %lld) ", (long long)both, (long long)parent);
+   const char *at = strstr(out, hit);
+   TEST_ASSERT_NOT_NULL(at);
+   TEST_ASSERT_EQUAL_PTR(strstr(out, "#"), at); /* first: it holds both words */
+   TEST_ASSERT_EQUAL_INT(20, count(out, " user: "));
+   free(out);
+}
+
 /* A voice session's messages are saved only when it goes idle: an empty
  * search says so. */
 static void test_voice_session_says_unsaved(void) {
@@ -570,6 +594,7 @@ int main(void) {
    RUN_TEST(test_search_finds_where_it_was_said);
    RUN_TEST(test_time_window);
    RUN_TEST(test_search_follows_the_lineage);
+   RUN_TEST(test_search_ranks_across_the_lineage);
    RUN_TEST(test_voice_session_says_unsaved);
    RUN_TEST(test_search_of_other_users_refused);
    RUN_TEST(test_snippet_cut_on_characters);

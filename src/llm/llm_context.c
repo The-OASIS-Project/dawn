@@ -1383,7 +1383,7 @@ static char *compact_with_llm(struct json_object *to_summarize,
                                               compact_cfg.model);
       /* The request at the conversation's measured density (no system prompt
        * or tools around it); unmeasured, as after a restart, at the densest. */
-      const float read = (float)(prompt_len / 4) * llm_compaction_density(who->cal);
+      const float read = (float)prompt_len / 4.0f * llm_compaction_density(who->cal);
       const int need = read >= (float)INT_MAX ? INT_MAX : (int)read;
       if (!llm_compaction_fits_window(need, window)) {
          OLOG_INFO("llm_context: the summary input (~%d tokens) doesn't fit the compaction "

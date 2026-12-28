@@ -484,17 +484,37 @@ static char *expand_ids(int64_t conv_id, int64_t start_id, int64_t end_id) {
 
 /* ---- Finding where something was said ---- */
 
+/* One hit's line as listed ("#id (conversation n) time role: ...snippet..."). */
+#define SEARCH_LINE_MAX (SEARCH_SNIPPET_BEFORE + SEARCH_SNIPPET_AFTER + EXPAND_TIME_MAX + 96)
+/* Conversations one search reads: the turn's and the one it continues. */
+#define SEARCH_MAX_CONVS 2
+
+/* A hit, ranked with those of the other conversation searched before the cut. */
 typedef struct {
-   char *buf;
-   size_t offset;
-   size_t capacity;
+   int64_t id;
+   int score; /* how many of the words it holds */
+   char line[SEARCH_LINE_MAX];
+} search_hit_t;
+
+typedef struct {
+   search_hit_t *hits;
    int count;
-   int64_t turn_conv;
+   int max;
    const tz_t *zone;
    const char *const *terms;
    int n_terms;
    bool outside_row;
 } search_ctx_t;
+
+/* The most words held first, then the newest (the order each read returns). */
+static int hit_order(const void *a, const void *b) {
+   const search_hit_t *x = a;
+   const search_hit_t *y = b;
+   if (x->score != y->score) {
+      return y->score - x->score;
+   }
+   return y->id > x->id ? 1 : (y->id < x->id ? -1 : 0);
+}
 
 /* Where in @p text the earliest of @p terms starts (ASCII case folded, as the
  * search matched), or 0. */
@@ -513,6 +533,9 @@ static size_t first_match(const char *text, const char *const *terms, int n_term
  * line, cut on whole characters. */
 static int search_hit_cb(const conversation_message_t *msg, void *ctx) {
    search_ctx_t *sc = (search_ctx_t *)ctx;
+   if (sc->count >= sc->max) {
+      return 1;
+   }
    const char *text = msg->content ? msg->content : "";
    const size_t len = strlen(text);
    const size_t at = first_match(text, sc->terms, sc->n_terms);
@@ -536,21 +559,21 @@ static int search_hit_cb(const conversation_message_t *msg, void *ctx) {
    format_time(sc->zone, msg->created_at, when);
    /* Every hit names its conversation: a read without one goes to the parent
     * of a continued conversation (expand_ids), not the one searched first. */
-   const int written = snprintf(sc->buf + sc->offset, sc->capacity - sc->offset,
-                                "#%lld (conversation %lld) %s %s: %s%s%s\n", (long long)msg->id,
-                                (long long)msg->conversation_id, when, msg->role,
-                                from > 0 ? "..." : "", snippet, to < len ? "..." : "");
-   if (written < 0 || (size_t)written >= sc->capacity - sc->offset) {
-      return 1; /* sized for SEARCH_MAX_HITS: not reached */
+   search_hit_t *hit = &sc->hits[sc->count++];
+   hit->id = msg->id;
+   hit->score = 0;
+   for (int i = 0; i < sc->n_terms; i++) {
+      hit->score += strcasestr(text, sc->terms[i]) != NULL;
    }
-   sc->offset += (size_t)written;
-   sc->count++;
+   snprintf(hit->line, sizeof(hit->line), "#%lld (conversation %lld) %s %s: %s%s%s\n",
+            (long long)msg->id, (long long)msg->conversation_id, when, msg->role,
+            from > 0 ? "..." : "", snippet, to < len ? "..." : "");
    /* A hit is a few lines of this conversation's own message, not the stored
     * page or email it may quote: outside text in it frames the whole result as
     * the conversation's (frame_result), never as the page's. */
    sc->outside_row = sc->outside_row || llm_third_party_present(text) != NULL ||
                      row_has_outside_marker(msg);
-   return sc->count >= SEARCH_MAX_HITS;
+   return 0;
 }
 
 /* @p query's words, lowercased (ASCII) in place, quotes around them dropped,
@@ -716,52 +739,47 @@ static char *locate(int64_t conv_id,
                                                             turn_conv);
       in_view_after = live > in_view_after ? live : in_view_after;
    }
+   /* Each conversation's best SEARCH_MAX_HITS, ranked together before the cut:
+    * a strong match in the one continued is never crowded out. */
+   search_hit_t *hits = calloc((size_t)SEARCH_MAX_HITS * SEARCH_MAX_CONVS, sizeof(*hits));
+   if (!hits) {
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
+   }
    search_ctx_t sc = {
-      .capacity = (size_t)SEARCH_MAX_HITS *
-                      (SEARCH_SNIPPET_BEFORE + SEARCH_SNIPPET_AFTER + EXPAND_TIME_MAX + 96) +
-                  SEARCH_QUERY_MAX + 512,
-      .turn_conv = turn_conv,
+      .hits = hits,
+      .max = SEARCH_MAX_HITS * SEARCH_MAX_CONVS,
       .zone = zone,
       .terms = terms,
       .n_terms = n_terms,
    };
-   sc.buf = malloc(sc.capacity);
-   if (!sc.buf) {
-      return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
-   }
-   const int header = snprintf(
-       sc.buf, sc.capacity, "Messages matching \"%s\" (the most matching first; times in %s)%s:\n",
-       shown, tz_name(zone), in_view_after > 0 ? ", from what the summaries replaced" : "");
-   sc.offset = header > 0 ? (size_t)header : 0;
-
-   int64_t searched[2];
+   int64_t searched[SEARCH_MAX_CONVS];
    int n_searched = 0;
-   for (int i = 0; i < n_convs && sc.count < SEARCH_MAX_HITS; i++) {
+   for (int i = 0; i < n_convs && i < SEARCH_MAX_CONVS; i++) {
       conv_search_t s = {
          .n_terms = n_terms,
          .start_id = start_id,
          .end_id = convs[i] == turn_conv && in_view_after > 0 ? in_view_after : end_id,
          .since = since,
          .until = until,
-         .limit = SEARCH_MAX_HITS - sc.count,
+         .limit = SEARCH_MAX_HITS,
          .include_private = private_readable(convs[i], turn_conv, user_id),
          .skip_tool = "context_expand",
       };
       memcpy(s.terms, terms, sizeof(s.terms));
       const int rc = conv_db_search_messages(convs[i], user_id, &s, search_hit_cb, &sc);
       if (rc == AUTH_DB_FORBIDDEN) {
-         free(sc.buf);
+         free(hits);
          return strdup(TOOL_RESULT_ERROR_MARK "Error: access denied to that conversation.");
       }
       if (rc != AUTH_DB_SUCCESS) {
-         free(sc.buf);
+         free(hits);
          return strdup(TOOL_RESULT_ERROR_MARK "Error: failed to search messages.");
       }
       searched[n_searched++] = convs[i];
    }
    OLOG_INFO("context_expand: search of %d term(s) found %d message(s)", n_terms, sc.count);
    if (sc.count == 0) {
-      free(sc.buf);
+      free(hits);
       char none[SEARCH_QUERY_MAX + 256];
       snprintf(none, sizeof(none), "No messages match \"%s\"%s.%s", shown,
                in_view_after > 0 ? " in what the summaries replaced (messages still in view "
@@ -770,12 +788,31 @@ static char *locate(int64_t conv_id,
                unsaved_note());
       return strdup(none);
    }
-   snprintf(sc.buf + sc.offset, sc.capacity - sc.offset,
-            "\nTo read one in context, expand a range around its ID (start_id/end_id, with "
-            "its conversation_id).%s",
-            unsaved_note());
+   qsort(hits, (size_t)sc.count, sizeof(*hits), hit_order);
+   const int shown_hits = sc.count < SEARCH_MAX_HITS ? sc.count : SEARCH_MAX_HITS;
+   const size_t capacity = (size_t)shown_hits * SEARCH_LINE_MAX + SEARCH_QUERY_MAX + 512;
+   char *buf = malloc(capacity);
+   if (!buf) {
+      free(hits);
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
+   }
+   int w = snprintf(buf, capacity,
+                    "Messages matching \"%s\" (the most matching first; times in %s)%s:\n", shown,
+                    tz_name(zone), in_view_after > 0 ? ", from what the summaries replaced" : "");
+   size_t off = w > 0 ? (size_t)w : 0;
+   for (int i = 0; i < shown_hits && off < capacity; i++) {
+      w = snprintf(buf + off, capacity - off, "%s", hits[i].line);
+      off += w > 0 ? (size_t)w : 0;
+   }
+   free(hits);
+   if (off < capacity) {
+      snprintf(buf + off, capacity - off,
+               "\nTo read one in context, expand a range around its ID (start_id/end_id, with "
+               "its conversation_id).%s",
+               unsaved_note());
+   }
    frame_result(NULL, sc.outside_row, searched, n_searched, user_id);
-   return sc.buf;
+   return buf;
 }
 
 static char *context_expand_callback(const char *action, char *value, int *should_respond) {
