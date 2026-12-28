@@ -36,6 +36,14 @@ struct json_object;
 
 #define LLM_CONTEXT_SUMMARY_TARGET_L3 150 /* Hard budget for L3 mechanical truncation */
 
+/* A normal summary's word budget: one word per this many estimated tokens of
+ * what it replaces (the estimate reads ~2x under a large model's real count,
+ * so ~1 word per 90 real tokens), within these bounds.  The most stays well
+ * under LLM_COMPACTION_SUMMARY_MAX's characters. */
+#define LLM_COMPACTION_TOKENS_PER_WORD 40
+#define LLM_COMPACTION_SUMMARY_WORDS_MIN 100
+#define LLM_COMPACTION_SUMMARY_WORDS_MAX 1500
+
 /* An image's share of the estimate: vision providers bill an image by its
  * pixel tiles, not its encoded size, so a flat, generous charge per image
  * (about 2000 tokens) beats scaling with base64 length. */
@@ -47,12 +55,18 @@ struct json_object;
  *        last always does
  */
 typedef enum {
-   LLM_COMPACT_NORMAL = 0,       /* An LLM summary, in prose (about 100 words) */
+   LLM_COMPACT_NORMAL = 0,       /* An LLM summary in sections, sized to what it replaces */
    LLM_COMPACT_AGGRESSIVE = 1,   /* An LLM summary, at most five bullets */
    LLM_COMPACT_DETERMINISTIC = 2 /* Mechanical: one short line per message, no LLM call */
 } llm_compaction_level_t;
 
 #define LLM_COMPACT_MAX_LEVEL LLM_COMPACT_DETERMINISTIC
+
+/**
+ * @brief A normal summary's word budget for a range estimated at
+ *        @p input_tokens (LLM_COMPACTION_TOKENS_PER_WORD, within the bounds)
+ */
+int llm_compaction_summary_words(int input_tokens);
 
 /**
  * @brief The tokens a compaction aims for: well under the hard threshold, so
@@ -75,11 +89,14 @@ int llm_compaction_estimate_range(struct json_object *history, int start_idx, in
 char *llm_compaction_deterministic(struct json_object *to_summarize, int token_budget);
 
 /**
- * @brief An LLM summary of @p to_summarize at @p level (normal or aggressive);
- *        heap (caller frees), or NULL when the call fails.
+ * @brief An LLM summary of @p to_summarize at @p level (normal or aggressive),
+ *        a normal one in at most @p words words (sized to the range's text,
+ *        reasoning left out; 0 for aggressive); heap
+ *        (caller frees), or NULL when the call fails.
  */
 typedef char *(*llm_compaction_summarize_fn)(struct json_object *to_summarize,
                                              llm_compaction_level_t level,
+                                             int words,
                                              void *ctx);
 
 /*

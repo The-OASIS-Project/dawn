@@ -403,12 +403,17 @@ static void test_drop_leading_results(void) {
 typedef struct {
    const char *reply[2]; /* per level; NULL = the call fails */
    int calls;
+   int words[2]; /* the word budget each level was given */
 } fake_summarizer_t;
 
-static char *fake_summarize(struct json_object *in, llm_compaction_level_t level, void *ctx) {
+static char *fake_summarize(struct json_object *in,
+                            llm_compaction_level_t level,
+                            int words,
+                            void *ctx) {
    (void)in;
    fake_summarizer_t *f = ctx;
    f->calls++;
+   f->words[level] = words;
    return f->reply[level] ? strdup(f->reply[level]) : NULL;
 }
 
@@ -444,6 +449,9 @@ static void test_summarize_falls_through_to_l3(void) {
    TEST_ASSERT_NOT_NULL(s);
    TEST_ASSERT_EQUAL_INT(LLM_COMPACT_DETERMINISTIC, level);
    TEST_ASSERT_EQUAL_INT(2, f.calls);
+   /* The normal summary is given its word budget, the aggressive one none. */
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, f.words[LLM_COMPACT_NORMAL]);
+   TEST_ASSERT_EQUAL_INT(0, f.words[LLM_COMPACT_AGGRESSIVE]);
    TEST_ASSERT_NOT_NULL(strstr(s, "garage"));
    free(s);
    json_object_put(h);
@@ -452,8 +460,12 @@ static void test_summarize_falls_through_to_l3(void) {
 /* A reply the user stopped reads as cut off at every level: the note after its
  * text for the summarizer, and on its role in the mechanical L3, whose snippet
  * is cut before a long reply's end. */
-static char *seen_input(struct json_object *in, llm_compaction_level_t level, void *ctx) {
+static char *seen_input(struct json_object *in,
+                        llm_compaction_level_t level,
+                        int words,
+                        void *ctx) {
    (void)level;
+   (void)words;
    free(*(char **)ctx);
    *(char **)ctx = strdup(json_object_to_json_string(in));
    return NULL;
@@ -574,6 +586,17 @@ static void test_a_density_above_average_still_meets_the_measured_count(void) {
    TEST_ASSERT_EQUAL_INT(500000, llm_compaction_estimate_budget(&zero, 500000));
 }
 
+/* A summary is sized to what it replaces, within bounds. */
+static void test_summary_words_follow_the_input(void) {
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, llm_compaction_summary_words(0));
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, llm_compaction_summary_words(2000));
+   TEST_ASSERT_EQUAL_INT(500, llm_compaction_summary_words(500 * LLM_COMPACTION_TOKENS_PER_WORD));
+   /* A 1M-window conversation's range (~224k estimated): the most. */
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MAX, llm_compaction_summary_words(224000));
+   /* The most, in characters, is far under what a summary may hold. */
+   TEST_ASSERT_TRUE(LLM_COMPACTION_SUMMARY_WORDS_MAX * 8 < LLM_COMPACTION_SUMMARY_MAX);
+}
+
 /* The question beside the history counts once: not when the history already
  * ends with it (every bare completion passes it both ways). */
 static void test_reply_input_counts_the_question_once(void) {
@@ -680,6 +703,7 @@ int main(void) {
    RUN_TEST(test_the_density_is_learned_from_growth);
    RUN_TEST(test_a_request_is_fixed_part_plus_density);
    RUN_TEST(test_a_density_above_average_still_meets_the_measured_count);
+   RUN_TEST(test_summary_words_follow_the_input);
    RUN_TEST(test_drop_leading_results);
    RUN_TEST(test_summarize_uses_a_fitting_l1);
    RUN_TEST(test_summarize_falls_through_to_l3);

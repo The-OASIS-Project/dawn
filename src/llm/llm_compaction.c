@@ -35,6 +35,14 @@
 #include "logging.h"
 #include "utils/string_utils.h"
 
+int llm_compaction_summary_words(int input_tokens) {
+   const int words = input_tokens / LLM_COMPACTION_TOKENS_PER_WORD;
+   if (words < LLM_COMPACTION_SUMMARY_WORDS_MIN) {
+      return LLM_COMPACTION_SUMMARY_WORDS_MIN;
+   }
+   return words > LLM_COMPACTION_SUMMARY_WORDS_MAX ? LLM_COMPACTION_SUMMARY_WORDS_MAX : words;
+}
+
 int llm_compaction_target_tokens(int context_size, float threshold) {
    if (threshold < 0.25f)
       threshold = 0.25f;
@@ -60,7 +68,11 @@ static bool is_image_part(struct json_object *part) {
    return type && (strcmp(type, "image_url") == 0 || strcmp(type, "image") == 0);
 }
 
-int llm_compaction_estimate_range(struct json_object *history, int start_idx, int end_idx) {
+/* llm_compaction_estimate_range(), with or without the reasoning turns replay. */
+static int estimate_range(struct json_object *history,
+                          int start_idx,
+                          int end_idx,
+                          bool with_reasoning) {
    if (!history || !json_object_is_type(history, json_type_array))
       return 0;
 
@@ -80,7 +92,9 @@ int llm_compaction_estimate_range(struct json_object *history, int start_idx, in
 
       /* Reasoning a turn replays (a Claude answer's thinking) counts toward
        * the next request's context too. */
-      total_chars += llm_turn_message_reasoning_chars(msg);
+      if (with_reasoning) {
+         total_chars += llm_turn_message_reasoning_chars(msg);
+      }
 
       if (json_object_object_get_ex(msg, "content", &content_obj)) {
          if (json_object_is_type(content_obj, json_type_string)) {
@@ -128,6 +142,10 @@ int llm_compaction_estimate_range(struct json_object *history, int start_idx, in
 
    size_t tokens = total_chars / 4;
    return (tokens > (size_t)INT_MAX) ? INT_MAX : (int)tokens;
+}
+
+int llm_compaction_estimate_range(struct json_object *history, int start_idx, int end_idx) {
+   return estimate_range(history, start_idx, end_idx, true);
 }
 
 
@@ -251,6 +269,8 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
    /* The input's own size, for the size gate below. */
    const int input_tokens = llm_compaction_estimate_range(
        to_summarize, 0, (int)json_object_array_length(to_summarize));
+   const int text_tokens = estimate_range(to_summarize, 0,
+                                          (int)json_object_array_length(to_summarize), false);
 
    char *summary = NULL;
    llm_compaction_level_t level = LLM_COMPACT_NORMAL;
@@ -261,7 +281,10 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
       if (level == LLM_COMPACT_DETERMINISTIC) {
          summary = llm_compaction_deterministic(to_summarize, LLM_CONTEXT_SUMMARY_TARGET_L3);
       } else if (summarize) {
-         summary = summarize(to_summarize, level, ctx);
+         /* Sized to the text the summarizer reads: reasoning never reaches it. */
+         const int words = level == LLM_COMPACT_NORMAL ? llm_compaction_summary_words(text_tokens)
+                                                       : 0;
+         summary = summarize(to_summarize, level, words, ctx);
       }
       if (summary) {
          /* Written from history that holds untrusted text: what imitates DAWN's

@@ -1297,6 +1297,7 @@ static bool build_compaction_config(llm_resolved_config_t *cfg) {
 
 static char *compact_with_llm(struct json_object *to_summarize,
                               llm_compaction_level_t level,
+                              int words,
                               const session_llm_config_t *config) {
    /* The summarizer never sees reasoning a vendor issued for itself: with no
     * stripped copy there is no summary. */
@@ -1332,8 +1333,14 @@ static char *compact_with_llm(struct json_object *to_summarize,
    for (size_t i = 0; i < sizeof(nonce_bytes); i++) {
       snprintf(nonce + 2 * i, 3, "%02x", nonce_bytes[i]);
    }
-   const char *prefix = (level == LLM_COMPACT_AGGRESSIVE) ? COMPACTION_PROMPT_L2
-                                                          : COMPACTION_PROMPT_L1;
+   /* A normal summary in the words the core gave it; an aggressive one is five
+    * bullets whatever the input. */
+   char prefix[sizeof(COMPACTION_PROMPT_L1) + 16];
+   if (level == LLM_COMPACT_AGGRESSIVE) {
+      safe_strscpy(prefix, COMPACTION_PROMPT_L2);
+   } else {
+      snprintf(prefix, sizeof(prefix), COMPACTION_PROMPT_L1, words);
+   }
    const size_t prompt_len = strlen(prefix) + json_len + 2 * (sizeof(nonce) + 40) + 1;
    char *prompt = malloc(prompt_len);
    if (!prompt) {
@@ -1392,8 +1399,9 @@ static char *compact_with_llm(struct json_object *to_summarize,
 /* The summarizer's call (llm_compaction_summarize_fn); @p ctx is its config. */
 static char *compact_with_llm_cb(struct json_object *to_summarize,
                                  llm_compaction_level_t level,
+                                 int words,
                                  void *ctx) {
-   return compact_with_llm(to_summarize, level, ctx);
+   return compact_with_llm(to_summarize, level, words, ctx);
 }
 
 char *llm_context_summarize(struct json_object *to_summarize,
