@@ -92,7 +92,9 @@ typedef char *(*llm_compaction_summarize_fn)(struct json_object *to_summarize,
  *
  * The factor is learned per model from the growth between two requests of one
  * conversation (the fixed part cancels out), the fixed part per conversation
- * from its last request.
+ * from its last request.  The line always meets that request's measured count:
+ * when the factor would put the fixed part below zero, the history is read at
+ * that request's own average density instead (llm_compaction.c).
  */
 #define LLM_COMPACTION_FACTOR_MIN 0.5f
 #define LLM_COMPACTION_FACTOR_MAX 4.0f

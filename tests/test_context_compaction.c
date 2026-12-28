@@ -530,6 +530,50 @@ static void test_a_request_is_fixed_part_plus_density(void) {
    TEST_ASSERT_EQUAL_INT(40000, llm_compaction_calibrated_tokens(NULL, 40000));
 }
 
+/* A density above the history's average (it is a rate of growth) would put the
+ * fixed part below zero.  The line then meets the measured request through no
+ * history at no tokens, not the density times the whole estimate.  (The numbers
+ * are a real conversation's: 543,803 tokens measured, then read as 953,344 by
+ * the density alone, which started a compaction at 54% of a 1M window.) */
+static void test_a_density_above_average_still_meets_the_measured_count(void) {
+   const llm_compaction_calibration_t cal = {
+      .known = true,
+      .last_prompt = 543803,
+      .last_estimate = 236000,
+      .last_factor = 4.0f,
+      .factor = 4.0f,
+   };
+   const int expect = (int)(543803.0 * 238336.0 / 236000.0); /* ~549,186 */
+   const int tokens = llm_compaction_calibrated_tokens(&cal, 238336);
+   TEST_ASSERT_INT_WITHIN(2, expect, tokens);
+   TEST_ASSERT_TRUE(tokens < 600000); /* under a 60% threshold of 1M */
+   TEST_ASSERT_INT_WITHIN(2, 236000, llm_compaction_estimate_budget(&cal, 543803));
+   TEST_ASSERT_INT_WITHIN(2, 238336, llm_compaction_estimate_budget(&cal, tokens));
+
+   /* Right after a compaction the history estimates far lower: read in
+    * proportion, never below zero. */
+   const int after = llm_compaction_calibrated_tokens(&cal, 14000);
+   TEST_ASSERT_INT_WITHIN(2, (int)(543803.0 * 14000.0 / 236000.0), after);
+
+   /* Where the two readings meet (a fixed part of exactly zero) they agree. */
+   llm_compaction_calibration_t edge = cal;
+   edge.last_prompt = 4 * 236000;
+   TEST_ASSERT_INT_WITHIN(2, 4 * 238336, llm_compaction_calibrated_tokens(&edge, 238336));
+   edge.last_prompt = 4 * 236000 - 4; /* just below: the average reading */
+   TEST_ASSERT_INT_WITHIN(8, 4 * 238336, llm_compaction_calibrated_tokens(&edge, 238336));
+
+   /* Another model: the same reading, rescaled to its density. */
+   llm_compaction_calibration_t other = cal;
+   other.factor = 2.0f;
+   TEST_ASSERT_INT_WITHIN(2, expect / 2, llm_compaction_calibrated_tokens(&other, 238336));
+
+   /* A measured count of zero says nothing: the estimate as it is. */
+   llm_compaction_calibration_t zero = cal;
+   zero.last_prompt = 0;
+   TEST_ASSERT_EQUAL_INT(238336, llm_compaction_calibrated_tokens(&zero, 238336));
+   TEST_ASSERT_EQUAL_INT(500000, llm_compaction_estimate_budget(&zero, 500000));
+}
+
 /* The question beside the history counts once: not when the history already
  * ends with it (every bare completion passes it both ways). */
 static void test_reply_input_counts_the_question_once(void) {
@@ -635,6 +679,7 @@ int main(void) {
    RUN_TEST(test_compaction_range_cuts_at_an_envelope_question);
    RUN_TEST(test_the_density_is_learned_from_growth);
    RUN_TEST(test_a_request_is_fixed_part_plus_density);
+   RUN_TEST(test_a_density_above_average_still_meets_the_measured_count);
    RUN_TEST(test_drop_leading_results);
    RUN_TEST(test_summarize_uses_a_fitting_l1);
    RUN_TEST(test_summarize_falls_through_to_l3);

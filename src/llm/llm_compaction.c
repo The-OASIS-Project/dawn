@@ -345,21 +345,40 @@ float llm_compaction_factor_update(float factor, int samples, int d_prompt, int 
    return factor + LLM_COMPACTION_FACTOR_WEIGHT * (sample - factor);
 }
 
-/* The fixed part, as the last request's model read it, then as this one does. */
-static float fixed_part(const llm_compaction_calibration_t *cal) {
-   float fixed = (float)cal->last_prompt - cal->last_factor * (float)cal->last_estimate;
-   return fixed > 0.0f ? fixed * cal->factor / cal->last_factor : 0.0f;
+static bool usable(const llm_compaction_calibration_t *cal) {
+   return cal && cal->known && cal->last_prompt > 0 && cal->last_factor > 0.0f &&
+          cal->factor > 0.0f;
 }
 
-static bool usable(const llm_compaction_calibration_t *cal) {
-   return cal && cal->known && cal->last_factor > 0.0f && cal->factor > 0.0f;
+/* The line a request's size is read on (usable @p cal): through the last
+ * measured request, rescaled to this model.  Its fixed part is what that
+ * request held beyond its history at the density.  The density is a rate of
+ * growth and can run above the history's average reading; then that request's
+ * history alone would outweigh it (a fixed part below zero), and the line runs
+ * through no history at no tokens and the measured request instead, so it still
+ * meets the one count that is known. */
+static void calibration_line(const llm_compaction_calibration_t *cal, float *fixed, float *slope) {
+   const float rescale = cal->factor / cal->last_factor;
+   const float measured_fixed = (float)cal->last_prompt -
+                                cal->last_factor * (float)cal->last_estimate;
+   if (measured_fixed >= 0.0f) {
+      *fixed = measured_fixed * rescale;
+      *slope = cal->factor;
+   } else {
+      /* Below zero only with a history: last_estimate > 0. */
+      *fixed = 0.0f;
+      *slope = (float)cal->last_prompt / (float)cal->last_estimate * rescale;
+   }
 }
 
 int llm_compaction_calibrated_tokens(const llm_compaction_calibration_t *cal, int estimate) {
    if (!usable(cal)) {
       return estimate;
    }
-   const float tokens = fixed_part(cal) + cal->factor * (float)estimate;
+   float fixed = 0.0f;
+   float slope = 0.0f;
+   calibration_line(cal, &fixed, &slope);
+   const float tokens = fixed + slope * (float)estimate;
    return tokens > (float)INT_MAX ? INT_MAX : (int)tokens;
 }
 
@@ -414,6 +433,9 @@ int llm_compaction_estimate_budget(const llm_compaction_calibration_t *cal, int 
    if (!usable(cal)) {
       return tokens;
    }
-   const float room = ((float)tokens - fixed_part(cal)) / cal->factor;
+   float fixed = 0.0f;
+   float slope = 0.0f;
+   calibration_line(cal, &fixed, &slope);
+   const float room = ((float)tokens - fixed) / slope;
    return room > 0.0f ? (int)room : 0;
 }
