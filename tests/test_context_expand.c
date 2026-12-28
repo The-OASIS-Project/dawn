@@ -467,6 +467,40 @@ static void test_search_ranks_across_the_lineage(void) {
    free(out);
 }
 
+/* A time window over a continued conversation and its continuation: the
+ * older one is read, and the continuation's messages there are named. */
+static void test_time_window_names_the_continuation(void) {
+   const int64_t parent = new_conv(alice);
+   const int64_t child = new_conv(alice);
+   char sql[160];
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
+            (long long)parent, (long long)child);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   const time_t day = 1798761600; /* 2027-01-01 00:00 UTC */
+   const int64_t p = add(parent, alice, "user", "before the continuation");
+   const int64_t c = add(child, alice, "user", "after the continuation");
+   set_time(p, day + 3600);
+   set_time(c, day + 7200);
+   s_turn_conv = child;
+   char *out = call("expand::since::2027-01-01::until::2027-01-01");
+   TEST_ASSERT_NOT_NULL(strstr(out, "before the continuation"));
+   char note[96];
+   snprintf(note, sizeof(note), "Conversation %lld also has messages in that time, ids %lld-%lld",
+            (long long)child, (long long)c, (long long)c);
+   TEST_ASSERT_NOT_NULL(strstr(out, note));
+   free(out);
+
+   /* A private parent can't be read into its public continuation: the
+    * continuation's messages are. */
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET is_private = 1 WHERE id = %lld",
+            (long long)parent);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   out = call("expand::since::2027-01-01::until::2027-01-01");
+   TEST_ASSERT_NOT_NULL(strstr(out, "after the continuation"));
+   TEST_ASSERT_NULL(strstr(out, "before the continuation"));
+   free(out);
+}
+
 /* A voice session's messages are saved only when it goes idle: an empty
  * search says so. */
 static void test_voice_session_says_unsaved(void) {
@@ -595,6 +629,7 @@ int main(void) {
    RUN_TEST(test_time_window);
    RUN_TEST(test_search_follows_the_lineage);
    RUN_TEST(test_search_ranks_across_the_lineage);
+   RUN_TEST(test_time_window_names_the_continuation);
    RUN_TEST(test_voice_session_says_unsaved);
    RUN_TEST(test_search_of_other_users_refused);
    RUN_TEST(test_snippet_cut_on_characters);

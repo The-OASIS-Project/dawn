@@ -650,7 +650,8 @@ static int lineage(int64_t named, int64_t turn_conv, int user_id, int64_t convs[
 
 /* The messages of a time window, read as a range: the earliest conversation
  * of @p convs (the one continued comes before its continuation) with any
- * there. */
+ * there that may be read into this turn, and a line naming the other's when
+ * it has some too. */
 static char *expand_window(const int64_t *convs,
                            int n_convs,
                            int64_t start_id,
@@ -659,25 +660,48 @@ static char *expand_window(const int64_t *convs,
                            time_t until,
                            int user_id,
                            int64_t turn_conv) {
-   for (int i = n_convs - 1; i >= 0; i--) {
-      int64_t first = 0;
-      int64_t last = 0;
-      const int rc = conv_db_ids_in_window(convs[i], user_id, since, until, &first, &last);
+   int64_t first[SEARCH_MAX_CONVS] = { 0 };
+   int64_t last[SEARCH_MAX_CONVS] = { 0 };
+   for (int i = 0; i < n_convs && i < SEARCH_MAX_CONVS; i++) {
+      /* A private conversation outside this turn's lineage shows no rows
+       * (expand_range): never the window picked over one that would. */
+      bool is_private = false;
+      if (conv_db_is_private(convs[i], user_id, &is_private) == AUTH_DB_SUCCESS && is_private &&
+          !private_readable(convs[i], turn_conv, user_id)) {
+         continue;
+      }
+      const int rc = conv_db_ids_in_window(convs[i], user_id, since, until, &first[i], &last[i]);
       if (rc == AUTH_DB_FORBIDDEN) {
          return strdup(TOOL_RESULT_ERROR_MARK "Error: access denied to that conversation.");
       }
       if (rc != AUTH_DB_SUCCESS) {
          return strdup(TOOL_RESULT_ERROR_MARK "Error: failed to retrieve messages.");
       }
-      if (start_id > first) {
-         first = start_id;
+      first[i] = start_id > first[i] ? start_id : first[i];
+      last[i] = end_id > 0 && end_id < last[i] ? end_id : last[i];
+   }
+   for (int i = n_convs - 1; i >= 0; i--) {
+      if (i >= SEARCH_MAX_CONVS || first[i] <= 0 || last[i] < first[i]) {
+         continue;
       }
-      if (end_id > 0 && end_id < last) {
-         last = end_id;
+      char *read = expand_range(convs[i], first[i], last[i], user_id, turn_conv);
+      const int other = i - 1; /* the continuation, read after */
+      if (!read || other < 0 || first[other] <= 0 || last[other] < first[other]) {
+         return read;
       }
-      if (first > 0 && last >= first) {
-         return expand_range(convs[i], first, last, user_id, turn_conv);
+      char note[192];
+      const int n = snprintf(note, sizeof(note),
+                             "\n[Conversation %lld also has messages in that time, ids "
+                             "%lld-%lld: read them with its conversation_id.]",
+                             (long long)convs[other], (long long)first[other],
+                             (long long)last[other]);
+      const size_t len = strlen(read);
+      char *both = n > 0 ? realloc(read, len + (size_t)n + 1) : NULL;
+      if (!both) {
+         return read;
       }
+      memcpy(both + len, note, (size_t)n + 1);
+      return both;
    }
    char none[256];
    snprintf(none, sizeof(none), "No messages in that time.%s", unsaved_note());
