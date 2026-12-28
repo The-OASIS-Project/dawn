@@ -679,8 +679,81 @@ static void test_reply_room_holds_the_ceiling_to_the_window(void) {
    TEST_ASSERT_EQUAL_INT(128000, llm_compaction_reply_room(128000, 0, 900000));
 }
 
+/* Whether @p msg has a summary part. */
+static bool has_summary_part(struct json_object *msg) {
+   struct json_object *content = NULL;
+   if (!json_object_object_get_ex(msg, "content", &content) ||
+       !json_object_is_type(content, json_type_array)) {
+      return false;
+   }
+   for (size_t i = 0; i < json_object_array_length(content); i++) {
+      if (llm_history_kind_of(json_object_array_get_idx(content, i)) == MESSAGE_KIND_SUMMARY) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/* The summarizer's input: the earlier summary once, first; the range's
+ * messages without their own summary part or a tool change; the history as
+ * it was. */
+static void test_compaction_input_gives_the_earlier_summary_first(void) {
+   struct json_object *h = json_object_new_array();
+   json_object_array_add(h, make_msg("system", "s"));
+   json_object_array_add(h, with_id(make_msg("user", "q1"), 10));
+   json_object_array_add(h, with_id(make_msg("assistant", "a1"), 11));
+   struct json_object *change = with_id(make_msg("system", "tools"), 12);
+   json_object_object_add(change, "_kind", json_object_new_string("tool_change"));
+   json_object_array_add(h, change);
+   json_object_array_add(h, with_id(make_msg("user", "q2"), 13));
+   json_object_array_add(h, with_id(make_msg("assistant", "a2"), 14));
+   TEST_ASSERT_EQUAL_INT(1, llm_history_attach_summary(h, 1, "old summary", NULL));
+
+   struct json_object *in = llm_compaction_input(h, 1, 5, "EARLIER");
+   TEST_ASSERT_NOT_NULL(in);
+   TEST_ASSERT_EQUAL_INT(4, (int)json_object_array_length(in));
+   struct json_object *first = json_object_array_get_idx(in, 0);
+   TEST_ASSERT_EQUAL_STRING("user", json_object_get_string(json_object_object_get(first, "role")));
+   TEST_ASSERT_EQUAL_STRING("EARLIER",
+                            json_object_get_string(json_object_object_get(first, "content")));
+   TEST_ASSERT_FALSE(has_summary_part(json_object_array_get_idx(in, 1)));
+   TEST_ASSERT_EQUAL_INT64(13, llm_compaction_row_id(json_object_array_get_idx(in, 3)));
+   TEST_ASSERT_TRUE(has_summary_part(json_object_array_get_idx(h, 1)));
+   json_object_put(in);
+
+   /* No earlier summary: the range alone. */
+   in = llm_compaction_input(h, 4, 6, NULL);
+   TEST_ASSERT_EQUAL_INT(2, (int)json_object_array_length(in));
+   TEST_ASSERT_EQUAL_INT64(13, llm_compaction_row_id(json_object_array_get_idx(in, 0)));
+   json_object_put(in);
+   json_object_put(h);
+}
+
+/* A stored node's rows found in a reloaded history, by id. */
+static void test_rows_span_finds_a_nodes_rows(void) {
+   struct json_object *h = json_object_new_array();
+   json_object_array_add(h, make_msg("system", "s"));
+   json_object_array_add(h, with_id(make_msg("user", "q1"), 10));
+   json_object_array_add(h, with_id(make_msg("assistant", "a1"), 11));
+   json_object_array_add(h, with_id(make_msg("user", "q2"), 13));
+   json_object_array_add(h, with_id(make_msg("assistant", "a2"), 14));
+   int start = 0;
+   int end = 0;
+   TEST_ASSERT_TRUE(llm_compaction_rows_span(h, 10, 11, &start, &end));
+   TEST_ASSERT_EQUAL_INT(1, start);
+   TEST_ASSERT_EQUAL_INT(3, end);
+   /* A range whose ends were folded away still finds what is in it. */
+   TEST_ASSERT_TRUE(llm_compaction_rows_span(h, 12, 20, &start, &end));
+   TEST_ASSERT_EQUAL_INT(3, start);
+   TEST_ASSERT_EQUAL_INT(5, end);
+   TEST_ASSERT_FALSE(llm_compaction_rows_span(h, 20, 30, &start, &end));
+   json_object_put(h);
+}
+
 int main(void) {
    UNITY_BEGIN();
+   RUN_TEST(test_compaction_input_gives_the_earlier_summary_first);
+   RUN_TEST(test_rows_span_finds_a_nodes_rows);
    RUN_TEST(test_compact_deterministic_basic);
    RUN_TEST(test_reply_room_holds_the_ceiling_to_the_window);
    RUN_TEST(test_reply_input_counts_the_question_once);

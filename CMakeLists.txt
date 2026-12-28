@@ -1178,6 +1178,7 @@ if(ENABLE_AUTH)
         src/auth/admin_socket_youtube.c
         src/auth/admin_socket_cache.c
         src/auth/admin_socket_llm.c
+        src/auth/admin_socket_resummarize.c
         src/auth/auth_db_session.c
         src/auth/auth_db_rate_limit.c
         src/auth/auth_db_audit.c

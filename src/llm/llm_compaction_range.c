@@ -121,6 +121,80 @@ int64_t llm_compaction_row_id(struct json_object *msg) {
    return id > 0 ? id : 0;
 }
 
+/* @p msg for the summarizer: its earlier summary left out (the summary is
+ * given once, first).  NULL when out of memory. */
+static struct json_object *input_copy(struct json_object *msg) {
+   struct json_object *copy = NULL;
+   if (json_object_deep_copy(msg, &copy, NULL) != 0 || !copy) {
+      return NULL;
+   }
+   struct json_object *content = NULL;
+   if (json_object_object_get_ex(copy, "content", &content) &&
+       json_object_is_type(content, json_type_array)) {
+      for (int i = (int)json_object_array_length(content) - 1; i >= 0; i--) {
+         if (llm_history_kind_of(json_object_array_get_idx(content, i)) == MESSAGE_KIND_SUMMARY) {
+            json_object_array_del_idx(content, (size_t)i, 1);
+         }
+      }
+   }
+   return copy;
+}
+
+struct json_object *llm_compaction_input(struct json_object *history,
+                                         int start_idx,
+                                         int end_idx,
+                                         const char *earlier) {
+   struct json_object *input = json_object_new_array();
+   if (!input) {
+      return NULL;
+   }
+   if (earlier) {
+      struct json_object *m = json_object_new_object();
+      if (!m) {
+         json_object_put(input);
+         return NULL;
+      }
+      json_object_object_add(m, "role", json_object_new_string("user"));
+      json_object_object_add(m, "content", json_object_new_string(earlier));
+      json_object_array_add(input, m);
+   }
+   for (int i = start_idx; i < end_idx; i++) {
+      struct json_object *msg = json_object_array_get_idx(history, i);
+      /* A tool-set change isn't conversation to summarize (and an MCP
+       * server's text has no business in a summary). */
+      if (llm_history_kind_of(msg) == MESSAGE_KIND_TOOL_CHANGE) {
+         continue;
+      }
+      struct json_object *copy = input_copy(msg);
+      if (!copy) {
+         json_object_put(input);
+         return NULL;
+      }
+      json_object_array_add(input, copy);
+   }
+   return input;
+}
+
+bool llm_compaction_rows_span(struct json_object *history,
+                              int64_t first_id,
+                              int64_t last_id,
+                              int *start_out,
+                              int *end_out) {
+   const int len = history ? (int)json_object_array_length(history) : 0;
+   int start = -1;
+   int end = -1;
+   for (int i = 0; i < len; i++) {
+      const int64_t id = llm_compaction_row_id(json_object_array_get_idx(history, i));
+      if (id >= first_id && id <= last_id && id > 0) {
+         start = start < 0 ? i : start;
+         end = i + 1;
+      }
+   }
+   *start_out = start;
+   *end_out = end;
+   return start >= 0;
+}
+
 void llm_compaction_summary_ids(struct json_object *history,
                                 int start_idx,
                                 int end_idx,

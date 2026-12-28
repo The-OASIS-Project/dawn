@@ -2503,6 +2503,14 @@ dawn_add_unit_test(test_conv_db_kind_prefix
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# A compacted conversation's summaries rebuilt: all together or none, the
+# owner's, while its watermark stands, its own nodes only.
+dawn_add_unit_test(test_conv_db_resummarize
+   SOURCES test_conv_db_resummarize.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
 # Images a tool returns (real auth_db, real image store): stored unbound and
 # owner-only, bound with their tool row, reclaimed otherwise, reloaded as the
 # live turn built them, saved by a voice save, deleted with their conversation.

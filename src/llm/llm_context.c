@@ -1295,10 +1295,18 @@ static bool build_compaction_config(llm_resolved_config_t *cfg) {
    return true;
 }
 
+/* Who summarizes: @p config's model, or the dedicated compaction provider when
+ * one is set and @p own_model is false. */
+typedef struct {
+   const session_llm_config_t *config;
+   bool own_model;
+} summarizer_t;
+
 static char *compact_with_llm(struct json_object *to_summarize,
                               llm_compaction_level_t level,
                               int words,
-                              const session_llm_config_t *config) {
+                              const summarizer_t *who) {
+   const session_llm_config_t *config = who->config;
    /* The summarizer never sees reasoning a vendor issued for itself: with no
     * stripped copy there is no summary. */
    struct json_object *clean = llm_history_strip_internal(to_summarize);
@@ -1364,7 +1372,7 @@ static char *compact_with_llm(struct json_object *to_summarize,
     * own model (the session's, or the one it switched from); tools off, no
     * thinking, the summary timeout. */
    llm_resolved_config_t compact_cfg;
-   bool dedicated = build_compaction_config(&compact_cfg);
+   bool dedicated = !who->own_model && build_compaction_config(&compact_cfg);
    if (!dedicated) {
       if (!config || llm_resolve_config(config, &compact_cfg) != 0) {
          OLOG_ERROR("llm_context: no model to summarize with");
@@ -1396,12 +1404,33 @@ static char *compact_with_llm(struct json_object *to_summarize,
    return summary;
 }
 
-/* The summarizer's call (llm_compaction_summarize_fn); @p ctx is its config. */
+/* The summarizer's call (llm_compaction_summarize_fn); @p ctx is a summarizer_t. */
 static char *compact_with_llm_cb(struct json_object *to_summarize,
                                  llm_compaction_level_t level,
                                  int words,
                                  void *ctx) {
    return compact_with_llm(to_summarize, level, words, ctx);
+}
+
+static char *summarize_with(struct json_object *to_summarize,
+                            int kept_tokens,
+                            int window_tokens,
+                            const llm_compaction_calibration_t *cal,
+                            const char *tag,
+                            const summarizer_t *who,
+                            const atomic_bool *cancel,
+                            llm_compaction_level_t *level_out) {
+   int window = window_tokens;
+   llm_resolved_config_t resolved;
+   if (window <= 0 && who->config && llm_resolve_config(who->config, &resolved) == 0) {
+      window = llm_context_get_size(resolved.type, resolved.cloud_provider, resolved.model);
+   }
+   /* The target in the history estimate's units: what the model's window has
+    * room for once the fixed part is in, at its density. */
+   const int target_tokens = llm_compaction_estimate_budget(
+       cal, llm_compaction_target_tokens(window, llm_context_hard_threshold()));
+   return llm_compaction_summarize(to_summarize, kept_tokens, target_tokens, tag,
+                                   compact_with_llm_cb, (void *)who, cancel, level_out);
 }
 
 char *llm_context_summarize(struct json_object *to_summarize,
@@ -1412,17 +1441,18 @@ char *llm_context_summarize(struct json_object *to_summarize,
                             const session_llm_config_t *config,
                             const atomic_bool *cancel,
                             llm_compaction_level_t *level_out) {
-   int window = window_tokens;
-   llm_resolved_config_t resolved;
-   if (window <= 0 && config && llm_resolve_config(config, &resolved) == 0) {
-      window = llm_context_get_size(resolved.type, resolved.cloud_provider, resolved.model);
-   }
-   /* The target in the history estimate's units: what the model's window has
-    * room for once the fixed part is in, at its density. */
-   const int target_tokens = llm_compaction_estimate_budget(
-       cal, llm_compaction_target_tokens(window, llm_context_hard_threshold()));
-   return llm_compaction_summarize(to_summarize, kept_tokens, target_tokens, tag,
-                                   compact_with_llm_cb, (void *)config, cancel, level_out);
+   const summarizer_t who = { .config = config, .own_model = false };
+   return summarize_with(to_summarize, kept_tokens, window_tokens, cal, tag, &who, cancel,
+                         level_out);
+}
+
+char *llm_context_resummarize(struct json_object *to_summarize,
+                              const char *tag,
+                              const session_llm_config_t *config,
+                              const atomic_bool *cancel,
+                              llm_compaction_level_t *level_out) {
+   const summarizer_t who = { .config = config, .own_model = true };
+   return summarize_with(to_summarize, 0, 0, NULL, tag, &who, cancel, level_out);
 }
 
 /* =============================================================================

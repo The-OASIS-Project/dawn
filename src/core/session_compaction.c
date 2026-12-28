@@ -169,25 +169,6 @@ static const char *summary_part_text(struct json_object *msg) {
    return NULL;
 }
 
-/* @p msg for the summarizer: its reasoning, images and earlier summary left out
- * (the summary is given once, first).  NULL when out of memory. */
-static struct json_object *input_copy(struct json_object *msg) {
-   struct json_object *copy = NULL;
-   if (json_object_deep_copy(msg, &copy, NULL) != 0 || !copy) {
-      return NULL;
-   }
-   struct json_object *content = NULL;
-   if (json_object_object_get_ex(copy, "content", &content) &&
-       json_object_is_type(content, json_type_array)) {
-      for (int i = (int)json_object_array_length(content) - 1; i >= 0; i--) {
-         if (llm_history_kind_of(json_object_array_get_idx(content, i)) == MESSAGE_KIND_SUMMARY) {
-            json_object_array_del_idx(content, (size_t)i, 1);
-         }
-      }
-   }
-   return copy;
-}
-
 /* Caller holds history_mutex.  Release the range's refs. */
 static void clear_range_locked(session_t *session) {
    session_compaction_t *c = &session->compaction;
@@ -308,32 +289,13 @@ static bool plan_locked(session_t *session, struct json_object *hist, compaction
    }
    c->images_stalled = false;
 
-   struct json_object *input = json_object_new_array();
+   /* What an earlier compaction summarized is in the summary this range opens
+    * with: the new one covers it too.  A tool-set change's definitions are
+    * appended again at the seam that applies this (prefix_tools.h). */
+   struct json_object *input = llm_compaction_input(
+       hist, start, end, summary_part_text(json_object_array_get_idx(hist, start)));
    if (!input) {
       return false;
-   }
-   /* What an earlier compaction summarized is in the summary this range opens
-    * with: the new one covers it too. */
-   const char *earlier = summary_part_text(json_object_array_get_idx(hist, start));
-   if (earlier) {
-      struct json_object *m = json_object_new_object();
-      json_object_object_add(m, "role", json_object_new_string("user"));
-      json_object_object_add(m, "content", json_object_new_string(earlier));
-      json_object_array_add(input, m);
-   }
-   for (int i = start; i < end; i++) {
-      /* A tool-set change isn't conversation to summarize (and an MCP
-       * server's text has no business in a summary): the definitions it holds
-       * are appended again at the seam that applies this (prefix_tools.h). */
-      if (llm_history_kind_of(json_object_array_get_idx(hist, i)) == MESSAGE_KIND_TOOL_CHANGE) {
-         continue;
-      }
-      struct json_object *copy = input_copy(json_object_array_get_idx(hist, i));
-      if (!copy) {
-         json_object_put(input);
-         return false;
-      }
-      json_object_array_add(input, copy);
    }
    run->input = input;
    run->kept_tokens = llm_compaction_estimate_range(hist, 0, start) +

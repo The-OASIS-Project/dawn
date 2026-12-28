@@ -85,6 +85,9 @@ static void print_usage(const char *prog) {
    fprintf(stderr, "    --archived, -a                  Include archived conversations\n");
    fprintf(stderr, "  conv show <id>                    Show conversation messages\n");
    fprintf(stderr, "  conv delete <id>                  Delete a conversation\n");
+   fprintf(stderr, "  conv resummarize <id>             Rebuild a compacted conversation's\n"
+                   "                                    summaries with its own model (other\n"
+                   "                                    admin commands wait until it ends)\n");
    fprintf(stderr, "\n");
    fprintf(stderr, "Music Database:\n");
    fprintf(stderr, "  music stats                       Show music database statistics\n");
@@ -1181,6 +1184,42 @@ static int cmd_conv_delete(int64_t conv_id, int skip_confirm) {
    return 0;
 }
 
+static int cmd_conv_resummarize(int64_t conv_id) {
+   char admin_user[64] = { 0 };
+   char admin_pass[PASSWORD_MAX_LENGTH] = { 0 };
+   printf("Admin authentication required to rebuild conversation %lld's summaries\n\n",
+          (long long)conv_id);
+   if (prompt_input("Admin username: ", admin_user, sizeof(admin_user)) != 0 ||
+       prompt_password("Admin password: ", admin_pass, sizeof(admin_pass)) != 0) {
+      fprintf(stderr, "Error: Failed to read admin credentials\n");
+      secure_clear(admin_pass, sizeof(admin_pass));
+      return 1;
+   }
+   int fd = admin_client_connect();
+   if (fd < 0) {
+      secure_clear(admin_pass, sizeof(admin_pass));
+      return 1;
+   }
+   printf("Rebuilding (one model call per summary; this can take minutes, and other admin "
+          "commands wait for it)...\n");
+   fflush(stdout);
+   char response[ADMIN_MSG_CONTENT_MAX + 1] = "";
+   admin_resp_code_t resp = admin_client_conv_resummarize(fd, admin_user, admin_pass, conv_id,
+                                                          response, sizeof(response));
+   secure_clear(admin_pass, sizeof(admin_pass));
+   admin_client_disconnect(fd);
+   if (response[0]) {
+      printf("%s", response);
+   }
+   if (resp != ADMIN_RESP_SUCCESS) {
+      if (!response[0]) {
+         fprintf(stderr, "Error: %s\n", admin_resp_strerror(resp));
+      }
+      return 1;
+   }
+   return 0;
+}
+
 /* =============================================================================
  * Music Commands
  * =============================================================================
@@ -1821,10 +1860,10 @@ int main(int argc, char *argv[]) {
    }
 
    /* Conversation commands */
-   if (strcmp(cmd, "conv") == 0) {
+   if (strcmp(cmd, "conv") == 0 || strcmp(cmd, "conversation") == 0) {
       if (argc < 3) {
          fprintf(stderr, "Error: Missing conv subcommand\n");
-         fprintf(stderr, "Usage: %s conv <list|show|delete>\n", argv[0]);
+         fprintf(stderr, "Usage: %s conv <list|show|delete|resummarize>\n", argv[0]);
          return 1;
       }
 
@@ -1889,9 +1928,19 @@ int main(int argc, char *argv[]) {
 
          return cmd_conv_delete(conv_id, skip_confirm);
 
+      } else if (strcmp(subcmd, "resummarize") == 0) {
+         char *endptr = NULL;
+         errno = 0;
+         const int64_t conv_id = argc == 4 ? strtoll(argv[3], &endptr, 10) : 0;
+         if (argc != 4 || errno != 0 || endptr == argv[3] || *endptr != '\0' || conv_id <= 0) {
+            fprintf(stderr, "Usage: %s conv resummarize <id>\n", argv[0]);
+            return 1;
+         }
+         return cmd_conv_resummarize(conv_id);
+
       } else {
          fprintf(stderr, "Error: Unknown conv subcommand: %s\n", subcmd);
-         fprintf(stderr, "Available: list, show, delete\n");
+         fprintf(stderr, "Available: list, show, delete, resummarize\n");
          return 1;
       }
    }

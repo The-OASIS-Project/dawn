@@ -294,6 +294,17 @@ static void rebuild_history(session_t *session,
              v->known ? "changed elsewhere" : "its state unknown", n);
 }
 
+void session_forget_history_point(session_t *session, int64_t conv_id) {
+   if (!session || conv_id <= 0) {
+      return;
+   }
+   pthread_mutex_lock(&session->history_mutex);
+   if (session->history_sync_conv == conv_id) {
+      session->history_sync_conv = 0;
+   }
+   pthread_mutex_unlock(&session->history_mutex);
+}
+
 void session_catch_up(session_t *session, int64_t conv_id, int user_id) {
    if (!session || conv_id <= 0 || user_id <= 0 || !session_history_loader_get() ||
        !atomic_load(&s_tail_loader)) {
