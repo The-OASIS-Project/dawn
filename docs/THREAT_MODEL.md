@@ -266,6 +266,14 @@ session.
 - **The WebSocket-upgrade Origin check is the real gate** (`webui_is_same_origin_request()`).
   Cross-origin and `null` origins are rejected before authentication; native clients that send no
   Origin (satellites, CLI) and bare-host origins (Pi satellites) are allowed.
+- **Logout answers only `POST`.** An image in a shown message loads its URL with a `GET` that
+  carries the cookie and no `Origin`, and its `Referer` can be absent, which the check
+  above allows; any other method on `/api/auth/logout` gets `405`.
+- **Rendered messages load media from DAWN only out of the image store.** The WebUI's sanitizer
+  hook (`www/js/ui/format.js`) drops any same-origin image, video, poster or background source
+  whose resolved path isn't `/api/images/<id>`, so outside text in a message can't make the
+  browser call another `GET` route (`/api/memory/export`, say) on render; a link still takes a
+  click. Other origins are refused by the CSP's `img-src`/`media-src 'self'`.
 - **`[webui] allowed_origins`** lists separately hosted front-ends; anything else on another
   origin fails with `CSRF: Origin mismatch`.
 

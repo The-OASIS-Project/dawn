@@ -489,8 +489,9 @@ void test_estimate_cloud_model_rates(void) {
       const char *model;
       double multiple;
    } gpt6[] = {
-      { "gpt-6-astra", 10.0 }, { "gpt-6-cyber", 20.0 },  { "gpt-6-sol", 2.0 },
-      { "gpt-6.1-sol", 2.0 },  { "gpt-6.1-terra", 1.0 }, { "gpt-6-luna", 0.1 },
+      { "gpt-6-astra", 10.0 },  { "gpt-6-cyber", 20.0 },  { "gpt-6-sol", 2.0 },
+      { "gpt-6.1-sol", 2.0 },   { "gpt-6.1-terra", 1.0 }, { "gpt-6-luna", 0.1 },
+      { "gpt-6.3-astra", 8.0 },
    };
    for (size_t i = 0; i < sizeof(gpt6) / sizeof(gpt6[0]); i++) {
       TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(haiku * 0.001, haiku * gpt6[i].multiple,

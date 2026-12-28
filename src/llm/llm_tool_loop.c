@@ -39,6 +39,7 @@
 #include "core/llm_response_finalize.h"
 #include "core/session_manager.h"
 #include "core/session_stop.h"
+#include "core/text_filter.h"
 #include "core/tool_result_store.h"
 #include "llm/llm_cache_monitor.h"
 #include "llm/llm_claude.h"
@@ -368,13 +369,16 @@ static int call_provider(const llm_tool_loop_params_t *params,
    return rc;
 }
 
-/* Whether @p text has anything to show: a reply of whitespace alone is no
- * reply (it finalizes to nothing). */
+/* Whether @p text has anything to show before a turn's end: a reply of
+ * whitespace alone, or a local model's bare end-of-turn marker, is no reply (it
+ * finalizes to nothing).  Only what comes before the first marker counts, as the
+ * finalize strip keeps only that from a local model. */
 static bool has_words(const char *text) {
    if (text == NULL) {
       return false;
    }
-   for (const char *c = text; *c; c++) {
+   const char *end = strstr(text, END_OF_TURN_TAG);
+   for (const char *c = text; *c && (end == NULL || c < end); c++) {
       if (!isspace((unsigned char)*c)) {
          return true;
       }

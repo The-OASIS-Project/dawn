@@ -72,6 +72,11 @@
 #define CP_BODY_REFS_MAX 20   /* mentions, and issues a merge closes, named in a preview */
 #define CP_MENTION_MAX 80     /* "@owner/team": longer than any GitHub handle */
 #define CP_ISSUE_REF_MAX 120  /* "owner/repo#N" */
+/* A description the model is shown whole: its own, read back as it will be sent,
+ * and an open pull request's on GitHub it rebuilds an edit from.  Longer ones are
+ * excerpts (the viewer's publish panel shows and edits them whole); this is the
+ * old most a description could be, so any real one is shown whole. */
+#define CP_DESC_SHOWN CODING_PR_DESC_OLD_MAX
 /* 'coding job #N ("name")': the name plus 12 + 20 digits + 4 + NUL. */
 #define CP_LABEL_MAX (CONV_TITLE_MAX + 40)
 
@@ -92,7 +97,7 @@ typedef struct {
    bool gone; /* close: the gateway has no record of the task (its state was lost) */
    char body_sha[CODING_SHA256_LEN + 1];   /* publish: the description shown ("" if unknown) */
    char pr_title[CODING_PR_TITLE_MAX + 1]; /* publish: the user's own ("": the agent's) */
-   char pr_desc[CODING_PR_DESC_MAX + 1];   /* publish: the user's own ("": the agent's) */
+   char *pr_desc;  /* publish: the user's own, owned (NULL: the agent's; see cp_release) */
    bool edit_open; /* publish: that text replaces the job's open pull request's */
    bool text_only; /* publish (edit_open): nothing new to push, only that text changes */
    char replaces_sha[CODING_SHA256_LEN + 1]; /* edit_open: the description it replaces */
@@ -100,6 +105,15 @@ typedef struct {
 } cp_pending_t;
 
 PENDING_ITEM_CHECK(cp_pending_t);
+
+/* A staged item's description: freed wherever its slot is cleared without
+ * being taken (expired, replaced, dropped by a click). */
+static void cp_release(pending_slot_t *slot) {
+   cp_pending_t *p = (cp_pending_t *)slot;
+   free(p->pr_desc);
+   p->pr_desc = NULL;
+}
+
 _Static_assert(CP_CONFIRM_TURNS <= TURN_ORIGIN_UNASKED_QUIET_TURNS,
                "the quiet window must cover the confirm window");
 static cp_pending_t s_pending[CP_PENDING_MAX];
@@ -111,6 +125,7 @@ static const pending_slots_t s_pending_slots = {
    .count = CP_PENDING_MAX,
    .ttl_sec = CP_PENDING_TTL_SEC,
    .later_turns = CP_CONFIRM_TURNS,
+   .release = cp_release,
 };
 
 ca_confirm_kind_t coding_publish_staged(uint32_t id, const turn_origin_t *origin, int user_id) {
@@ -216,25 +231,32 @@ static void copy_whole(char *out, size_t len, const char *s) {
 static char *agent_lines(struct json_object *changes,
                          const char *title,
                          const char *summary,
-                         bool whole,
+                         size_t own_len,
                          bool work) {
    strbuf_t sb;
-   strbuf_init_with_max(
-       &sb, 512, CP_AGENT_TEXT_MAX + CODING_PR_DESC_MAX + CP_SUMMARY_SHOWN + CP_TITLE_SHOWN + 256);
+   strbuf_init_with_max(&sb, 512, CP_AGENT_TEXT_MAX + CP_DESC_SHOWN + CP_TITLE_SHOWN + 256);
    if (title != NULL && title[0] != '\0') {
       char line[CP_TITLE_SHOWN];
       str_excerpt_line(title, CP_TITLE_SHOWN - CP_EXCERPT_MARK, line, sizeof(line));
       strbuf_appendf(&sb, "Pull request title:\n%s\n", line);
    }
-   if (summary != NULL && summary[0] != '\0' && whole) {
-      strbuf_appendf(&sb, "Pull request description:\n%s\n", summary);
-   } else if (summary != NULL && summary[0] != '\0') {
-      /* What the pull request's description will say: public once published. */
-      char shown[CP_SUMMARY_SHOWN + 8];
-      snprintf(shown, sizeof(shown), "%.*s", CP_SUMMARY_SHOWN, summary);
-      utf8_trim_incomplete(shown);
-      strbuf_appendf(&sb, "Pull request description:\n%s%s\n", shown,
-                     strlen(summary) > CP_SUMMARY_SHOWN ? " [...]" : "");
+   /* What the pull request's description will say, public once published: the
+    * agent's as an excerpt; the user's own (@p own_len its length, without the
+    * line the gateway adds, as the user and the panel count it; 0: the agent's),
+    * the text the model itself gave with this call, read back whole unless it
+    * is longer than any real one. */
+   const bool whole = own_len > 0;
+   const size_t sum_len = summary != NULL ? strlen(summary) : 0;
+   const size_t desc_len = whole ? own_len : sum_len;
+   const size_t desc_shown = whole ? CP_DESC_SHOWN : CP_SUMMARY_SHOWN;
+   const bool desc_cut = desc_len > desc_shown;
+   if (sum_len > 0) {
+      char *shown = strndup(summary, desc_cut ? desc_shown : sum_len);
+      if (shown != NULL) {
+         utf8_trim_incomplete(shown);
+         strbuf_appendf(&sb, "Pull request description:\n%s%s\n", shown, desc_cut ? " [...]" : "");
+         free(shown);
+      }
    }
    struct json_object *commits = work ? json_object_object_get(changes, "commits") : NULL;
    struct json_object *files = work ? json_object_object_get(changes, "files") : NULL;
@@ -283,7 +305,19 @@ static char *agent_lines(struct json_object *changes,
    char *body = llm_context_neutralize_owned(strbuf_steal(&sb));
    char *framed = body ? llm_third_party_frame(TOOL_FRAME_AGENT, NULL, body) : NULL;
    free(body);
-   return framed;
+   if (framed == NULL || !desc_cut) {
+      return framed;
+   }
+   /* DAWN's words, outside the frame: the yes covers more than was read out. */
+   strbuf_init(&sb, strlen(framed) + 256);
+   strbuf_appendf(&sb,
+                  "%s\n(The description above is an excerpt: it is %zu bytes in all, all of it "
+                  "published on the user's yes; %s.)",
+                  framed, desc_len,
+                  whole ? "it is the text given with this call"
+                        : "the publish panel in the job's changes viewer shows it whole");
+   free(framed);
+   return strbuf_steal(&sb);
 }
 
 static bool is_space(char c) {
@@ -315,14 +349,14 @@ static size_t footless_len(const char *text, const char *footer) {
    return n;
 }
 
-/* The open pull request's description as GitHub has it, whole up to what a new
- * one may be (the user's text is rebuilt from it), without the gateway's
+/* The open pull request's description as GitHub has it, up to
+ * CP_DESC_SHOWN (the user's text is rebuilt from it), without the gateway's
  * @p footer: written by anyone who can edit it there, so framed as a page's
  * text, never the user's. */
 static char *github_description(const char *body, const char *footer) {
    const size_t n = footless_len(body, footer);
-   const bool cut = n > CODING_PR_DESC_MAX;
-   char *shown = strndup(body, cut ? CODING_PR_DESC_MAX : n);
+   const bool cut = n > CP_DESC_SHOWN;
+   char *shown = strndup(body, cut ? CP_DESC_SHOWN : n);
    if (shown == NULL) {
       return NULL;
    }
@@ -332,8 +366,10 @@ static char *github_description(const char *body, const char *footer) {
    strbuf_appendf(&sb,
                   "The pull request's current description on GitHub, without the gateway's "
                   "closing line%s:\n%s%s\n",
-                  cut ? " (cut: too long to show whole)" : "", shown[0] ? shown : "(empty)",
-                  cut ? " [...]" : "");
+                  cut ? " (cut: too long to show whole, so a description rebuilt from it loses "
+                        "the rest; one this long is edited on GitHub)"
+                      : "",
+                  shown[0] ? shown : "(empty)", cut ? " [...]" : "");
    free(shown);
    char *text = llm_context_neutralize_owned(strbuf_steal(&sb));
    char *framed = text ? llm_third_party_frame(TOOL_FRAME_WEB, NULL, text) : NULL;
@@ -388,16 +424,37 @@ typedef struct {
 static void plan_free(cp_plan_t *plan) {
    free(plan->summary);
    plan->summary = NULL;
+   free(plan->want.pr_desc);
+   plan->want.pr_desc = NULL;
    json_object_put(plan->changes);
    plan->changes = NULL;
+}
+
+/* The most the user's own description may be, in UTF-8 bytes, from the
+ * gateway's task_changes answer @p changes: the gateway's own limit, which
+ * refuses more at publish, never above what DAWN will hold; a gateway that sends
+ * none predates longer descriptions. */
+static int desc_limit(struct json_object *changes) {
+   struct json_object *j = json_object_object_get(changes, "pr_description_max");
+   const int64_t gw = json_object_is_type(j, json_type_int) ? json_object_get_int64(j) : 0;
+   if (gw <= 0) {
+      return CODING_PR_DESC_OLD_MAX;
+   }
+   return gw < CODING_PR_DESC_MAX ? (int)gw : CODING_PR_DESC_MAX;
 }
 
 /* The user's own title and/or description for a new pull request (NULL: the
  * agent's), into @p want: the title as one line (runs of white space as one
  * space), the description without trailing white space or the gateway's
- * @p footer (NULL: unknown) it adds again.  Refused, never cut, when empty or
- * too long: they confirm this text.  NULL, or the refusal. */
-static char *own_text(const char *title, const char *desc, const char *footer, cp_pending_t *want) {
+ * @p footer (NULL: unknown) it adds again, copied (want->pr_desc, to free).
+ * Refused, never cut, when empty or over @p desc_max bytes: they confirm this
+ * text.  NULL,
+ * or the refusal. */
+static char *own_text(const char *title,
+                      const char *desc,
+                      const char *footer,
+                      int desc_max,
+                      cp_pending_t *want) {
    if (title != NULL) {
       char line[CODING_PR_TITLE_MAX + 1];
       size_t n = 0;
@@ -428,14 +485,16 @@ static char *own_text(const char *title, const char *desc, const char *footer, c
    }
    if (desc != NULL) {
       const size_t n = footless_len(desc, footer);
-      if (n == 0 || n > CODING_PR_DESC_MAX) {
+      if (n == 0 || n > (size_t)desc_max) {
          char msg[96];
          snprintf(msg, sizeof(msg), "The pull request description must be 1 to %d bytes.",
-                  CODING_PR_DESC_MAX);
+                  desc_max);
          return coding_agent_error(msg);
       }
-      memcpy(want->pr_desc, desc, n);
-      want->pr_desc[n] = '\0';
+      want->pr_desc = strndup(desc, n);
+      if (want->pr_desc == NULL) {
+         return coding_agent_error("Out of memory for the pull request description.");
+      }
    }
    return NULL;
 }
@@ -603,21 +662,24 @@ char *coding_publish_propose(struct json_object *details,
    if (bad != NULL) {
       return bad;
    }
-   bad = own_text(own_title, own_desc, coding_gateway_jstr(plan.changes, "pr_footer"), &plan.want);
+   bad = own_text(own_title, own_desc, coding_gateway_jstr(plan.changes, "pr_footer"),
+                  desc_limit(plan.changes), &plan.want);
    if (bad != NULL) {
       plan_free(&plan);
       return bad;
    }
    const bool edit_open = plan.want.edit_open;
-   if (plan.want.pr_desc[0] != '\0' || edit_open) {
+   if (plan.want.pr_desc != NULL || edit_open) {
       plan.want.body_sha[0] = '\0'; /* the user's own needs no binding; nor an edit, the agent's */
    }
-   if (edit_open && plan.want.pr_desc[0] != '\0' && plan.want.replaces_sha[0] == '\0') {
+   if (edit_open && plan.want.pr_desc != NULL && plan.want.replaces_sha[0] == '\0') {
       plan_free(&plan);
       return coding_agent_error("The coding-agent gateway can't show the pull request's current "
                                 "description exactly; nothing was staged.");
    }
-   const cp_pending_t want = plan.want;
+   /* The description moves to want: freed below unless staged (the slot owns it). */
+   cp_pending_t want = plan.want;
+   plan.want.pr_desc = NULL;       /* own_desc (the argument) says whether there is one */
    const bool again = plan.had_pr; /* new commits go to the PR it has (a new one if that ended) */
    const int nfiles = want.files;
    const int ncheck = want.check_paths;
@@ -630,7 +692,7 @@ char *coding_publish_propose(struct json_object *details,
    /* The user's own text, as the gateway will send it: the description with its
     * footer, whole (they confirm all of it). */
    char *own_body = NULL;
-   if (want.pr_desc[0] != '\0') {
+   if (own_desc && want.pr_desc != NULL) {
       strbuf_t ob;
       strbuf_init(&ob, strlen(want.pr_desc) + 64);
       strbuf_appendf(&ob, "%s%s", want.pr_desc, coding_gateway_jstr(plan.changes, "pr_footer"));
@@ -643,20 +705,23 @@ char *coding_publish_propose(struct json_object *details,
                              : agent_title[0] ? agent_title
                                               : plan.rec.title;
    const char *shown_body = own_body ? own_body : edit_open ? NULL : body[0] ? body : plan.summary;
-   char *agent = agent_lines(plan.changes, pr ? shown_title : NULL, pr ? shown_body : NULL,
-                             own_body != NULL, !want.text_only);
+   /* Its length as the user and the panel count it, kept past the staging. */
+   const size_t own_len = own_body != NULL ? strlen(want.pr_desc) : 0;
+   char *agent = agent_lines(plan.changes, pr ? shown_title : NULL, pr ? shown_body : NULL, own_len,
+                             !want.text_only);
    free(own_body);
    /* The description it replaces: GitHub's, never framed as the user's. */
    char *github = NULL;
-   if (edit_open && want.pr_desc[0] != '\0') {
+   if (edit_open && own_desc) {
       github = github_description(
           coding_gateway_jstr(json_object_object_get(plan.changes, "open_pr"), "body"),
           coding_gateway_jstr(plan.changes, "pr_footer"));
    }
-   if (agent == NULL || (edit_open && want.pr_desc[0] != '\0' && github == NULL)) {
+   if (agent == NULL || (edit_open && own_desc && github == NULL)) {
       /* What can't be shown isn't staged: the yes would be to text nobody read. */
       free(agent);
       free(github);
+      free(want.pr_desc);
       plan_free(&plan);
       return coding_agent_error("The publish preview is too large to show; nothing was staged.");
    }
@@ -675,6 +740,7 @@ char *coding_publish_propose(struct json_object *details,
    if (read_before && live(origin->session_id, CP_PENDING_PUBLISH)) {
       free(agent);
       free(github);
+      free(want.pr_desc);
       strbuf_free(&cn);
       return coding_agent_error("A publish is already waiting for the user's answer; it can't be "
                                 "replaced in a turn that read the coding agent's words.");
@@ -692,6 +758,10 @@ char *coding_publish_propose(struct json_object *details,
       p->hdr = hdr;
    }
    pthread_mutex_unlock(&s_pending_mutex);
+   if (id == 0) {
+      free(want.pr_desc);
+   }
+   want.pr_desc = NULL; /* the slot's now, or freed */
    coding_agent_preview_replaced(replaced);
    if (id == 0) {
       free(agent);
@@ -699,7 +769,8 @@ char *coding_publish_propose(struct json_object *details,
       strbuf_free(&cn);
       return tool_pending_stage_refusal(rc, "publish");
    }
-   const bool both = want.pr_title[0] && want.pr_desc[0];
+   const bool both = want.pr_title[0] && own_desc;
+   const bool in_full = own_desc && own_len <= CP_DESC_SHOWN;
    const char *parts = both ? "title and description" : want.pr_title[0] ? "title" : "description";
    char count[16];
    if (want.commits >= CODING_COMMITS_LISTED) {
@@ -749,14 +820,14 @@ char *coding_publish_propose(struct json_object *details,
                      " The new %s, given with this publish, %s shown below%s: read %s to the "
                      "user too, since %s public.",
                      parts, both ? "are" : "is",
-                     want.pr_desc[0] ? " in full, with the line the gateway adds" : "",
+                     in_full ? " in full, with the line the gateway adds" : "",
                      both ? "them" : "it", both ? "they will be" : "it will be");
-      if (want.pr_desc[0]) {
+      if (own_desc) {
          strbuf_append(&sb, " The description it replaces is shown last, as GitHub has it now "
                             "(anyone who can edit the pull request may have written it); if it "
                             "changes before the user's yes, nothing is replaced.");
       }
-   } else if (pr && (want.pr_title[0] || want.pr_desc[0])) {
+   } else if (pr && (want.pr_title[0] || own_desc)) {
       strbuf_appendf(&sb,
                      " The pull request's %s given with this publish (%s the agent's), shown "
                      "below%s: read %s to the user too, since %s public.",
@@ -766,7 +837,7 @@ char *coding_publish_propose(struct json_object *details,
                      both               ? "not"
                      : want.pr_title[0] ? "the description is"
                                         : "the title is",
-                     want.pr_desc[0] ? " in full, with the line the gateway adds" : "",
+                     in_full ? " in full, with the line the gateway adds" : "",
                      both ? "them" : "it", both ? "they will be" : "it will be");
    } else if (pr && by_agent) {
       strbuf_append(&sb, " The pull request's title and description are the agent's, shown "
@@ -825,14 +896,14 @@ static char *publish_run(int user_id, const cp_pending_t *p, const char *body_sh
       if (p->pr_title[0] != '\0') {
          json_object_object_add(args, "pr_title", json_object_new_string(p->pr_title));
       }
-      if (p->pr_desc[0] != '\0') {
+      if (p->pr_desc != NULL) {
          json_object_object_add(args, "pr_description", json_object_new_string(p->pr_desc));
       }
-      if (body_sha != NULL && p->pr_desc[0] == '\0') { /* the user's own needs no binding */
+      if (body_sha != NULL && p->pr_desc == NULL) { /* the user's own needs no binding */
          json_object_object_add(args, "expect_body_sha256", json_object_new_string(body_sha));
       }
       /* An open pull request's description: replaced only while it is the one shown. */
-      if (p->edit_open && p->pr_desc[0] != '\0') {
+      if (p->edit_open && p->pr_desc != NULL) {
          json_object_object_add(args, "replaces_body_sha256",
                                 json_object_new_string(p->replaces_sha));
       }
@@ -902,7 +973,9 @@ char *coding_publish_confirm(uint32_t id, int user_id, const turn_origin_t *orig
    if (bad != NULL) {
       return bad;
    }
-   return publish_run(user_id, &p, p.body_sha[0] ? p.body_sha : NULL, NULL);
+   char *res = publish_run(user_id, &p, p.body_sha[0] ? p.body_sha : NULL, NULL);
+   free(p.pr_desc);
+   return res;
 }
 
 /* ========== close ========== */
@@ -1378,6 +1451,10 @@ struct json_object *coding_publish_preview(int user_id, int64_t job, char **err_
    /* What the gateway adds to a description the user writes themselves. */
    json_object_object_add(o, "pr_footer",
                           json_object_new_string(coding_gateway_jstr(plan.changes, "pr_footer")));
+   /* The most the user's own title and description may be for this publish, in
+    * UTF-8 bytes: what the click is checked against. */
+   json_object_object_add(o, "pr_title_max", json_object_new_int(CODING_PR_TITLE_MAX));
+   json_object_object_add(o, "pr_description_max", json_object_new_int(desc_limit(plan.changes)));
    struct json_object *mentions = json_object_new_array();
    struct json_object *closes = json_object_new_array();
    body_refs(body, mentions, closes);
@@ -1407,14 +1484,18 @@ char *coding_publish_click(int user_id,
    if (head == NULL || !is_head(head) || (pr_description == NULL && !is_sha256(body_sha))) {
       return coding_agent_error("What was shown can't be matched; open the preview again.");
    }
+   /* The user's own description: bounded here by what DAWN will hold.  The
+    * limit in force is the gateway's, shown in the preview the click came from
+    * and checked by the gateway again as it publishes. */
    cp_pending_t p = { .job = job, .pr = true };
-   bad = own_text(pr_title, pr_description, NULL, &p);
+   bad = own_text(pr_title, pr_description, NULL, CODING_PR_DESC_MAX, &p);
    if (bad != NULL) {
       return bad;
    }
    safe_strscpy(p.head, head);
    safe_strscpy(p.name, rec.title);
    char *res = publish_run(user_id, &p, body_sha, pr_url_out);
+   free(p.pr_desc);
    if (!tool_result_is_error(res)) {
       drop_staged(job, CP_PENDING_PUBLISH);
       /* Also on the gateway's replay of an earlier publish: that one's answer
@@ -1527,7 +1608,7 @@ int coding_publish_describe(uint32_t id,
             n += snprintf(out + n, out_len - (size_t)n,
                           p->edit_open ? ", its title becoming \"%s\"" : ", titled \"%s\"", t);
          }
-         if (n > 0 && (size_t)n < out_len && p->pr_desc[0]) {
+         if (n > 0 && (size_t)n < out_len && p->pr_desc != NULL) {
             char d[CP_DESCRIBE_EXCERPT];
             str_excerpt_line(p->pr_desc, sizeof(d) - CP_EXCERPT_MARK, d, sizeof(d));
             n += snprintf(out + n, out_len - (size_t)n,

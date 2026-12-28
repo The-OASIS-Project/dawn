@@ -1320,6 +1320,23 @@ dawn_add_unit_test(test_messaging_channels_db
    LIBS    dawn_common unity sqlite3 pthread m stemmer sodium ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# A messaging turn that ended with no reply, on a real database: the failed
+# question's mark, what the sender is told, the viewer's broadcast; and the
+# outcome a reply code hands back.  Drivers and tool execution are stand-ins.
+dawn_add_unit_test(test_messaging_noreply
+   SOURCES test_messaging_noreply.c
+           ${AUTH_DB_SOURCES}
+           ${SRC_ROOT}/src/messaging/messaging_engine_noreply.c
+           ${SRC_ROOT}/src/messaging/messaging_engine_codes.c
+           ${SRC_ROOT}/src/core/session_turn_failed.c
+           ${SRC_ROOT}/src/llm/llm_history_kind.c
+           ${SRC_ROOT}/src/llm/llm_context_text.c
+           ${SRC_ROOT}/src/core/tool_call_challenge.c
+           ${SRC_ROOT}/src/core/reply_code.c
+           ${SRC_ROOT}/src/core/pending_slots.c
+   LIBS    dawn_common unity sqlite3 pthread m stemmer sodium ${JSONC_LIBRARIES}
+   LABEL   ci)
+
 dawn_add_unit_test(test_messaging_format
    SOURCES test_messaging_format.c
            ${SRC_ROOT}/src/messaging/messaging_format.c

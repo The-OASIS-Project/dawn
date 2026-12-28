@@ -480,7 +480,7 @@
                      type: 'model_list',
                      label: 'Claude Models',
                      rows: 8, // LLM_CLOUD_MAX_MODELS
-                     placeholder: 'claude-haiku-5-5\nclaude-sonnet-5-5\nclaude-opus-5-5',
+                     placeholder: 'claude-haiku-5-5\nclaude-sonnet-5-6\nclaude-opus-5-6',
                      hint: 'Available models for quick controls (one per line)',
                   },
                   claude_default_model_idx: {

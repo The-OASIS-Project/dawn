@@ -48,8 +48,11 @@ log = logging.getLogger("agent-gateway")
 
 
 TEXT_CAP = 2000
-PR_BODY_CAP = 6000
-SUMMARY_CAP = 8000  # the agent's final report: what it did and how it checked it
+# GitHub refuses a pull request body over 65,536 characters.  Counted here in
+# UTF-8 bytes, footer included: never fewer than GitHub's count, whether it counts
+# code points or UTF-16 units, and the unit DAWN checks the user's text in, so a
+# description one side accepts the other does too.
+PR_BODY_CAP = 65536
 PAYLOAD_CAP = 4000
 # How often old clones are removed and published pull requests are checked.
 HOUSEKEEPING_S = 3600
@@ -123,8 +126,34 @@ class Blocked(ValueError):
    """No room to run now (concurrency or the daily cap); retried when a run ends."""
 
 
+CLIP_MARK = " [...]"
+
+
 def clip(text: str, cap: int = TEXT_CAP) -> str:
-   return text if len(text) <= cap else text[:cap] + " [...]"
+   return text if len(text) <= cap else text[:cap] + CLIP_MARK
+
+
+def utf8_len(text: str) -> int:
+   # surrogatepass: a lone surrogate (valid in JSON text) is counted, never an error.
+   return len(text.encode("utf-8", "surrogatepass"))
+
+
+def clip_bytes(text: str, cap: int) -> str:
+   """`text` within `cap` UTF-8 bytes: whole when it fits, else cut on a whole
+   character and marked as clip marks it, the mark counted."""
+   raw = text.encode("utf-8", "surrogatepass")
+   if len(raw) <= cap:
+      return text
+   return raw[:cap - len(CLIP_MARK)].decode("utf-8", "ignore") + CLIP_MARK
+
+
+# The most a description may be before the footer is added, in UTF-8 bytes.
+PR_DESCRIPTION_MAX = PR_BODY_CAP - utf8_len(PR_FOOTER)
+# The agent's final report (what it did and how it checked it), in characters, as
+# clip counts.  It is the pull request's description when the agent wrote none, so
+# it is never cut shorter than one may be: pr_body then cuts it by bytes.  DAWN
+# shortens its own copies of it.
+SUMMARY_CAP = PR_DESCRIPTION_MAX
 
 
 def pr_ask(template: str | None) -> str:
@@ -146,8 +175,7 @@ def pr_body(t: dict) -> str:
    commits, else its report (the task text was written to the agent, not for the
    public)."""
    # Cut before the footer is added, so a long text never cuts the footer off.
-   return clip(t["pr_description"] or t["summary"] or "",
-               PR_BODY_CAP - len(PR_FOOTER) - len(" [...]")) + PR_FOOTER
+   return clip_bytes(t["pr_description"] or t["summary"] or "", PR_DESCRIPTION_MAX) + PR_FOOTER
 
 
 async def refuse_tools(tool, tool_input, ctx):
@@ -196,9 +224,9 @@ def edited_pr(title: str | None, description: str | None) -> tuple[str | None, s
       if not description:
          raise ValueError("the pull request description is empty")
       body = description + PR_FOOTER
-      if len(body) > PR_BODY_CAP:
-         raise ValueError(f"the pull request description is over {PR_BODY_CAP - len(PR_FOOTER)} "
-                          "characters")
+      if utf8_len(body) > PR_BODY_CAP:
+         raise ValueError(f"the pull request description is over {PR_DESCRIPTION_MAX} bytes "
+                          "(UTF-8)")
    return title, body
 
 
@@ -1231,7 +1259,7 @@ class Runner:
          return {"open_pr": None}
       body = got.get("body") or ""
       return {"open_pr": {"url": pr, "title": clip(got.get("title") or "", PR_TITLE_CAP),
-                          "body": clip(body, PR_BODY_CAP), "body_sha256": body_sha256(body)}}
+                          "body": clip_bytes(body, PR_BODY_CAP), "body_sha256": body_sha256(body)}}
 
    @staticmethod
    def edit_parts(got: dict, own_title: str | None, own_body: str | None,

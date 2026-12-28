@@ -328,9 +328,9 @@ static void session_free(session_t *session) {
       json_object_put(session->parked_msgs[i]);
    }
    session->parked_msg_count = 0;
-   struct json_object **held[] = { &session->turn_user_msg, &session->unclaimed_user_msg,
-                                   &session->unclaimed_reply_msg, &session->claimed_user_msg,
-                                   &session->claimed_reply_msg };
+   struct json_object **held[] = { &session->turn_user_msg,      &session->turn_envelope,
+                                   &session->unclaimed_user_msg, &session->unclaimed_reply_msg,
+                                   &session->claimed_user_msg,   &session->claimed_reply_msg };
    for (size_t i = 0; i < sizeof(held) / sizeof(held[0]); i++) {
       if (*held[i]) {
          json_object_put(*held[i]);

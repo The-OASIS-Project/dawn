@@ -109,6 +109,7 @@ int64_t job_dispatch_tool_persist_cb(void *userdata, const session_tool_row_t *r
    if (ctx == NULL || row == NULL || row->role == NULL) {
       return 0;
    }
+   ctx->rows++;
    const conv_message_row_t db_row = { .role = row->role,
                                        .content = row->content ? row->content : "",
                                        .tool_calls = row->tool_calls,

@@ -725,7 +725,7 @@ typedef struct {
    char nonce[WC_NONCE_MAX];
    bool own_title, own_desc;               /* publish: the user's own text below */
    char pr_title[WC_PR_TITLE_RAW_MAX + 1]; /* as typed: checked where it is used */
-   char pr_desc[CODING_PR_DESC_MAX + 1];
+   char *pr_desc;                          /* as typed, owned: checked where it is used */
 } wc_action_t;
 
 static const char *const k_act_types[] = {
@@ -804,6 +804,7 @@ static void action_run(void *arg) {
    }
    free(err);
    inflight_release(a->user_id, a->job);
+   free(a->pr_desc);
    free(a);
 }
 
@@ -859,21 +860,15 @@ static void action_start(ws_connection_t *conn, json_object *payload, wc_act_kin
       action_refuse(&req, "The pull request title or description holds a NUL character.");
       return;
    }
-   if ((pr_title && strlen(pr_title) >= sizeof(req.pr_title)) ||
-       (pr_desc && strlen(pr_desc) >= sizeof(req.pr_desc))) {
-      char msg[96];
-      snprintf(msg, sizeof(msg), "The pull request description must be 1 to %d bytes.",
-               CODING_PR_DESC_MAX);
-      action_refuse(&req, pr_desc && strlen(pr_desc) >= sizeof(req.pr_desc)
-                              ? msg
-                              : "The pull request title is too long.");
+   if (pr_title && strlen(pr_title) >= sizeof(req.pr_title)) {
+      action_refuse(&req, "The pull request title is too long.");
       return;
    }
    req.own_title = pr_title != NULL;
    req.own_desc = pr_desc != NULL;
-   /* Lengths were checked above: these never cut. */
+   /* The length was checked above: this never cuts.  The description's is
+    * checked with the text (coding_publish_click), copied once it is held. */
    safe_strscpy(req.pr_title, pr_title ? pr_title : "");
-   safe_strscpy(req.pr_desc, pr_desc ? pr_desc : "");
    safe_strscpy(req.head, wants_head ? head : "");
    safe_strscpy(req.sha, sha ? sha : "");
    /* The user's own coding job before anything is held for it. */
@@ -892,8 +887,13 @@ static void action_start(ws_connection_t *conn, json_object *payload, wc_act_kin
    wc_action_t *a = malloc(sizeof(*a));
    if (a != NULL) {
       *a = req;
+      a->pr_desc = pr_desc ? strdup(pr_desc) : NULL;
    }
-   if (a == NULL || coding_gateway_run_async(action_run, a) != SUCCESS) {
+   if (a == NULL || (pr_desc && a->pr_desc == NULL) ||
+       coding_gateway_run_async(action_run, a) != SUCCESS) {
+      if (a != NULL) {
+         free(a->pr_desc);
+      }
       free(a);
       inflight_release(req.user_id, req.job);
       action_refuse(&req, "Try again in a moment.");

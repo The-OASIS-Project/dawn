@@ -414,14 +414,17 @@ static char *build_envelope(int64_t parent_conv, int user_id, int64_t *fired_ids
  * ============================================================================= */
 
 /* An attempt that got no reply is tried again with a new envelope: this one
- * is taken back (stored and live), unless the attempt saved work after it (a
- * tool's rows), which the next attempt then sees.  For the turn's own code,
+ * is taken back, stored and live, so failed retries (a provider outage) don't
+ * pile up copies in the parent conversation.  Kept when the attempt saved work
+ * after it (a tool's rows: the retraction refuses), which the next attempt then
+ * sees, and when it was never saved.  Only this attempt's own envelope: one that
+ * stopped before appending it takes nothing back.  For the turn's own code,
  * before it ends. */
 static void retract_attempt(session_t *session, int64_t parent_conv, int user_id) {
-   const int64_t envelope = session_turn_question_id(session);
+   const int64_t envelope = session_turn_envelope_id(session);
    if (envelope > 0 &&
        conv_db_retract_envelope(parent_conv, user_id, envelope) == AUTH_DB_SUCCESS) {
-      (void)session_rollback_turn(session);
+      (void)session_rollback_turn_envelope(session);
       OLOG_INFO("job_reinvoke: took back the unanswered envelope of parent %lld",
                 (long long)parent_conv);
    }

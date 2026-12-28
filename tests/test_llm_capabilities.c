@@ -205,6 +205,10 @@ static void test_mid_system_models(void) {
    TEST_ASSERT_TRUE(llm_model_inline_tools("claude-fable-5-2"));
    TEST_ASSERT_TRUE(llm_model_inline_tools("claude-sonnet-5-5"));
    TEST_ASSERT_TRUE(llm_model_inline_tools("claude-haiku-5-5"));
+   TEST_ASSERT_TRUE(llm_model_mid_system("claude-opus-5-6"));
+   TEST_ASSERT_TRUE(llm_model_mid_system("claude-sonnet-5-6"));
+   TEST_ASSERT_TRUE(llm_model_inline_tools("claude-opus-5-6"));
+   TEST_ASSERT_TRUE(llm_model_inline_tools("claude-sonnet-5-6"));
    TEST_ASSERT_FALSE(llm_model_inline_tools("claude-sonnet-5"));
    TEST_ASSERT_FALSE(llm_model_mid_system("claude-sonnet-5"));
    TEST_ASSERT_FALSE(llm_model_mid_system("claude-haiku-4-5"));
@@ -489,6 +493,57 @@ static void test_gpt6_astra_and_gemini_4_rows(void) {
                    LLM_THINK_ENABLED, "xhigh", false);
 }
 
+/* GPT-6.3 Astra takes low through max and can't turn reasoning off.  Gemini
+ * Helium adds minimal below low, which the Gemini 4 models answer with HTTP
+ * 400, so it never reaches them; Neon takes xhigh, as Hydrogen does. */
+static void test_gpt63_astra_and_gemini_helium_and_neon_rows(void) {
+   const cloud_provider_t o = CLOUD_PROVIDER_OPENAI;
+   const cloud_provider_t g = CLOUD_PROVIDER_GEMINI;
+   assert_resolved(resolve(o, "gpt-6.3-astra", "disabled", ""), LLM_THINK_ENABLED, "low", true);
+   assert_resolved(resolve(o, "gpt-6.3-astra", "enabled", "max"), LLM_THINK_ENABLED, "max", false);
+   assert_resolved(resolve(CLOUD_PROVIDER_OPENROUTER, "openai/gpt-6.3-astra", "enabled", "max"),
+                   LLM_THINK_ENABLED, "max", false);
+   TEST_ASSERT_EQUAL_INT(128000, reply_tokens(o, "gpt-6.3-astra", LLM_THINK_ENABLED, "max", true));
+
+   assert_resolved(resolve(g, "gemini-helium", "disabled", ""), LLM_THINK_ENABLED, "minimal", true);
+   assert_resolved(resolve(g, "gemini-helium", "enabled", "minimal"), LLM_THINK_ENABLED, "minimal",
+                   false);
+   assert_resolved(resolve(g, "gemini-helium", "enabled", "xhigh"), LLM_THINK_ENABLED, "xhigh",
+                   false);
+   assert_resolved(resolve(g, "gemini-helium", "enabled", "max"), LLM_THINK_ENABLED, "xhigh", true);
+   assert_resolved(resolve(CLOUD_PROVIDER_OPENROUTER, "google/gemini-helium", "enabled", "minimal"),
+                   LLM_THINK_ENABLED, "minimal", false);
+   TEST_ASSERT_EQUAL_INT(65536, reply_tokens(g, "gemini-helium", LLM_THINK_ENABLED, "xhigh", true));
+   TEST_ASSERT_EQUAL_INT(16384,
+                         reply_tokens(g, "gemini-helium", LLM_THINK_ENABLED, "minimal", true));
+
+   assert_resolved(resolve(g, "gemini-4-neon", "enabled", "xhigh"), LLM_THINK_ENABLED, "xhigh",
+                   false);
+   const char *gemini4[] = { "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon",
+                             "gemini-4-argon" };
+   for (size_t i = 0; i < sizeof(gemini4) / sizeof(gemini4[0]); i++) {
+      assert_resolved(resolve(g, gemini4[i], "enabled", "minimal"), LLM_THINK_ENABLED, "low", true);
+   }
+}
+
+/* Claude Opus 5.6 and Sonnet 5.6 always think: "disabled" is a 400, so their
+ * rows drop it and the "claude-opus-5" / "claude-sonnet-5" rows don't reach
+ * them.  Off becomes adaptive at low; every effort up to max is kept. */
+static void test_claude_56_rows(void) {
+   const cloud_provider_t c = CLOUD_PROVIDER_CLAUDE;
+   const char *models[] = { "claude-opus-5-6", "claude-sonnet-5-6" };
+   for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
+      assert_resolved(resolve(c, models[i], "disabled", ""), LLM_THINK_ADAPTIVE, "low", true);
+      assert_resolved(resolve(c, models[i], "adaptive", "max"), LLM_THINK_ADAPTIVE, "max", false);
+      TEST_ASSERT_EQUAL_INT(128000, reply_tokens(c, models[i], LLM_THINK_ADAPTIVE, "max", true));
+   }
+   assert_resolved(resolve(CLOUD_PROVIDER_OPENROUTER, "anthropic/claude-sonnet-5.6", "disabled",
+                           ""),
+                   LLM_THINK_ADAPTIVE, "low", true);
+   assert_resolved(resolve(CLOUD_PROVIDER_OPENROUTER, "anthropic/claude-opus-5.6", "disabled", ""),
+                   LLM_THINK_ADAPTIVE, "low", true);
+}
+
 static void test_reply_max_tokens_keep_the_configured_value(void) {
    const cloud_provider_t c = CLOUD_PROVIDER_CLAUDE;
    /* Not streamed. */
@@ -551,6 +606,8 @@ int main(void) {
    RUN_TEST(test_wire_shape);
    RUN_TEST(test_reply_max_tokens_follow_the_effort);
    RUN_TEST(test_gpt6_astra_and_gemini_4_rows);
+   RUN_TEST(test_gpt63_astra_and_gemini_helium_and_neon_rows);
+   RUN_TEST(test_claude_56_rows);
    RUN_TEST(test_gpt6_family_rows);
    RUN_TEST(test_reply_max_tokens_keep_the_configured_value);
    const int rc = UNITY_END();

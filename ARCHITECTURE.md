@@ -185,7 +185,8 @@ Layer 1 (Core infrastructure) — deps: Layer 0
 │                               FIFO behind the holder; a post from outside a turn never waits (written now, or
 │                               queued and written by the holder's release before the next turn starts)
 ├── src/core/pending_slots.c    What a tool staged for the user's confirm: one item per session and kind, each
-│                               with a new id its confirm must name; never evicts another session's item
+│                               with a new id its confirm must name; never evicts another session's item; an
+│                               item may own heap memory, released on every clear but a take
 ├── src/core/tool_call_challenge.c  An action asked for by text, waiting for its reply code: one per channel,
 │                               handed over once on the right code
 └── src/core/session_reaper.c   session_destroy() only ends a session and never waits; the reaper joins its

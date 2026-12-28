@@ -89,15 +89,15 @@ static bool s_note_last[TEST_MAX_CALLS];     /* the history's last entry was the
 static bool s_cap_note_last[TEST_MAX_CALLS]; /* ... was the step-cap note */
 static bool s_dup_note_last[TEST_MAX_CALLS]; /* ... was the repeated-call note */
 static bool s_ask_note_last[TEST_MAX_CALLS]; /* ... was the ask for the outcome */
-static int s_wordless_answers; /* answer-only replies still to come back as thinking alone */
-static bool s_blank_text;      /* a wordless reply carries whitespace as its text */
-static bool s_calls_fail;      /* every call that runs reports a failure */
-static int s_failing_answers;  /* answer-only calls still to fail (rc != 0) */
-static bool s_silent;          /* every tool handles its own output (should_respond false) */
-static int s_tools_when_off;   /* answer-only calls still to come back with tool calls */
-static int s_window;           /* the model's window (0 = unknown) */
-static int s_estimate;         /* every request's size estimate */
-static int s_failed_seen;      /* the failed calls the last duplicate check was given */
+static int s_wordless_answers;   /* answer-only replies still to come back as thinking alone */
+static const char *s_blank_text; /* the text a wordless reply carries (NULL: none) */
+static bool s_calls_fail;        /* every call that runs reports a failure */
+static int s_failing_answers;    /* answer-only calls still to fail (rc != 0) */
+static bool s_silent;            /* every tool handles its own output (should_respond false) */
+static int s_tools_when_off;     /* answer-only calls still to come back with tool calls */
+static int s_window;             /* the model's window (0 = unknown) */
+static int s_estimate;           /* every request's size estimate */
+static int s_failed_seen;        /* the failed calls the last duplicate check was given */
 static bool s_flag_in_call[TEST_MAX_CALLS]; /* the save-step flag during the call */
 static int s_batches;
 static int s_lookups_run[TEST_MAX_CALLS];
@@ -174,7 +174,7 @@ static int scripted_provider(struct json_object *history,
       if (s_wordless_answers > 0) {
          s_wordless_answers--;
          result->thinking_content = strdup("thought it over");
-         result->text = s_blank_text ? strdup("\n \n") : NULL;
+         result->text = s_blank_text ? strdup(s_blank_text) : NULL;
          return 0;
       }
       result->text = strdup("the answer");
@@ -193,7 +193,7 @@ static int scripted_provider(struct json_object *history,
    if (s_script == SCRIPT_WORDLESS_AT && step == s_at) {
       free(result->thinking_content);
       result->thinking_content = strdup("first thoughts");
-      result->text = s_blank_text ? strdup("\n \n") : NULL;
+      result->text = s_blank_text ? strdup(s_blank_text) : NULL;
       return 0;
    }
    char args[64];
@@ -675,7 +675,7 @@ void setUp(void) {
    memset(s_dup_note_last, 0, sizeof(s_dup_note_last));
    memset(s_ask_note_last, 0, sizeof(s_ask_note_last));
    s_wordless_answers = 0;
-   s_blank_text = false;
+   s_blank_text = NULL;
    s_calls_fail = false;
    s_failing_answers = 0;
    s_silent = false;
@@ -1001,11 +1001,26 @@ static void test_a_blank_reply_is_wordless(void) {
    s_script = SCRIPT_WORDLESS_AT;
    s_at = 3;
    s_wordless_answers = 1;
-   s_blank_text = true;
+   s_blank_text = "\n \n";
    char *reply = run_foreground_loop();
    TEST_ASSERT_EQUAL_STRING("", reply);
    free(reply);
    TEST_ASSERT_EQUAL_INT(4, s_calls); /* two steps, the blank reply, the ask */
+   TEST_ASSERT_TRUE(s_ask_note_last[3]);
+   TEST_ASSERT_TRUE(llm_tool_loop_ended_wordless());
+}
+
+/* A local model's bare end-of-turn marker is no reply either: after tools it
+ * gets the ask for the outcome, and a bare ask ends the turn wordless. */
+static void test_a_bare_end_of_turn_is_wordless(void) {
+   s_script = SCRIPT_WORDLESS_AT;
+   s_at = 3;
+   s_wordless_answers = 1;
+   s_blank_text = "<end_of_turn>";
+   char *reply = run_foreground_loop();
+   TEST_ASSERT_EQUAL_STRING("", reply);
+   free(reply);
+   TEST_ASSERT_EQUAL_INT(4, s_calls); /* two steps, the bare marker, the ask */
    TEST_ASSERT_TRUE(s_ask_note_last[3]);
    TEST_ASSERT_TRUE(llm_tool_loop_ended_wordless());
 }
@@ -1146,6 +1161,7 @@ int main(void) {
    RUN_TEST(test_wordless_after_tools_is_signalled);
    RUN_TEST(test_failed_ask_and_silent_tools_are_not_wordless);
    RUN_TEST(test_a_blank_reply_is_wordless);
+   RUN_TEST(test_a_bare_end_of_turn_is_wordless);
    RUN_TEST(test_wordless_cap_and_context_full_answers_are_signalled);
    return UNITY_END();
 }

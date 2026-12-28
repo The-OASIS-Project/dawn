@@ -59,6 +59,9 @@ static pending_slot_t *own_slot(const pending_slots_t *slots,
 
 void pending_slots_clear(const pending_slots_t *slots, pending_slot_t *slot) {
    if (slots && slot) {
+      if (slots->release && slot->active) {
+         slots->release(slot);
+      }
       memset(slot, 0, slots->stride);
    }
 }
@@ -180,7 +183,7 @@ pending_find_rc_t pending_slots_take(const pending_slots_t *slots,
       return PENDING_NONE;
    }
    memcpy(out, s, slots->stride);
-   pending_slots_clear(slots, s);
+   memset(s, 0, slots->stride); /* not cleared: what it owns went with the copy */
    return PENDING_FOUND;
 }
 

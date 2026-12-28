@@ -358,15 +358,13 @@ static char *redact_runs(const char *in) {
    return out;
 }
 
-/* @p sep (unless '\0') then @p str onto @p text, cut at EVENT_AGENT_TEXT_CAP on
- * a whole character; false once the text is full. */
-static bool append_cut(char *text, size_t *used, char sep, const char *str) {
+/* @p sep (unless '\0') then @p str onto @p text, cut at @p cap on a whole
+ * character; false once the text is full. */
+static bool append_cut(char *text, size_t cap, size_t *used, char sep, const char *str) {
    const size_t s = sep != '\0' ? 1 : 0;
    size_t take = strlen(str);
-   if (*used + s + take > EVENT_AGENT_TEXT_CAP) {
-      take = *used + s < EVENT_AGENT_TEXT_CAP
-                 ? event_payload_utf8_floor(str, EVENT_AGENT_TEXT_CAP - *used - s)
-                 : 0;
+   if (*used + s + take > cap) {
+      take = *used + s < cap ? event_payload_utf8_floor(str, cap - *used - s) : 0;
       if (take == 0) {
          return false;
       }
@@ -377,16 +375,16 @@ static bool append_cut(char *text, size_t *used, char sep, const char *str) {
    memcpy(text + *used, str, take);
    *used += take;
    text[*used] = '\0';
-   return *used < EVENT_AGENT_TEXT_CAP;
+   return *used < cap;
 }
 
 /* One field's text: a string, or a list one per line of strings or of
  * {path, why} objects (the path, then a tab and the why when there is one);
- * cut at EVENT_AGENT_TEXT_CAP on a whole character. */
-static char *agent_field_text(struct json_object *v) {
+ * cut at @p cap on a whole character. */
+static char *agent_field_text(struct json_object *v, size_t cap) {
    char *text = NULL;
    if (json_object_is_type(v, json_type_array)) {
-      text = calloc(1, EVENT_AGENT_TEXT_CAP + 1);
+      text = calloc(1, cap + 1);
       size_t used = 0;
       for (size_t j = 0; text != NULL && j < json_object_array_length(v); j++) {
          struct json_object *el = json_object_array_get_idx(v, j);
@@ -400,18 +398,18 @@ static char *agent_field_text(struct json_object *v) {
          if (!json_object_is_type(path, json_type_string)) {
             continue;
          }
-         if (!append_cut(text, &used, used ? '\n' : '\0', json_object_get_string(path))) {
+         if (!append_cut(text, cap, &used, used ? '\n' : '\0', json_object_get_string(path))) {
             break;
          }
          if (json_object_is_type(why, json_type_string) && json_object_get_string_len(why) > 0 &&
-             !append_cut(text, &used, '\t', json_object_get_string(why))) {
+             !append_cut(text, cap, &used, '\t', json_object_get_string(why))) {
             break;
          }
       }
    } else if (json_object_is_type(v, json_type_string)) {
       text = strdup(json_object_get_string(v));
-      if (text != NULL && strlen(text) > EVENT_AGENT_TEXT_CAP) {
-         text[event_payload_utf8_floor(text, EVENT_AGENT_TEXT_CAP)] = '\0';
+      if (text != NULL && strlen(text) > cap) {
+         text[event_payload_utf8_floor(text, cap)] = '\0';
       }
    }
    return text;
@@ -451,7 +449,9 @@ char *event_payload_agent(const char *gw_kind,
          json_object_object_add(root, fields[i], json_object_get(v));
          continue;
       }
-      char *text = agent_field_text(v);
+      char *text = agent_field_text(v, strcmp(fields[i], EVENT_AGENT_REPORT_FIELD) == 0
+                                           ? EVENT_AGENT_REPORT_CAP
+                                           : EVENT_AGENT_TEXT_CAP);
       if (text == NULL) {
          continue;
       }

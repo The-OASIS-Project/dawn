@@ -219,6 +219,15 @@ static void append_message_locked(session_t *session,
       }
       session->turn_user_msg = json_object_get(message);
    }
+   if (session->turn_active && strcmp(role, "user") == 0 &&
+       llm_history_kind_of(message) == MESSAGE_KIND_ENVELOPE) {
+      /* An envelope is request context, never turn_user_msg: held apart, so
+       * the turn's own is found by identity, never an earlier turn's. */
+      if (session->turn_envelope) {
+         json_object_put(session->turn_envelope);
+      }
+      session->turn_envelope = json_object_get(message);
+   }
    if (session->turn_active && strcmp(role, "assistant") == 0) {
       if (session->turn_reply) {
          json_object_put(session->turn_reply);
@@ -333,7 +342,9 @@ static int take_back_locked(struct json_object *hist, int from, int len) {
    return removed;
 }
 
-int session_rollback_turn(session_t *session) {
+/* Take back the running turn from its question on: its user message, or with
+ * @p envelope the envelope it appended. */
+static int rollback_turn(session_t *session, bool envelope) {
    if (!session) {
       return 0;
    }
@@ -349,9 +360,10 @@ int session_rollback_turn(session_t *session) {
    /* From the turn's own question to the end: only this turn appends to its
     * history.  Found by identity, not by counting back, since a compaction
     * mid-turn may have rewritten what came before. */
+   struct json_object *question = envelope ? session->turn_envelope : session->turn_user_msg;
    int from = -1;
-   for (int i = len - 1; session->turn_user_msg && i >= 0; i--) {
-      if (json_object_array_get_idx(hist, i) == session->turn_user_msg) {
+   for (int i = len - 1; question && i >= 0; i--) {
+      if (json_object_array_get_idx(hist, i) == question) {
          from = i;
          break;
       }
@@ -363,13 +375,13 @@ int session_rollback_turn(session_t *session) {
        * saved as one: no id; another turn's saved context has one): it goes
        * with it. */
       struct json_object *before = from > 0 ? json_object_array_get_idx(hist, from - 1) : NULL;
-      if (llm_history_kind_of(session->turn_user_msg) == MESSAGE_KIND_ENVELOPE && before &&
+      if (llm_history_kind_of(question) == MESSAGE_KIND_ENVELOPE && before &&
           !json_object_object_get_ex(before, "id", NULL) &&
           llm_history_kind_of(before) == MESSAGE_KIND_NONE && llm_history_is_context(before)) {
          from--;
       }
       const bool stranded = strands_inline_change(hist, from, len);
-      taken = session_prefix_take_back_locked(session, session->turn_user_msg, stranded);
+      taken = session_prefix_take_back_locked(session, question, stranded);
       removed = take_back_locked(hist, from, len);
       if (removed > 0) {
          llm_cache_monitor_history_rewritten(session->session_id); /* its calls cached them */
@@ -390,7 +402,7 @@ int session_rollback_turn(session_t *session) {
          }
       }
       session_posts_untell_locked(session);
-   } else if (session->turn_user_msg) {
+   } else if (question) {
       OLOG_WARNING("Session %u: the turn's question is no longer in its history; nothing "
                    "taken back",
                    session->session_id);
@@ -399,6 +411,14 @@ int session_rollback_turn(session_t *session) {
    pthread_mutex_unlock(&session->history_mutex);
    session_prefix_save_taken(session, taken);
    return removed;
+}
+
+int session_rollback_turn(session_t *session) {
+   return rollback_turn(session, false);
+}
+
+int session_rollback_turn_envelope(session_t *session) {
+   return rollback_turn(session, true);
 }
 
 int64_t session_turn_question_id(session_t *session) {
@@ -420,16 +440,11 @@ int64_t session_turn_envelope_id(session_t *session) {
       return 0;
    }
    pthread_mutex_lock(&session->history_mutex);
-   struct json_object *hist = turn_target_locked(session);
-   int64_t row = 0;
-   for (size_t i = hist ? json_object_array_length(hist) : 0; i-- > 0;) {
-      struct json_object *msg = json_object_array_get_idx(hist, i);
-      struct json_object *id = NULL;
-      if (llm_history_kind_of(msg) == MESSAGE_KIND_ENVELOPE) {
-         row = json_object_object_get_ex(msg, "id", &id) ? json_object_get_int64(id) : 0;
-         break;
-      }
-   }
+   struct json_object *id = NULL;
+   const int64_t row = (session->turn_envelope &&
+                        json_object_object_get_ex(session->turn_envelope, "id", &id))
+                           ? json_object_get_int64(id)
+                           : 0;
    pthread_mutex_unlock(&session->history_mutex);
    return row;
 }
@@ -1161,9 +1176,10 @@ static void pin_own_copy_locked(session_t *session,
          struct json_object *copy = NULL;
          if (json_object_deep_copy(orig, &copy, NULL) == 0 && copy) {
             json_object_array_add(own, copy);
-            struct json_object **ref = orig == session->turn_user_msg ? &session->turn_user_msg
-                                       : orig == session->turn_reply  ? &session->turn_reply
-                                                                      : NULL;
+            struct json_object **ref = orig == session->turn_user_msg   ? &session->turn_user_msg
+                                       : orig == session->turn_envelope ? &session->turn_envelope
+                                       : orig == session->turn_reply    ? &session->turn_reply
+                                                                        : NULL;
             if (ref) {
                json_object_put(*ref);
                *ref = json_object_get(copy);
@@ -1295,6 +1311,10 @@ static void turn_begin_impl(session_t *session,
    if (session->turn_user_msg) {
       json_object_put(session->turn_user_msg);
       session->turn_user_msg = NULL;
+   }
+   if (session->turn_envelope) {
+      json_object_put(session->turn_envelope);
+      session->turn_envelope = NULL;
    }
    /* The one writer of the turn's stream tag (see turn_bind_conversation_locked). */
    atomic_store(&session->stream_conversation_id, session->turn_history_conv);
@@ -2367,6 +2387,10 @@ static int turn_end_impl(session_t *session, session_turn_unsaved_t *out) {
    if (session->turn_user_msg) {
       json_object_put(session->turn_user_msg);
       session->turn_user_msg = NULL;
+   }
+   if (session->turn_envelope) {
+      json_object_put(session->turn_envelope);
+      session->turn_envelope = NULL;
    }
    session->turn_awaits_conversation = false;
    session->turn_outer_token = 0;

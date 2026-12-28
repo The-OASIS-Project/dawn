@@ -340,6 +340,46 @@ static void test_valid_for_counts_down_from_the_ttl(void) {
    TEST_ASSERT_EQUAL_INT(TTL - 30, pending_slots_valid_for(&s_slots, &it->hdr, 1030));
 }
 
+/* A table with a release: called for every item cleared without being taken
+ * (expired, replaced, dropped, cleared), never for one taken. */
+static int s_released;
+static void count_release(pending_slot_t *slot) {
+   (void)slot;
+   s_released++;
+}
+
+static void test_release_on_every_clear_but_take(void) {
+   pending_slots_t slots = s_slots;
+   slots.release = count_release;
+   s_released = 0;
+   const turn_origin_t t1 = origin(7, 101, 1), t2 = origin(7, 102, 2), t3 = origin(7, 103, 3);
+   pending_slots_stage(&slots, &t1, 1, KIND_CALL, 1000, NULL);
+   TEST_ASSERT_EQUAL_INT(0, s_released);
+   pending_slots_stage(&slots, &t2, 1, KIND_CALL, 1001, NULL); /* replaced */
+   TEST_ASSERT_EQUAL_INT(1, s_released);
+   pending_slots_drop(&slots, &t3, 1, KIND_CALL); /* dropped */
+   TEST_ASSERT_EQUAL_INT(2, s_released);
+
+   pending_slots_stage(&slots, &t1, 1, KIND_TEXT, 1000, NULL);
+   pending_slot_t *found = NULL;
+   TEST_ASSERT_EQUAL_INT(PENDING_EXPIRED,
+                         pending_slots_find(&slots, &t2, 1, KIND_TEXT, 0, 1000 + TTL + 1, &found));
+   TEST_ASSERT_EQUAL_INT(3, s_released);
+
+   const pending_slot_t *s = pending_slots_stage(&slots, &t1, 1, KIND_CALL, 2000, NULL);
+   pending_slots_clear(&slots, (pending_slot_t *)s);
+   TEST_ASSERT_EQUAL_INT(4, s_released);
+   pending_slots_clear(&slots, (pending_slot_t *)s); /* an empty slot has nothing to release */
+   TEST_ASSERT_EQUAL_INT(4, s_released);
+
+   s = pending_slots_stage(&slots, &t1, 1, KIND_CALL, 3000, NULL);
+   item_t out;
+   TEST_ASSERT_EQUAL_INT(PENDING_FOUND, pending_slots_take(&slots, &t2, 1, KIND_CALL, s->item_id,
+                                                           3001, &out, sizeof(out), NULL));
+   TEST_ASSERT_EQUAL_INT(4, s_released); /* the copy owns it */
+   TEST_ASSERT_FALSE(s->active);
+}
+
 /* Every tool that stages for a confirm says the same thing for each outcome. */
 static void test_tool_messages_name_the_item(void) {
    char *m = tool_pending_stage_refusal(PENDING_TWICE_IN_TURN, "deletion");
@@ -381,5 +421,6 @@ int main(void) {
    RUN_TEST(test_expired_swept_on_stage);
    RUN_TEST(test_twice_in_one_turn);
    RUN_TEST(test_drop_keeps_this_turns_item);
+   RUN_TEST(test_release_on_every_clear_but_take);
    return UNITY_END();
 }

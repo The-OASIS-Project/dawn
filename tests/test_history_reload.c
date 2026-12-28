@@ -56,6 +56,7 @@
 #include "core/session_posts.h"
 #include "core/session_prefix.h"
 #include "core/session_stop.h"
+#include "core/text_filter.h"
 #include "core/text_input_dispatch.h"
 #include "core/turn_origin.h"
 #include "core/turn_queue.h"
@@ -277,10 +278,15 @@ char *llm_chat_completion_streaming_with_config(struct json_object *conversation
    return strdup(s_script.reply);
 }
 
-/* The finalizer's own work (tags, citations) is tested elsewhere: the text as given. */
+/* The finalizer's own work (tags, citations) is tested elsewhere: the text as
+ * given, cut at a local model's end-of-turn marker as the finalizer cuts it. */
 int llm_response_finalize(session_t *session, const char *raw_response, response_final_t *out) {
    (void)session;
    out->text = strdup(raw_response);
+   char *eot = out->text ? strstr(out->text, END_OF_TURN_TAG) : NULL;
+   if (eot) {
+      *eot = '\0';
+   }
    return out->text ? SUCCESS : FAILURE;
 }
 
@@ -721,8 +727,8 @@ static int64_t newest_of_kind(const char *kind) {
 }
 
 /* The question's kind (an envelope for a re-engagement), and whether a turn
- * with no reply takes its question back as a re-engagement does: by the turn's
- * question id, or by the envelope's row (once a re-engagement knows it). */
+ * with no reply takes its question back: by the turn's envelope (as
+ * retract_attempt does), or by the envelope's row alone. */
 static message_kind_t s_question_kind = MESSAGE_KIND_NONE;
 static bool s_retract_unanswered;
 static bool s_retract_envelope_row;
@@ -736,6 +742,8 @@ static bool s_begin_unbound;
 /* A new chat's first message: its conversation is created once the turn's
  * first tool call is saved, and its question written then. */
 static bool s_new_chat;
+/* The tool-turn rows the last turn handed its persist hook. */
+static int s_persist_rows;
 
 /* As the WebUI's tool persist hook with a new chat's first message: the
  * conversation, created for the turn and claimed in its name, binds; the
@@ -759,6 +767,9 @@ static int64_t new_chat_persist_cb(void *userdata, const session_tool_row_t *row
    return job_dispatch_tool_persist_cb(userdata, row);
 }
 
+/* How many rows of @p kind the conversation holds (NULL: plain questions). */
+static int64_t saved_rows(int64_t conv, const char *kind);
+
 static void run_turn(int64_t conv, const char *question, script_t script) {
    s_script = script;
    atomic_store(&s->cancel_requested, false);
@@ -779,6 +790,7 @@ static void run_turn(int64_t conv, const char *question, script_t script) {
    atomic_store(&s->will_persist_turn, false);
    s->tool_persist_cb = NULL;
    s->tool_persist_userdata = NULL;
+   s_persist_rows = persist_ctx.rows;
    if (!reply) {
       /* A stop after the answer completed: the answer saved anyway. */
       reply = s->cancelled_final_response;
@@ -791,18 +803,13 @@ static void run_turn(int64_t conv, const char *question, script_t script) {
       (void)session_prefix_take_back_changes(s);
    }
    if ((!reply || reply[0] == '\0') && s_retract_unanswered) {
-      /* As job_reinvoke.c's retract_attempt: by the turn's question id.  An
-       * envelope is request context, never the turn's question, so there is
-       * none and nothing is taken back (a known gap of the retraction, kept
-       * here as it is: live and stored both keep the envelope). */
-      const int64_t envelope = session_turn_question_id(s);
-      /* Pins today's behavior: the envelope is never the turn's question, so
-       * there is no id to retract by.  Once a re-engagement can take back its
-       * envelope, this expects that id and the comparisons below expect the
-       * envelope gone from both. */
-      TEST_ASSERT_EQUAL_INT64(0, envelope);
-      if (envelope > 0 && conv_db_retract_envelope(conv, s_user, envelope) == AUTH_DB_SUCCESS) {
-         (void)session_rollback_turn(s);
+      /* As job_reinvoke.c's retract_attempt: the turn's own envelope, stored
+       * and live. */
+      const int64_t envelope = session_turn_envelope_id(s);
+      TEST_ASSERT_TRUE(envelope > 0);
+      TEST_ASSERT_EQUAL_INT64(newest_of_kind("envelope"), envelope);
+      if (conv_db_retract_envelope(conv, s_user, envelope) == AUTH_DB_SUCCESS) {
+         TEST_ASSERT_TRUE(session_rollback_turn_envelope(s) > 0);
       }
    } else if (s_retract_envelope_row) {
       TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
@@ -1024,6 +1031,8 @@ static void test_a_turns_failure_verdict(void) {
       { "", LLM_ERR_NONE, true, SESSION_TURN_FAILURE_NO_REPLY },
       { "", LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NONE },
       { "An answer.", LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NONE },
+      /* Only tags: words to the tool loop, none for the user. */
+      { END_OF_TURN_TAG, LLM_ERR_NONE, false, SESSION_TURN_FAILURE_NO_REPLY },
    };
    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
       run_turn(s_conv, "Q",
@@ -1053,6 +1062,7 @@ static void test_a_reply_with_its_reasoning(void) {
 /* A tool call and its result, as rows and as the turn's blocks. */
 static void test_a_tool_exchange(void) {
    run_turn(s_conv, "Q1", (script_t){ .reply = "It's sunny.", .tool_call = "toolu_1" });
+   TEST_ASSERT_TRUE(s_persist_rows > 0); /* the hook saw the exchange: tools ran */
    assert_live_is_reload(s_conv, "\"signature\":\"TSIG\"");
    run_turn(s_conv, "Q2", (script_t){ .reply = "A2", .thinking = true, .tool_call = "toolu_2" });
    assert_live_is_reload(s_conv, "toolu_2");
@@ -1121,12 +1131,16 @@ static void test_a_reply_stopped_mid_stream(void) {
  * reply; one that got no reply, and the retraction a re-engagement tries. */
 static void test_a_re_engagement(void) {
    run_turn(s_conv, "Q1", (script_t){ .reply = "A1" });
+   TEST_ASSERT_EQUAL_INT(0, s_persist_rows); /* a plain answer: no tool rows */
    s_question_kind = MESSAGE_KIND_ENVELOPE;
    run_turn(s_conv, "A job finished: E1", (script_t){ .reply = "It did." });
    assert_live_is_reload(s_conv, "E1");
    s_retract_unanswered = true;
    run_turn(s_conv, "A job finished: E2", (script_t){ .reply = NULL });
-   assert_live_is_reload(s_conv, "E2");
+   /* Taken back from both: no copy left for the next attempt to pile on. */
+   assert_live_is_reload(s_conv, "E1");
+   TEST_ASSERT_NULL(strstr(json_object_to_json_string(s->conversation_history), "E2"));
+   TEST_ASSERT_EQUAL_INT64(1, saved_rows(s_conv, "envelope"));
    s_question_kind = MESSAGE_KIND_NONE;
    s_retract_unanswered = false;
    run_turn(s_conv, "Q2", (script_t){ .reply = "A2" });
@@ -1592,10 +1606,49 @@ static void test_failed_resumes_leave_one_directive(void) {
    resume_from_storage(s_conv);
 }
 
+/* A turn's envelope is its own: with an earlier attempt's unanswered envelope
+ * saved (one a retraction would delete), a turn that appended nothing, one
+ * whose envelope was never saved, and one whose question is an ordinary
+ * message name none, and taking the turn back leaves the earlier one in both. */
+static void test_an_earlier_envelope_is_never_this_turns(void) {
+   run_turn(s_conv, "Q1", (script_t){ .reply = "A1" });
+   s_question_kind = MESSAGE_KIND_ENVELOPE;
+   run_turn(s_conv, "A job finished: E1", (script_t){ .reply = NULL });
+   s_question_kind = MESSAGE_KIND_NONE;
+   TEST_ASSERT_EQUAL_INT64(1, saved_rows(s_conv, "envelope"));
+
+   /* Stopped before it appended its envelope (a shutdown): it has none. */
+   session_turn_begin(s, s_conv, s_user);
+   TEST_ASSERT_EQUAL_INT64(0, session_turn_envelope_id(s));
+   TEST_ASSERT_EQUAL_INT(0, session_rollback_turn_envelope(s));
+   session_turn_end(s);
+
+   session_turn_begin(s, s_conv, s_user);
+   struct json_object *unsaved = json_object_new_object();
+   json_object_object_add(unsaved, "role", json_object_new_string("user"));
+   json_object_object_add(unsaved, "content", json_object_new_string("A job finished: E2"));
+   llm_history_set_kind(unsaved, MESSAGE_KIND_ENVELOPE);
+   TEST_ASSERT_TRUE(session_add_turn_message_object(s, unsaved));
+   TEST_ASSERT_EQUAL_INT64(0, session_turn_envelope_id(s));
+   TEST_ASSERT_EQUAL_INT(1, session_rollback_turn_envelope(s)); /* E2 alone */
+   session_turn_end(s);
+
+   session_turn_begin(s, s_conv, s_user);
+   TEST_ASSERT_TRUE(session_add_turn_message(s, "user", "Q2"));
+   TEST_ASSERT_EQUAL_INT64(0, session_turn_envelope_id(s));
+   TEST_ASSERT_EQUAL_INT(0, session_rollback_turn_envelope(s));
+   TEST_ASSERT_EQUAL_INT(1, session_rollback_turn(s));
+   session_turn_end(s);
+
+   TEST_ASSERT_EQUAL_INT64(1, saved_rows(s_conv, "envelope"));
+   assert_live_is_reload(s_conv, "E1");
+   TEST_ASSERT_NULL(strstr(json_object_to_json_string(s->conversation_history), "E2"));
+}
+
 /* A re-engagement with no reply, its take-back tried as the code does it, and
- * one whose envelope's row is taken back inside its own turn (as a
- * re-engagement does once it knows the row): the other session never holds
- * that envelope, and appends what the turn left. */
+ * one whose envelope's row is retracted mid-turn without the live take-back:
+ * the other session never holds that envelope, and appends what the turn
+ * left. */
 static void test_a_retraction_by_the_other_session(void) {
    session_t *a = s_sessions[0];
    session_t *b = second_session();
@@ -1606,7 +1659,8 @@ static void test_a_retraction_by_the_other_session(void) {
    s_retract_unanswered = true;
    turn_on(b, "DB", "A job finished: E1", (script_t){ .reply = NULL });
    s_retract_unanswered = false;
-   caught_up(a, "E1");
+   caught_up(a, NULL);
+   TEST_ASSERT_NULL(strstr(json_object_to_json_string(a->conversation_history), "E1"));
    as(b);
    s_retract_envelope_row = true;
    run_turn(s_conv, "A job finished: E2", (script_t){ .reply = NULL });
@@ -1815,6 +1869,7 @@ int main(void) {
    RUN_TEST(test_a_post_deferred_while_a_turn_runs);
    RUN_TEST(test_a_compaction_by_the_other_session);
    RUN_TEST(test_a_boundary_by_the_other_session);
+   RUN_TEST(test_an_earlier_envelope_is_never_this_turns);
    RUN_TEST(test_a_retraction_by_the_other_session);
    RUN_TEST(test_a_new_chats_first_question_saved_after_a_tool_call);
    RUN_TEST(test_a_withdrawal_by_the_other_session);

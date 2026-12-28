@@ -13,7 +13,7 @@
 
    // The line under a question whose turn ended with no reply, by its reason.
    const FAILED_TEXT = {
-      unavailable: "No reply: couldn't reach the model, try again",
+      unavailable: "No reply: couldn't reach the model",
       error: 'No reply: the request failed',
       no_reply: 'ended without answering',
    };

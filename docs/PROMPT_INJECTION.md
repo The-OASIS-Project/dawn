@@ -160,6 +160,11 @@ one. What a link can do is decided in code:
 Not covered: a model-written `https:` link carrying data out (any reply can hold one today; the
 capability mask's job).
 
+Rendered text can't fire requests on its own: an image or other media in a shown message (a
+reply, or a user row an SMS or a channel message wrote) loads from DAWN's origin only out of the
+image store, and from no other origin (the page's CSP), so text from outside can't call a route
+with the user's login just by being shown.
+
 ## The decision rule
 
 Hard-block only where all three meet:

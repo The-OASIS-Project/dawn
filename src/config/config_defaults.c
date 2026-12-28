@@ -134,43 +134,47 @@ void config_set_defaults(dawn_config_t *config) {
    safe_strscpy(config->llm.cloud.openai_models[0], LLM_DEFAULT_OPENAI_MODEL); /* gpt-6-luna */
    safe_strscpy(config->llm.cloud.openai_models[1], "gpt-6.1-terra");
    safe_strscpy(config->llm.cloud.openai_models[2], "gpt-6.2-sol");
-   safe_strscpy(config->llm.cloud.openai_models[3], "gpt-6.2-astra");
+   safe_strscpy(config->llm.cloud.openai_models[3], "gpt-6.3-astra");
    config->llm.cloud.openai_default_model_idx = 0;
 
    /* Default Claude model list (first entry is default) */
    config->llm.cloud.claude_models_count = 4;
    safe_strscpy(config->llm.cloud.claude_models[0],
                 LLM_DEFAULT_CLAUDE_MODEL); /* claude-haiku-5-5 */
-   safe_strscpy(config->llm.cloud.claude_models[1], "claude-sonnet-5-5");
-   safe_strscpy(config->llm.cloud.claude_models[2], "claude-opus-5-5");
+   safe_strscpy(config->llm.cloud.claude_models[1], "claude-sonnet-5-6");
+   safe_strscpy(config->llm.cloud.claude_models[2], "claude-opus-5-6");
    safe_strscpy(config->llm.cloud.claude_models[3], "claude-fable-5-2");
    config->llm.cloud.claude_default_model_idx = 0;
 
    /* Default Gemini model list (first entry is default) */
-   config->llm.cloud.gemini_models_count = 3;
+   config->llm.cloud.gemini_models_count = 5;
    safe_strscpy(config->llm.cloud.gemini_models[0],
                 LLM_DEFAULT_GEMINI_MODEL); /* gemini-4-hydrogen */
    safe_strscpy(config->llm.cloud.gemini_models[1], "gemini-4-carbon");
    safe_strscpy(config->llm.cloud.gemini_models[2], "gemini-4-argon");
+   safe_strscpy(config->llm.cloud.gemini_models[3], "gemini-helium");
+   safe_strscpy(config->llm.cloud.gemini_models[4], "gemini-4-neon");
    config->llm.cloud.gemini_default_model_idx = 0;
 
    /* Default OpenRouter model list (curated favorites shown in the header switcher).
     * IDs are OpenRouter "vendor/model" slugs: verify against
     * https://openrouter.ai/models as the catalog shifts.  Mirrors the per-provider
     * lists above; first entry is the default, the same model as the Claude default. */
-   config->llm.cloud.openrouter_models_count = 11;
+   config->llm.cloud.openrouter_models_count = 13;
    safe_strscpy(config->llm.cloud.openrouter_models[0],
                 LLM_DEFAULT_OPENROUTER_MODEL); /* anthropic/claude-haiku-5.5 */
-   safe_strscpy(config->llm.cloud.openrouter_models[1], "anthropic/claude-sonnet-5.5");
-   safe_strscpy(config->llm.cloud.openrouter_models[2], "anthropic/claude-opus-5.5");
+   safe_strscpy(config->llm.cloud.openrouter_models[1], "anthropic/claude-sonnet-5.6");
+   safe_strscpy(config->llm.cloud.openrouter_models[2], "anthropic/claude-opus-5.6");
    safe_strscpy(config->llm.cloud.openrouter_models[3], "anthropic/claude-fable-5.2");
    safe_strscpy(config->llm.cloud.openrouter_models[4], "openai/gpt-6-luna");
    safe_strscpy(config->llm.cloud.openrouter_models[5], "openai/gpt-6.1-terra");
    safe_strscpy(config->llm.cloud.openrouter_models[6], "openai/gpt-6.2-sol");
-   safe_strscpy(config->llm.cloud.openrouter_models[7], "openai/gpt-6.2-astra");
+   safe_strscpy(config->llm.cloud.openrouter_models[7], "openai/gpt-6.3-astra");
    safe_strscpy(config->llm.cloud.openrouter_models[8], "google/gemini-4-hydrogen");
    safe_strscpy(config->llm.cloud.openrouter_models[9], "google/gemini-4-carbon");
    safe_strscpy(config->llm.cloud.openrouter_models[10], "google/gemini-4-argon");
+   safe_strscpy(config->llm.cloud.openrouter_models[11], "google/gemini-helium");
+   safe_strscpy(config->llm.cloud.openrouter_models[12], "google/gemini-4-neon");
    config->llm.cloud.openrouter_default_model_idx = 0;
 
    /* LLM Local */
