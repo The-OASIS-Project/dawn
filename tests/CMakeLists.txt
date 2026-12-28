@@ -173,6 +173,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v110.c
     ${SRC_ROOT}/src/auth/auth_db_messages.c
     ${SRC_ROOT}/src/auth/auth_db_conv_prefix.c
+    ${SRC_ROOT}/src/auth/auth_db_conv_search.c
     ${SRC_ROOT}/src/auth/auth_db_conv_refs.c
     ${SRC_ROOT}/src/auth/auth_db_focus_handles.c
     ${SRC_ROOT}/src/auth/auth_db_tool_results.c
