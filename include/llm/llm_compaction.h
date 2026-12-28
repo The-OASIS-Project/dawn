@@ -195,6 +195,27 @@ int llm_compaction_reply_input(const llm_compaction_calibration_t *cal,
  */
 int llm_compaction_reply_room(int max_tokens, int window, int input_tokens);
 
+/* A request's margins against its window: a tenth of its input (the estimate
+ * reads code, non-English text and images low) and a fiftieth of the window. */
+#define LLM_WINDOW_INPUT_MARGIN_DIV 10
+#define LLM_WINDOW_MARGIN_DIV 50
+
+/**
+ * @brief Whether a summarizer request of @p input_tokens fits a model's
+ *        @p window (0: unknown, taken to fit), with the same margins as a reply
+ *        (llm_compaction_reply_room) and room for the longest summary
+ *        (LLM_COMPACTION_SUMMARY_MAX characters, no more tokens than that)
+ */
+bool llm_compaction_fits_window(int input_tokens, int window);
+
+/**
+ * @brief Tokens per estimated token for text with no fixed part around it (a
+ *        summarizer's input): the last measured request's average reading,
+ *        rescaled to this model; LLM_COMPACTION_FACTOR_MAX when nothing is
+ *        measured (the densest reading, so a size check errs large)
+ */
+float llm_compaction_density(const llm_compaction_calibration_t *cal);
+
 /** Maximum bytes of a summary (capped when it is made, never on reload). */
 #define LLM_COMPACTION_SUMMARY_MAX 16384
 

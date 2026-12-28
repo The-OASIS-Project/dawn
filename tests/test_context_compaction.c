@@ -586,6 +586,45 @@ static void test_a_density_above_average_still_meets_the_measured_count(void) {
    TEST_ASSERT_EQUAL_INT(500000, llm_compaction_estimate_budget(&zero, 500000));
 }
 
+/* A summarizer request fits a window with a reply's margins and room for the
+ * longest summary; an unknown window is taken to fit. */
+static void test_a_summary_input_fits_a_window(void) {
+   TEST_ASSERT_TRUE(llm_compaction_fits_window(100000, 1000000));
+   /* 340,000 tokens: in a 1M window, not in a 200K one. */
+   TEST_ASSERT_TRUE(llm_compaction_fits_window(340000, 1000000));
+   TEST_ASSERT_FALSE(llm_compaction_fits_window(340000, 200000));
+   /* Just under a 200K window is still too close: the margins and the summary. */
+   TEST_ASSERT_FALSE(llm_compaction_fits_window(195000, 200000));
+   TEST_ASSERT_TRUE(llm_compaction_fits_window(150000, 200000));
+   TEST_ASSERT_TRUE(llm_compaction_fits_window(5000000, 0));
+}
+
+/* A summarizer input's density: the measured average (never the fixed part on
+ * top), the densest reading when nothing is measured. */
+static void test_a_summary_input_reads_at_the_average_density(void) {
+   const llm_compaction_calibration_t cal = {
+      .known = true,
+      .last_prompt = 543803,
+      .last_estimate = 236000,
+      .last_factor = 4.0f,
+      .factor = 4.0f,
+   };
+   TEST_ASSERT_FLOAT_WITHIN(0.01f, 543803.0f / 236000.0f, llm_compaction_density(&cal));
+   const llm_compaction_calibration_t none = { 0 };
+   TEST_ASSERT_EQUAL_FLOAT(LLM_COMPACTION_FACTOR_MAX, llm_compaction_density(&none));
+   TEST_ASSERT_EQUAL_FLOAT(LLM_COMPACTION_FACTOR_MAX, llm_compaction_density(NULL));
+   /* A short last request: its tools and system prompt dominate; capped. */
+   const llm_compaction_calibration_t short_one = { .known = true,
+                                                    .last_prompt = 25000,
+                                                    .last_estimate = 500,
+                                                    .last_factor = 1.0f,
+                                                    .factor = 1.0f };
+   TEST_ASSERT_EQUAL_FLOAT(LLM_COMPACTION_FACTOR_MAX, llm_compaction_density(&short_one));
+   /* A 345K-token range at that density fits a 1M compaction model. */
+   TEST_ASSERT_TRUE(
+       llm_compaction_fits_window((int)(150000 * llm_compaction_density(&cal)), 1000000));
+}
+
 /* A summary is sized to what it replaces, within bounds. */
 static void test_summary_words_follow_the_input(void) {
    TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, llm_compaction_summary_words(0));
@@ -777,6 +816,8 @@ int main(void) {
    RUN_TEST(test_a_request_is_fixed_part_plus_density);
    RUN_TEST(test_a_density_above_average_still_meets_the_measured_count);
    RUN_TEST(test_summary_words_follow_the_input);
+   RUN_TEST(test_a_summary_input_fits_a_window);
+   RUN_TEST(test_a_summary_input_reads_at_the_average_density);
    RUN_TEST(test_drop_leading_results);
    RUN_TEST(test_summarize_uses_a_fitting_l1);
    RUN_TEST(test_summarize_falls_through_to_l3);

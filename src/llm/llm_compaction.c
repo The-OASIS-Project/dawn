@@ -443,13 +443,33 @@ int llm_compaction_reply_room(int max_tokens, int window, int input_tokens) {
    if (window <= 0 || max_tokens <= LLM_REPLY_ROOM_MIN) {
       return max_tokens;
    }
-   /* The estimate reads ~4 characters a token; code, non-English text and
-    * images run denser.  A 10% margin on the input, and 2% of the window. */
-   const int64_t left = (int64_t)window - input_tokens - input_tokens / 10 - window / 50;
+   const int64_t left = (int64_t)window - input_tokens -
+                        input_tokens / LLM_WINDOW_INPUT_MARGIN_DIV - window / LLM_WINDOW_MARGIN_DIV;
    if (left >= max_tokens) {
       return max_tokens;
    }
    return left > LLM_REPLY_ROOM_MIN ? (int)left : LLM_REPLY_ROOM_MIN;
+}
+
+bool llm_compaction_fits_window(int input_tokens, int window) {
+   if (window <= 0) {
+      return true;
+   }
+   const int64_t need = (int64_t)input_tokens + input_tokens / LLM_WINDOW_INPUT_MARGIN_DIV +
+                        window / LLM_WINDOW_MARGIN_DIV + LLM_COMPACTION_SUMMARY_MAX;
+   return need <= window;
+}
+
+float llm_compaction_density(const llm_compaction_calibration_t *cal) {
+   if (!usable(cal) || cal->last_estimate <= 0) {
+      return LLM_COMPACTION_FACTOR_MAX;
+   }
+   /* Never below the line's slope: the average carries the fixed part too.
+    * A short last request (a new chat's first exchange) makes that part most
+    * of it: never above the densest reading either. */
+   const float avg = (float)cal->last_prompt / (float)cal->last_estimate * cal->factor /
+                     cal->last_factor;
+   return avg < LLM_COMPACTION_FACTOR_MAX ? avg : LLM_COMPACTION_FACTOR_MAX;
 }
 
 int llm_compaction_estimate_budget(const llm_compaction_calibration_t *cal, int tokens) {

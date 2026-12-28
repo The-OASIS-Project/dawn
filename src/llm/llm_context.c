@@ -1300,6 +1300,7 @@ static bool build_compaction_config(llm_resolved_config_t *cfg) {
 typedef struct {
    const session_llm_config_t *config;
    bool own_model;
+   const llm_compaction_calibration_t *cal; /* the conversation's, or NULL */
 } summarizer_t;
 
 static char *compact_with_llm(struct json_object *to_summarize,
@@ -1373,6 +1374,24 @@ static char *compact_with_llm(struct json_object *to_summarize,
     * thinking, the summary timeout. */
    llm_resolved_config_t compact_cfg;
    bool dedicated = !who->own_model && build_compaction_config(&compact_cfg);
+   if (dedicated && compact_cfg.type == LLM_CLOUD) {
+      /* A range the compaction model can't hold would fail every LLM level and
+       * fall to the mechanical summary: the conversation's model holds it.  A
+       * cloud model's window is a table lookup; a local one's would ask its
+       * server and replace the window the local chat model is planned by. */
+      const int window = llm_context_get_size(compact_cfg.type, compact_cfg.cloud_provider,
+                                              compact_cfg.model);
+      /* The request at the conversation's measured density (no system prompt
+       * or tools around it); unmeasured, as after a restart, at the densest. */
+      const float read = (float)(prompt_len / 4) * llm_compaction_density(who->cal);
+      const int need = read >= (float)INT_MAX ? INT_MAX : (int)read;
+      if (!llm_compaction_fits_window(need, window)) {
+         OLOG_INFO("llm_context: the summary input (~%d tokens) doesn't fit the compaction "
+                   "model's window (%d); summarizing with the conversation's model",
+                   need, window);
+         dedicated = false;
+      }
+   }
    if (!dedicated) {
       if (!config || llm_resolve_config(config, &compact_cfg) != 0) {
          OLOG_ERROR("llm_context: no model to summarize with");
@@ -1441,7 +1460,9 @@ char *llm_context_summarize(struct json_object *to_summarize,
                             const session_llm_config_t *config,
                             const atomic_bool *cancel,
                             llm_compaction_level_t *level_out) {
-   const summarizer_t who = { .config = config, .own_model = false };
+   /* The conversation's calibration: whether the compaction model's window
+    * holds the range (llm_compaction.h). */
+   const summarizer_t who = { .config = config, .own_model = false, .cal = cal };
    return summarize_with(to_summarize, kept_tokens, window_tokens, cal, tag, &who, cancel,
                          level_out);
 }
@@ -1451,7 +1472,7 @@ char *llm_context_resummarize(struct json_object *to_summarize,
                               const session_llm_config_t *config,
                               const atomic_bool *cancel,
                               llm_compaction_level_t *level_out) {
-   const summarizer_t who = { .config = config, .own_model = true };
+   const summarizer_t who = { .config = config, .own_model = true, .cal = NULL };
    return summarize_with(to_summarize, 0, 0, NULL, tag, &who, cancel, level_out);
 }
 
