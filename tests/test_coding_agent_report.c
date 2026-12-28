@@ -339,6 +339,7 @@ static void test_long_report_keeps_commits_and_checks(void) {
    TEST_ASSERT_NOT_NULL(strstr(g_ask, "Commits:\nab12 fix x"));
    TEST_ASSERT_NOT_NULL(strstr(g_ask, "- failed: ctest -L ci"));
    TEST_ASSERT_NOT_NULL(strstr(g_ask, "Report:\nrrr"));
+   TEST_ASSERT_TRUE(strlen(g_ask) < n); /* the take gets an excerpt, never the whole report */
 }
 
 /* No take (failed, empty, cut off): DAWN's fixed line. */
