@@ -360,6 +360,17 @@ char *llm_context_summarize(struct json_object *to_summarize,
                             const atomic_bool *cancel,
                             llm_compaction_level_t *level_out);
 
+/**
+ * @brief llm_context_summarize() for a summary made again from its rows: with
+ *        @p config's model always (never the dedicated compaction provider),
+ *        aimed at that model's window with nothing kept beside it
+ */
+char *llm_context_resummarize(struct json_object *to_summarize,
+                              const char *tag,
+                              const session_llm_config_t *config,
+                              const atomic_bool *cancel,
+                              llm_compaction_level_t *level_out);
+
 /* =============================================================================
  * Utility Functions
  * ============================================================================= */

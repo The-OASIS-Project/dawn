@@ -104,6 +104,33 @@ bool llm_compaction_row_in_calls(const char *role,
                                  struct json_object *ids);
 
 /**
+ * @brief The summarizer's input for [@p start_idx, @p end_idx) of @p history
+ *
+ * @p earlier (an earlier summary as it was rendered in the request, or NULL)
+ * first, as a user message: the new summary covers it too.  Then a copy of each
+ * message in the range, its own summary parts left out (the summary is given
+ * once, first), tool-set changes left out (definitions, not conversation).
+ *
+ * @return A new array (caller owns), or NULL when out of memory
+ */
+struct json_object *llm_compaction_input(struct json_object *history,
+                                         int start_idx,
+                                         int end_idx,
+                                         const char *earlier);
+
+/**
+ * @brief The span of @p history holding rows @p first_id to @p last_id: from
+ *        the first message whose row id is in that range to one past the last
+ *
+ * @return false when no message of @p history is in it
+ */
+bool llm_compaction_rows_span(struct json_object *history,
+                              int64_t first_id,
+                              int64_t last_id,
+                              int *start_out,
+                              int *end_out);
+
+/**
  * @brief Drop tool results at @p from that answer no call before them
  *
  * Messages loaded after a compaction point start where the summary ends.  A

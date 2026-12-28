@@ -104,6 +104,14 @@ void session_prefix_question_saved(struct session *session,
 void session_prefix_turn_free(struct session_prefix_turn *turn);
 
 /**
+ * @brief The last row a compaction applied by a turn of @p session in
+ *        @p conv_id summarized and not saved yet (its watermark reaches the
+ *        database with the turn), or 0.  Takes history_mutex; call it with no
+ *        lock held.
+ */
+int64_t session_prefix_compacted_through(struct session *session, int64_t conv_id);
+
+/**
  * @brief The session's history was replaced (another conversation, a new
  *        context, a voice save): its records of other histories go
  *

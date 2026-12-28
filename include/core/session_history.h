@@ -240,6 +240,18 @@ void session_replace_history_at(session_t *session,
 void session_catch_up(session_t *session, int64_t conv_id, int user_id);
 
 /**
+ * @brief Forget the point @p session's history was built at when it holds
+ *        @p conv_id, so its next turn there builds the history again
+ *
+ * For a change to the conversation the sync point doesn't show (its summaries
+ * rewritten in place).  Call it holding the conversation's turn lease, as the
+ * write it follows does, or a turn building its history meanwhile could record
+ * a point read before the write.  Takes history_mutex; call it with no lock
+ * held.
+ */
+void session_forget_history_point(session_t *session, int64_t conv_id);
+
+/**
  * @brief Install @p history as the live history holding @p conv_id
  *
  * Session unit: session_replace_history()'s step, with history_mutex held.

@@ -1062,4 +1062,18 @@ admin_resp_code_t admin_client_llm_capture(int fd,
                                            char *response,
                                            size_t resp_len);
 
+/**
+ * @brief Rebuild a compacted conversation's summaries from its rows with its
+ *        own model (requires admin auth)
+ *
+ * Waits for the daemon however long it takes (one model call per summary).
+ * @p response receives the daemon's report.
+ */
+admin_resp_code_t admin_client_conv_resummarize(int fd,
+                                                const char *admin_user,
+                                                const char *admin_password,
+                                                int64_t conv_id,
+                                                char *response,
+                                                size_t resp_len);
+
 #endif /* DAWN_ADMIN_SOCKET_CLIENT_H */

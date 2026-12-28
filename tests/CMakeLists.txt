@@ -173,6 +173,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v110.c
     ${SRC_ROOT}/src/auth/auth_db_messages.c
     ${SRC_ROOT}/src/auth/auth_db_conv_prefix.c
+    ${SRC_ROOT}/src/auth/auth_db_conv_search.c
     ${SRC_ROOT}/src/auth/auth_db_conv_refs.c
     ${SRC_ROOT}/src/auth/auth_db_focus_handles.c
     ${SRC_ROOT}/src/auth/auth_db_tool_results.c
@@ -2498,6 +2499,14 @@ dawn_add_unit_test(test_conv_db_stopped
 # prefix and tool set, the reasoning floor, and stable citation handles.
 dawn_add_unit_test(test_conv_db_kind_prefix
    SOURCES test_conv_db_kind_prefix.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# A compacted conversation's summaries rebuilt: all together or none, the
+# owner's, while its watermark stands, its own nodes only.
+dawn_add_unit_test(test_conv_db_resummarize
+   SOURCES test_conv_db_resummarize.c
            ${AUTH_DB_SOURCES}
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)

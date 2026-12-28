@@ -2195,6 +2195,29 @@ admin_resp_code_t admin_client_llm_capture(int fd,
    return recv_text_response(fd, response, resp_len);
 }
 
+admin_resp_code_t admin_client_conv_resummarize(int fd,
+                                                const char *admin_user,
+                                                const char *admin_password,
+                                                int64_t conv_id,
+                                                char *response,
+                                                size_t resp_len) {
+   if (!admin_user || !admin_password) {
+      return ADMIN_RESP_FAILURE;
+   }
+   char payload[ADMIN_MSG_MAX_PAYLOAD];
+   const size_t auth_len = build_auth_prefix(payload, admin_user, admin_password);
+   if (auth_len + sizeof(conv_id) > sizeof(payload)) {
+      return ADMIN_RESP_FAILURE;
+   }
+   memcpy(payload + auth_len, &conv_id, sizeof(conv_id));
+   if (send_message(fd, ADMIN_MSG_CONV_RESUMMARIZE, payload,
+                    (uint16_t)(auth_len + sizeof(conv_id))) != 0) {
+      return ADMIN_RESP_SERVICE_ERROR;
+   }
+   /* No read timeout: the daemon answers when every summary is made. */
+   return recv_text_response(fd, response, resp_len);
+}
+
 admin_resp_code_t admin_client_mcp_grant(int fd,
                                          const char *username,
                                          const char *alias,

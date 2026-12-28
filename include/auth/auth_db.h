@@ -2826,6 +2826,13 @@ int summary_node_get_latest(int64_t conv_id, summary_node_t *node_out);
 void summary_node_free(summary_node_t *node);
 
 /**
+ * @brief The user a conversation belongs to (admin access: no owner check)
+ *
+ * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND, AUTH_DB_INVALID or AUTH_DB_FAILURE
+ */
+int conv_db_owner(int64_t conv_id, int *user_id_out);
+
+/**
  * @brief Count conversations for a user
  *
  * @param user_id User ID

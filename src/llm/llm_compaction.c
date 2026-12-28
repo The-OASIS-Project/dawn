@@ -35,6 +35,14 @@
 #include "logging.h"
 #include "utils/string_utils.h"
 
+int llm_compaction_summary_words(int input_tokens) {
+   const int words = input_tokens / LLM_COMPACTION_TOKENS_PER_WORD;
+   if (words < LLM_COMPACTION_SUMMARY_WORDS_MIN) {
+      return LLM_COMPACTION_SUMMARY_WORDS_MIN;
+   }
+   return words > LLM_COMPACTION_SUMMARY_WORDS_MAX ? LLM_COMPACTION_SUMMARY_WORDS_MAX : words;
+}
+
 int llm_compaction_target_tokens(int context_size, float threshold) {
    if (threshold < 0.25f)
       threshold = 0.25f;
@@ -60,7 +68,11 @@ static bool is_image_part(struct json_object *part) {
    return type && (strcmp(type, "image_url") == 0 || strcmp(type, "image") == 0);
 }
 
-int llm_compaction_estimate_range(struct json_object *history, int start_idx, int end_idx) {
+/* llm_compaction_estimate_range(), with or without the reasoning turns replay. */
+static int estimate_range(struct json_object *history,
+                          int start_idx,
+                          int end_idx,
+                          bool with_reasoning) {
    if (!history || !json_object_is_type(history, json_type_array))
       return 0;
 
@@ -80,7 +92,9 @@ int llm_compaction_estimate_range(struct json_object *history, int start_idx, in
 
       /* Reasoning a turn replays (a Claude answer's thinking) counts toward
        * the next request's context too. */
-      total_chars += llm_turn_message_reasoning_chars(msg);
+      if (with_reasoning) {
+         total_chars += llm_turn_message_reasoning_chars(msg);
+      }
 
       if (json_object_object_get_ex(msg, "content", &content_obj)) {
          if (json_object_is_type(content_obj, json_type_string)) {
@@ -128,6 +142,10 @@ int llm_compaction_estimate_range(struct json_object *history, int start_idx, in
 
    size_t tokens = total_chars / 4;
    return (tokens > (size_t)INT_MAX) ? INT_MAX : (int)tokens;
+}
+
+int llm_compaction_estimate_range(struct json_object *history, int start_idx, int end_idx) {
+   return estimate_range(history, start_idx, end_idx, true);
 }
 
 
@@ -251,6 +269,8 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
    /* The input's own size, for the size gate below. */
    const int input_tokens = llm_compaction_estimate_range(
        to_summarize, 0, (int)json_object_array_length(to_summarize));
+   const int text_tokens = estimate_range(to_summarize, 0,
+                                          (int)json_object_array_length(to_summarize), false);
 
    char *summary = NULL;
    llm_compaction_level_t level = LLM_COMPACT_NORMAL;
@@ -261,7 +281,10 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
       if (level == LLM_COMPACT_DETERMINISTIC) {
          summary = llm_compaction_deterministic(to_summarize, LLM_CONTEXT_SUMMARY_TARGET_L3);
       } else if (summarize) {
-         summary = summarize(to_summarize, level, ctx);
+         /* Sized to the text the summarizer reads: reasoning never reaches it. */
+         const int words = level == LLM_COMPACT_NORMAL ? llm_compaction_summary_words(text_tokens)
+                                                       : 0;
+         summary = summarize(to_summarize, level, words, ctx);
       }
       if (summary) {
          /* Written from history that holds untrusted text: what imitates DAWN's
@@ -345,21 +368,40 @@ float llm_compaction_factor_update(float factor, int samples, int d_prompt, int 
    return factor + LLM_COMPACTION_FACTOR_WEIGHT * (sample - factor);
 }
 
-/* The fixed part, as the last request's model read it, then as this one does. */
-static float fixed_part(const llm_compaction_calibration_t *cal) {
-   float fixed = (float)cal->last_prompt - cal->last_factor * (float)cal->last_estimate;
-   return fixed > 0.0f ? fixed * cal->factor / cal->last_factor : 0.0f;
+static bool usable(const llm_compaction_calibration_t *cal) {
+   return cal && cal->known && cal->last_prompt > 0 && cal->last_factor > 0.0f &&
+          cal->factor > 0.0f;
 }
 
-static bool usable(const llm_compaction_calibration_t *cal) {
-   return cal && cal->known && cal->last_factor > 0.0f && cal->factor > 0.0f;
+/* The line a request's size is read on (usable @p cal): through the last
+ * measured request, rescaled to this model.  Its fixed part is what that
+ * request held beyond its history at the density.  The density is a rate of
+ * growth and can run above the history's average reading; then that request's
+ * history alone would outweigh it (a fixed part below zero), and the line runs
+ * through no history at no tokens and the measured request instead, so it still
+ * meets the one count that is known. */
+static void calibration_line(const llm_compaction_calibration_t *cal, float *fixed, float *slope) {
+   const float rescale = cal->factor / cal->last_factor;
+   const float measured_fixed = (float)cal->last_prompt -
+                                cal->last_factor * (float)cal->last_estimate;
+   if (measured_fixed >= 0.0f) {
+      *fixed = measured_fixed * rescale;
+      *slope = cal->factor;
+   } else {
+      /* Below zero only with a history: last_estimate > 0. */
+      *fixed = 0.0f;
+      *slope = (float)cal->last_prompt / (float)cal->last_estimate * rescale;
+   }
 }
 
 int llm_compaction_calibrated_tokens(const llm_compaction_calibration_t *cal, int estimate) {
    if (!usable(cal)) {
       return estimate;
    }
-   const float tokens = fixed_part(cal) + cal->factor * (float)estimate;
+   float fixed = 0.0f;
+   float slope = 0.0f;
+   calibration_line(cal, &fixed, &slope);
+   const float tokens = fixed + slope * (float)estimate;
    return tokens > (float)INT_MAX ? INT_MAX : (int)tokens;
 }
 
@@ -401,19 +443,42 @@ int llm_compaction_reply_room(int max_tokens, int window, int input_tokens) {
    if (window <= 0 || max_tokens <= LLM_REPLY_ROOM_MIN) {
       return max_tokens;
    }
-   /* The estimate reads ~4 characters a token; code, non-English text and
-    * images run denser.  A 10% margin on the input, and 2% of the window. */
-   const int64_t left = (int64_t)window - input_tokens - input_tokens / 10 - window / 50;
+   const int64_t left = (int64_t)window - input_tokens -
+                        input_tokens / LLM_WINDOW_INPUT_MARGIN_DIV - window / LLM_WINDOW_MARGIN_DIV;
    if (left >= max_tokens) {
       return max_tokens;
    }
    return left > LLM_REPLY_ROOM_MIN ? (int)left : LLM_REPLY_ROOM_MIN;
 }
 
+bool llm_compaction_fits_window(int input_tokens, int window) {
+   if (window <= 0) {
+      return true;
+   }
+   const int64_t need = (int64_t)input_tokens + input_tokens / LLM_WINDOW_INPUT_MARGIN_DIV +
+                        window / LLM_WINDOW_MARGIN_DIV + LLM_COMPACTION_SUMMARY_MAX;
+   return need <= window;
+}
+
+float llm_compaction_density(const llm_compaction_calibration_t *cal) {
+   if (!usable(cal) || cal->last_estimate <= 0) {
+      return LLM_COMPACTION_FACTOR_MAX;
+   }
+   /* Never below the line's slope: the average carries the fixed part too.
+    * A short last request (a new chat's first exchange) makes that part most
+    * of it: never above the densest reading either. */
+   const float avg = (float)cal->last_prompt / (float)cal->last_estimate * cal->factor /
+                     cal->last_factor;
+   return avg < LLM_COMPACTION_FACTOR_MAX ? avg : LLM_COMPACTION_FACTOR_MAX;
+}
+
 int llm_compaction_estimate_budget(const llm_compaction_calibration_t *cal, int tokens) {
    if (!usable(cal)) {
       return tokens;
    }
-   const float room = ((float)tokens - fixed_part(cal)) / cal->factor;
+   float fixed = 0.0f;
+   float slope = 0.0f;
+   calibration_line(cal, &fixed, &slope);
+   const float room = ((float)tokens - fixed) / slope;
    return room > 0.0f ? (int)room : 0;
 }

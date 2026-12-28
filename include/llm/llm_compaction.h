@@ -36,6 +36,14 @@ struct json_object;
 
 #define LLM_CONTEXT_SUMMARY_TARGET_L3 150 /* Hard budget for L3 mechanical truncation */
 
+/* A normal summary's word budget: one word per this many estimated tokens of
+ * what it replaces (the estimate reads ~2x under a large model's real count,
+ * so ~1 word per 90 real tokens), within these bounds.  The most stays well
+ * under LLM_COMPACTION_SUMMARY_MAX's characters. */
+#define LLM_COMPACTION_TOKENS_PER_WORD 40
+#define LLM_COMPACTION_SUMMARY_WORDS_MIN 100
+#define LLM_COMPACTION_SUMMARY_WORDS_MAX 1500
+
 /* An image's share of the estimate: vision providers bill an image by its
  * pixel tiles, not its encoded size, so a flat, generous charge per image
  * (about 2000 tokens) beats scaling with base64 length. */
@@ -47,12 +55,18 @@ struct json_object;
  *        last always does
  */
 typedef enum {
-   LLM_COMPACT_NORMAL = 0,       /* An LLM summary, in prose (about 100 words) */
+   LLM_COMPACT_NORMAL = 0,       /* An LLM summary in sections, sized to what it replaces */
    LLM_COMPACT_AGGRESSIVE = 1,   /* An LLM summary, at most five bullets */
    LLM_COMPACT_DETERMINISTIC = 2 /* Mechanical: one short line per message, no LLM call */
 } llm_compaction_level_t;
 
 #define LLM_COMPACT_MAX_LEVEL LLM_COMPACT_DETERMINISTIC
+
+/**
+ * @brief A normal summary's word budget for a range estimated at
+ *        @p input_tokens (LLM_COMPACTION_TOKENS_PER_WORD, within the bounds)
+ */
+int llm_compaction_summary_words(int input_tokens);
 
 /**
  * @brief The tokens a compaction aims for: well under the hard threshold, so
@@ -75,11 +89,14 @@ int llm_compaction_estimate_range(struct json_object *history, int start_idx, in
 char *llm_compaction_deterministic(struct json_object *to_summarize, int token_budget);
 
 /**
- * @brief An LLM summary of @p to_summarize at @p level (normal or aggressive);
- *        heap (caller frees), or NULL when the call fails.
+ * @brief An LLM summary of @p to_summarize at @p level (normal or aggressive),
+ *        a normal one in at most @p words words (sized to the range's text,
+ *        reasoning left out; 0 for aggressive); heap
+ *        (caller frees), or NULL when the call fails.
  */
 typedef char *(*llm_compaction_summarize_fn)(struct json_object *to_summarize,
                                              llm_compaction_level_t level,
+                                             int words,
                                              void *ctx);
 
 /*
@@ -92,7 +109,9 @@ typedef char *(*llm_compaction_summarize_fn)(struct json_object *to_summarize,
  *
  * The factor is learned per model from the growth between two requests of one
  * conversation (the fixed part cancels out), the fixed part per conversation
- * from its last request.
+ * from its last request.  The line always meets that request's measured count:
+ * when the factor would put the fixed part below zero, the history is read at
+ * that request's own average density instead (llm_compaction.c).
  */
 #define LLM_COMPACTION_FACTOR_MIN 0.5f
 #define LLM_COMPACTION_FACTOR_MAX 4.0f
@@ -175,6 +194,27 @@ int llm_compaction_reply_input(const llm_compaction_calibration_t *cal,
  * and @p max_tokens itself when it is no larger or @p window is unknown (<= 0).
  */
 int llm_compaction_reply_room(int max_tokens, int window, int input_tokens);
+
+/* A request's margins against its window: a tenth of its input (the estimate
+ * reads code, non-English text and images low) and a fiftieth of the window. */
+#define LLM_WINDOW_INPUT_MARGIN_DIV 10
+#define LLM_WINDOW_MARGIN_DIV 50
+
+/**
+ * @brief Whether a summarizer request of @p input_tokens fits a model's
+ *        @p window (0: unknown, taken to fit), with the same margins as a reply
+ *        (llm_compaction_reply_room) and room for the longest summary
+ *        (LLM_COMPACTION_SUMMARY_MAX characters, no more tokens than that)
+ */
+bool llm_compaction_fits_window(int input_tokens, int window);
+
+/**
+ * @brief Tokens per estimated token for text with no fixed part around it (a
+ *        summarizer's input): the last measured request's average reading,
+ *        rescaled to this model; LLM_COMPACTION_FACTOR_MAX when nothing is
+ *        measured (the densest reading, so a size check errs large)
+ */
+float llm_compaction_density(const llm_compaction_calibration_t *cal);
 
 /** Maximum bytes of a summary (capped when it is made, never on reload). */
 #define LLM_COMPACTION_SUMMARY_MAX 16384

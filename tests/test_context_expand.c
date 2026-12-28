@@ -59,6 +59,12 @@ int session_effective_user_id(session_t *session) {
    (void)session;
    return s_user;
 }
+static int64_t s_compacted_through;
+int64_t session_prefix_compacted_through(struct session *session, int64_t conv_id) {
+   (void)session;
+   (void)conv_id;
+   return s_compacted_through;
+}
 int session_default_voice_user_id(void) {
    return 0;
 }
@@ -95,6 +101,8 @@ void setUp(void) {
    s_user = alice;
    s_turn_conv = 0;
    s_frame = NULL;
+   s_session.type = SESSION_TYPE_WEBUI; /* saved turn by turn */
+   s_compacted_through = 0;
    if (s_meta == NULL) {
       TEST_ASSERT_EQUAL_INT(0, context_expand_tool_register());
    }
@@ -156,7 +164,8 @@ static void test_wide_span_few_rows_is_read(void) {
    free(out);
 }
 
-/* Over 500 rows: the first 500, and the result says more were left. */
+/* More rows than one read holds: the ones that fit, each with its id, and a
+ * note naming where the next read starts. */
 static void test_over_500_rows_cut(void) {
    const int64_t conv = new_conv(alice);
    const int64_t first = add(conv, alice, "user", "q");
@@ -165,13 +174,16 @@ static void test_over_500_rows_cut(void) {
       last = add(conv, alice, i % 2 ? "user" : "assistant", "r");
    }
    char *out = expand(conv, first, last);
-   TEST_ASSERT_EQUAL_INT(500, count(out, "]: "));
-   /* The rows carry no ids: the note names where the next read starts. */
-   char note[160];
+   const int shown = count(out, "]: ");
+   TEST_ASSERT_TRUE(shown > 0 && shown <= 500);
+   char row[64];
+   snprintf(row, sizeof(row), "[#%lld ", (long long)(first + shown - 1));
+   TEST_ASSERT_NOT_NULL(strstr(out, row)); /* the last row shown, by its id */
+   char note[192];
    snprintf(note, sizeof(note),
-            "more messages in this range: the first 500 messages shown, the last of them id "
-            "%lld; for more, ask for a range starting at id %lld]",
-            (long long)(first + 499), (long long)(first + 500));
+            "the first %d messages shown, the last of them id %lld; for more, ask for a range "
+            "starting at id %lld]",
+            shown, (long long)(first + shown - 1), (long long)(first + shown));
    TEST_ASSERT_NOT_NULL(strstr(out, note));
    free(out);
 }
@@ -312,6 +324,295 @@ static void test_empty_range_says_none(void) {
    free(out);
 }
 
+/* Sets row @p id's time. */
+static void set_time(int64_t id, time_t t) {
+   char sql[128];
+   snprintf(sql, sizeof(sql), "UPDATE messages SET created_at = %lld WHERE id = %lld", (long long)t,
+            (long long)id);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+}
+
+static char *call(const char *value) {
+   int respond = 0;
+   char *out = s_meta->callback("expand", (char *)value, &respond);
+   TEST_ASSERT_NOT_NULL(out);
+   return out;
+}
+
+/* A search lists the matching messages by id and time, the ones holding more
+ * of the words first, and leaves out the tool's own earlier results. */
+static void test_search_finds_where_it_was_said(void) {
+   const int64_t conv = new_conv(alice);
+   s_turn_conv = conv;
+   add(conv, alice, "user", "the weather today");
+   const int64_t pong = add(conv, alice, "user", "Pong scored 21 points on the Atari run");
+   const int64_t atari = add(conv, alice, "assistant", "The Atari emulator is ready.");
+   add(conv, alice, "user", "nothing to see here");
+   /* The tool's own earlier read, which holds the words too. */
+   const conv_message_row_t call_row = {
+      .role = "assistant",
+      .content = "",
+      .tool_calls = "[{\"id\":\"t1\",\"type\":\"function\",\"function\":{\"name\":"
+                    "\"context_expand\",\"arguments\":\"{}\"}}]",
+   };
+   int64_t id = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_add_row(conv, alice, &call_row, &id));
+   const conv_message_row_t result_row = { .role = "tool",
+                                           .content = "Pong Atari echo",
+                                           .tool_call_id = "t1" };
+   const int64_t echo_id = id + 1;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_add_row(conv, alice, &result_row, &id));
+   TEST_ASSERT_EQUAL_INT64(echo_id, id);
+
+   char *out = call("expand::query::Atari PONG");
+   char hit[32];
+   snprintf(hit, sizeof(hit), "#%lld ", (long long)pong);
+   const char *first = strstr(out, hit);
+   snprintf(hit, sizeof(hit), "#%lld ", (long long)atari);
+   const char *second = strstr(out, hit);
+   TEST_ASSERT_NOT_NULL(first);
+   TEST_ASSERT_NOT_NULL(second);
+   TEST_ASSERT_TRUE(first < second); /* both words before one */
+   TEST_ASSERT_NULL(strstr(out, "weather"));
+   TEST_ASSERT_NULL(strstr(out, "echo")); /* its own earlier read */
+   TEST_ASSERT_NOT_NULL(strstr(out, "expand a range around its ID"));
+   free(out);
+
+   out = call("expand::query::zebra");
+   TEST_ASSERT_EQUAL_STRING("No messages match \"zebra\".", out);
+   free(out);
+}
+
+/* since/until narrow a search, and alone show the messages of that time; a
+ * bare until date takes in its whole day. */
+static void test_time_window(void) {
+   const int64_t conv = new_conv(alice);
+   s_turn_conv = conv;
+   const time_t day = 1798761600; /* 2027-01-01 00:00 UTC */
+   const int64_t a = add(conv, alice, "user", "Atari on the first");
+   const int64_t b = add(conv, alice, "user", "Atari on the second, evening");
+   const int64_t c = add(conv, alice, "user", "Atari on the third");
+   set_time(a, day + 3600);
+   set_time(b, day + 86400 + 20 * 3600);
+   set_time(c, day + 2 * 86400 + 3600);
+
+   char *out = call("expand::query::atari::since::2027-01-02::until::2027-01-02");
+   char hit[64];
+   snprintf(hit, sizeof(hit), "#%lld (conversation %lld) 2027-01-02 20:00", (long long)b,
+            (long long)conv);
+   TEST_ASSERT_NOT_NULL(strstr(out, hit));
+   TEST_ASSERT_NULL(strstr(out, "on the first"));
+   TEST_ASSERT_NULL(strstr(out, "on the third"));
+   free(out);
+
+   out = call("expand::since::2027-01-03");
+   TEST_ASSERT_NOT_NULL(strstr(out, "Atari on the third"));
+   TEST_ASSERT_NULL(strstr(out, "Atari on the second"));
+   free(out);
+
+   out = call("expand::until::2027-01-01 12:00");
+   TEST_ASSERT_NOT_NULL(strstr(out, "Atari on the first"));
+   TEST_ASSERT_NULL(strstr(out, "Atari on the second"));
+   free(out);
+
+   out = call("expand::since::last tuesday");
+   TEST_ASSERT_NOT_NULL(strstr(out, "Error: since and until take a date"));
+   free(out);
+   out = call("expand::since::14:00"); /* a clock time alone: no date */
+   TEST_ASSERT_NOT_NULL(strstr(out, "Error: since and until take a date"));
+   free(out);
+}
+
+/* A continued conversation searches itself, then the one it continues. */
+static void test_search_follows_the_lineage(void) {
+   const int64_t parent = new_conv(alice);
+   const int64_t old = add(parent, alice, "user", "the Keen experiment began");
+   const int64_t child = new_conv(alice);
+   char sql[128];
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
+            (long long)parent, (long long)child);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   const int64_t now = add(child, alice, "user", "Keen results so far");
+   s_turn_conv = child;
+   char *out = call("expand::query::keen");
+   char hit[64];
+   snprintf(hit, sizeof(hit), "#%lld ", (long long)now);
+   TEST_ASSERT_NOT_NULL(strstr(out, hit));
+   snprintf(hit, sizeof(hit), "#%lld (conversation %lld) ", (long long)old, (long long)parent);
+   TEST_ASSERT_NOT_NULL(strstr(out, hit));
+   free(out);
+}
+
+/* The continued conversation's strong match is ranked with the turn's, not
+ * crowded out by its weaker ones. */
+static void test_search_ranks_across_the_lineage(void) {
+   const int64_t parent = new_conv(alice);
+   const int64_t both = add(parent, alice, "user", "the keen atari plan");
+   const int64_t child = new_conv(alice);
+   char sql[128];
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
+            (long long)parent, (long long)child);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   for (int i = 0; i < 25; i++) {
+      add(child, alice, "user", "keen again");
+   }
+   s_turn_conv = child;
+   char *out = call("expand::query::keen atari");
+   char hit[64];
+   snprintf(hit, sizeof(hit), "#%lld (conversation %lld) ", (long long)both, (long long)parent);
+   const char *at = strstr(out, hit);
+   TEST_ASSERT_NOT_NULL(at);
+   TEST_ASSERT_EQUAL_PTR(strstr(out, "#"), at); /* first: it holds both words */
+   TEST_ASSERT_EQUAL_INT(20, count(out, " user: "));
+   free(out);
+}
+
+/* A time window over a continued conversation and its continuation: the
+ * older one is read, and the continuation's messages there are named. */
+static void test_time_window_names_the_continuation(void) {
+   const int64_t parent = new_conv(alice);
+   const int64_t child = new_conv(alice);
+   char sql[160];
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
+            (long long)parent, (long long)child);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   const time_t day = 1798761600; /* 2027-01-01 00:00 UTC */
+   const int64_t p = add(parent, alice, "user", "before the continuation");
+   const int64_t c = add(child, alice, "user", "after the continuation");
+   set_time(p, day + 3600);
+   set_time(c, day + 7200);
+   s_turn_conv = child;
+   char *out = call("expand::since::2027-01-01::until::2027-01-01");
+   TEST_ASSERT_NOT_NULL(strstr(out, "before the continuation"));
+   char note[96];
+   snprintf(note, sizeof(note), "Conversation %lld also has messages in that time, ids %lld-%lld",
+            (long long)child, (long long)c, (long long)c);
+   TEST_ASSERT_NOT_NULL(strstr(out, note));
+   free(out);
+
+   /* A private parent can't be read into its public continuation: the
+    * continuation's messages are. */
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET is_private = 1 WHERE id = %lld",
+            (long long)parent);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   out = call("expand::since::2027-01-01::until::2027-01-01");
+   TEST_ASSERT_NOT_NULL(strstr(out, "after the continuation"));
+   TEST_ASSERT_NULL(strstr(out, "before the continuation"));
+   free(out);
+}
+
+/* A voice session's messages are saved only when it goes idle: an empty
+ * search says so. */
+static void test_voice_session_says_unsaved(void) {
+   const int64_t conv = new_conv(alice);
+   s_turn_conv = conv;
+   s_session.type = SESSION_TYPE_DAP2;
+   char *out = call("expand::query::anything");
+   TEST_ASSERT_NOT_NULL(strstr(out, "saved when it goes idle"));
+   free(out);
+}
+
+/* Another user's conversation, named: refused, nothing of it shown. */
+static void test_search_of_other_users_refused(void) {
+   const int64_t theirs = new_conv(bob);
+   add(theirs, bob, "user", "bob's atari secret");
+   char value[96];
+   snprintf(value, sizeof(value), "expand::query::atari::conversation_id::%lld", (long long)theirs);
+   char *out = call(value);
+   TEST_ASSERT_NOT_NULL(strstr(out, "access denied"));
+   TEST_ASSERT_NULL(strstr(out, "secret"));
+   free(out);
+}
+
+/* A snippet cut inside a long message starts and ends on whole characters. */
+static void test_snippet_cut_on_characters(void) {
+   const int64_t conv = new_conv(alice);
+   s_turn_conv = conv;
+   char text[2048];
+   size_t n = 0;
+   for (int i = 0; i < 300; i++) {
+      memcpy(text + n, "\xc3\xa9", 2);
+      n += 2;
+   }
+   memcpy(text + n, " needle ", 8);
+   n += 8;
+   for (int i = 0; i < 300; i++) {
+      memcpy(text + n, "\xc3\xa9", 2);
+      n += 2;
+   }
+   text[n] = '\0';
+   add(conv, alice, "user", text);
+   char *out = call("expand::query::needle");
+   const char *open = strstr(out, ": ...");
+   TEST_ASSERT_NOT_NULL(open);
+   TEST_ASSERT_EQUAL_HEX8(0xc3, (unsigned char)open[5]); /* a lead byte */
+   const char *close = strstr(open, "...\n");
+   TEST_ASSERT_NOT_NULL(close);
+   TEST_ASSERT_EQUAL_HEX8(0xa9, (unsigned char)close[-1]); /* a character's last byte */
+   free(out);
+}
+
+/* A search with no ids looks at what the summaries replaced: messages after
+ * the compaction point are in view and left out, unless ids name them. */
+static void test_search_skips_what_is_in_view(void) {
+   const int64_t conv = new_conv(alice);
+   s_turn_conv = conv;
+   const int64_t old = add(conv, alice, "assistant", "the draft of the plan");
+   const int64_t mark = add(conv, alice, "user", "ok");
+   const int64_t recent = add(conv, alice, "assistant", "I can't find the draft");
+   char sql[128];
+   snprintf(sql, sizeof(sql),
+            "UPDATE conversations SET context_watermark_msg_id = %lld WHERE id = %lld",
+            (long long)mark, (long long)conv);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   char hit[32];
+   char *out = call("expand::query::draft");
+   snprintf(hit, sizeof(hit), "#%lld ", (long long)old);
+   TEST_ASSERT_NOT_NULL(strstr(out, hit));
+   snprintf(hit, sizeof(hit), "#%lld ", (long long)recent);
+   TEST_ASSERT_NULL(strstr(out, hit));
+   TEST_ASSERT_NOT_NULL(strstr(out, "from what the summaries replaced"));
+   free(out);
+   out = call("expand::query::find");
+   TEST_ASSERT_NOT_NULL(strstr(out, "messages still in view were not searched"));
+   free(out);
+   char value[128];
+   snprintf(value, sizeof(value), "expand::query::draft::start_id::%lld::end_id::%lld",
+            (long long)old, (long long)recent);
+   out = call(value);
+   TEST_ASSERT_NOT_NULL(strstr(out, hit)); /* named: searched */
+   free(out);
+}
+
+/* In the turn that applied a compaction, its point isn't saved yet: the live
+ * one bounds the search. */
+static void test_search_skips_what_a_turn_just_summarized(void) {
+   const int64_t conv = new_conv(alice);
+   s_turn_conv = conv;
+   const int64_t old = add(conv, alice, "assistant", "the draft of the plan");
+   s_compacted_through = add(conv, alice, "user", "ok");
+   const int64_t recent = add(conv, alice, "assistant", "I can't find the draft");
+   char *out = call("expand::query::draft");
+   char hit[32];
+   snprintf(hit, sizeof(hit), "#%lld ", (long long)old);
+   TEST_ASSERT_NOT_NULL(strstr(out, hit));
+   snprintf(hit, sizeof(hit), "#%lld ", (long long)recent);
+   TEST_ASSERT_NULL(strstr(out, hit));
+   free(out);
+}
+
+/* A hit from a stored email frames the result as this conversation's, not as
+ * the email: the hits are the conversation's own lines. */
+static void test_search_frames_as_the_conversation(void) {
+   const int64_t conv = new_conv(alice);
+   s_turn_conv = conv;
+   add(conv, alice, "tool", "--- " TOOL_FRAME_EMAIL " ---\nthe invoice is attached\n");
+   char *out = call("expand::query::invoice");
+   TEST_ASSERT_NOT_NULL(strstr(out, "invoice"));
+   TEST_ASSERT_EQUAL_STRING(TOOL_FRAME_CONVERSATION, s_frame);
+   free(out);
+}
+
 int main(void) {
    test_tmp_path(TEST_DB, sizeof(TEST_DB), "test_context_expand.db");
    UNITY_BEGIN();
@@ -324,5 +625,16 @@ int main(void) {
    RUN_TEST(test_oversized_middle_row_read_through);
    RUN_TEST(test_oversized_first_row_shown_cut);
    RUN_TEST(test_empty_range_says_none);
+   RUN_TEST(test_search_finds_where_it_was_said);
+   RUN_TEST(test_time_window);
+   RUN_TEST(test_search_follows_the_lineage);
+   RUN_TEST(test_search_ranks_across_the_lineage);
+   RUN_TEST(test_time_window_names_the_continuation);
+   RUN_TEST(test_voice_session_says_unsaved);
+   RUN_TEST(test_search_of_other_users_refused);
+   RUN_TEST(test_snippet_cut_on_characters);
+   RUN_TEST(test_search_skips_what_is_in_view);
+   RUN_TEST(test_search_skips_what_a_turn_just_summarized);
+   RUN_TEST(test_search_frames_as_the_conversation);
    return UNITY_END();
 }
