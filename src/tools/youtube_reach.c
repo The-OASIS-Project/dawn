@@ -32,6 +32,7 @@
 #include "tools/tool_registry.h"
 #include "tools/youtube_internal.h"
 #include "tools/youtube_service.h"
+#include "utils/string_utils.h"
 
 #define REACH_REPORT "channel_reach_basic_a1"
 #define END_SCREEN_REPORT "channel_end_screens_a2"
@@ -126,7 +127,7 @@ static int list_reports(const yt_auth_t *a,
    char token[256] = "";
    for (int page = 0; page < MAX_PAGES; page++) {
       char url[1024], enc_token[512];
-      yt_url_encode(token, enc_token, sizeof(enc_token));
+      str_url_encode(token, enc_token, sizeof(enc_token));
       snprintf(url, sizeof(url), YT_REPORTING_BASE "/jobs/%s/reports?startTimeAtOrAfter=%s%s%s",
                job_id, since, token[0] ? "&pageToken=" : "", enc_token);
       json_object *root = NULL, *list = NULL, *next = NULL;

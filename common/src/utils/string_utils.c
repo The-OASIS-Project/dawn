@@ -340,6 +340,32 @@ void extract_url_host(const char *url, char *out, size_t out_size) {
    out[len] = '\0';
 }
 
+size_t str_url_encode(const char *in, char *out, size_t out_len) {
+   static const char hex[] = "0123456789ABCDEF";
+   if (!out || out_len == 0) {
+      return 0;
+   }
+   size_t pos = 0;
+   for (const unsigned char *p = (const unsigned char *)in; p && *p; p++) {
+      if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ||
+          *p == '-' || *p == '_' || *p == '.' || *p == '~') {
+         if (pos + 1 >= out_len) {
+            break;
+         }
+         out[pos++] = (char)*p;
+      } else {
+         if (pos + 3 >= out_len) {
+            break;
+         }
+         out[pos++] = '%';
+         out[pos++] = hex[*p >> 4];
+         out[pos++] = hex[*p & 0x0F];
+      }
+   }
+   out[pos] = '\0';
+   return pos;
+}
+
 const char *strcasestr_portable(const char *haystack, const char *needle) {
    if (!haystack || !needle)
       return NULL;

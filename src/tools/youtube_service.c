@@ -36,6 +36,7 @@
 #include "logging.h"
 #include "tools/tool_registry.h"
 #include "tools/youtube_internal.h"
+#include "utils/string_utils.h"
 
 /* First day YouTube Analytics has creatorContentType data */
 #define YT_CONTENT_TYPE_SINCE "2019-01-01"
@@ -279,18 +280,18 @@ yt_rc_t yt_analytics(const yt_auth_t *a,
    strbuf_init(&sb, 512);
    strbuf_appendf(&sb, YT_ANALYTICS_BASE "/reports?ids=channel%%3D%%3DMINE&startDate=%s&endDate=%s",
                   start, end);
-   yt_url_encode(metrics, enc, sizeof(enc));
+   str_url_encode(metrics, enc, sizeof(enc));
    strbuf_appendf(&sb, "&metrics=%s", enc);
    if (dims && dims[0]) {
-      yt_url_encode(dims, enc, sizeof(enc));
+      str_url_encode(dims, enc, sizeof(enc));
       strbuf_appendf(&sb, "&dimensions=%s", enc);
    }
    if (filters && filters[0]) {
-      yt_url_encode(filters, enc, sizeof(enc));
+      str_url_encode(filters, enc, sizeof(enc));
       strbuf_appendf(&sb, "&filters=%s", enc);
    }
    if (sort && sort[0]) {
-      yt_url_encode(sort, enc, sizeof(enc));
+      str_url_encode(sort, enc, sizeof(enc));
       strbuf_appendf(&sb, "&sort=%s", enc);
    }
    if (max_results > 0) {
@@ -877,7 +878,7 @@ static yt_rc_t resolve_channel(const yt_auth_t *a,
    yt_rc_t rc;
    if (kind == YT_CHANNEL_REF_NAME) {
       /* search.list costs 100 quota units; the reply names the channel ID. */
-      yt_url_encode(val, enc, sizeof(enc));
+      str_url_encode(val, enc, sizeof(enc));
       snprintf(url, sizeof(url), YT_DATA_BASE "/search?part=snippet&type=channel&maxResults=1&q=%s",
                enc);
       rc = yt_get_json(a, url, YT_TTL_CLOSED, &root, err, err_len);
@@ -897,7 +898,7 @@ static yt_rc_t resolve_channel(const yt_auth_t *a,
       }
       kind = YT_CHANNEL_REF_ID;
    }
-   yt_url_encode(val, enc, sizeof(enc));
+   str_url_encode(val, enc, sizeof(enc));
    snprintf(url, sizeof(url), YT_DATA_BASE "/channels?part=snippet,statistics,contentDetails&%s=%s",
             kind == YT_CHANNEL_REF_ID ? "id" : "forHandle", enc);
    rc = yt_get_json(a, url, YT_TTL_SHORT, &root, err, err_len);

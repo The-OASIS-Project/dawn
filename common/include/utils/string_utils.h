@@ -223,6 +223,20 @@ const char *strcasestr_portable(const char *haystack, const char *needle);
 void extract_url_host(const char *url, char *out, size_t out_size);
 
 /**
+ * @brief Percent-encode a string for a URL query or form body (RFC 3986)
+ *
+ * Unreserved characters (A-Z a-z 0-9 - _ . ~) pass through; every other byte
+ * becomes %XX.  Stops before a character that would not fit, so the output is
+ * always terminated.
+ *
+ * @param in String to encode (NULL encodes as "")
+ * @param out Output buffer
+ * @param out_len Size of @p out
+ * @return Length written, excluding the terminator
+ */
+size_t str_url_encode(const char *in, char *out, size_t out_len);
+
+/**
  * @brief Check if a period is part of an abbreviation
  *
  * Looks backwards from the period position to find the preceding word

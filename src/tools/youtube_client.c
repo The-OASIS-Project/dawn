@@ -206,24 +206,6 @@ yt_rc_t yt_auth_public(int user_id, yt_auth_t *a) {
  * HTTP
  * ============================================================================= */
 
-void yt_url_encode(const char *in, char *out, size_t out_len) {
-   static const char hex[] = "0123456789ABCDEF";
-   size_t o = 0;
-   for (const unsigned char *p = (const unsigned char *)in; p && *p && o + 4 < out_len; p++) {
-      if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ||
-          *p == '-' || *p == '_' || *p == '.' || *p == '~') {
-         out[o++] = (char)*p;
-      } else {
-         out[o++] = '%';
-         out[o++] = hex[*p >> 4];
-         out[o++] = hex[*p & 15];
-      }
-   }
-   if (out_len) {
-      out[o < out_len ? o : out_len - 1] = '\0';
-   }
-}
-
 /* Google's error body: {"error":{"code":403,"message":"...","errors":[{"reason":"..."}]}} */
 /* @p url names the endpoint in the log: its path only, never the query (the
  * API key rides there) */

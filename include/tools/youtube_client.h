@@ -98,7 +98,4 @@ yt_rc_t yt_post_json(const yt_auth_t *a,
 /** Drop @p user_id's cached owner responses (a relink may be another channel). */
 void yt_cache_forget_user(int user_id);
 
-/** Percent-encode @p in for a query string. */
-void yt_url_encode(const char *in, char *out, size_t out_len);
-
 #endif /* YOUTUBE_CLIENT_H */
