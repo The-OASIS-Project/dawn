@@ -352,6 +352,18 @@ typedef struct {
    uint64_t told_by; /* the turn that put it there (turn_owner_token), 0 = none running */
 } session_notice_t;
 
+/* What a summary's label names (summary_node_labelled): worked out when it is
+ * made, and again at its seam when rows of its range were saved since. */
+typedef struct {
+   int64_t conv_id;    // the conversation the range's rows are in
+   int user_id;        // whose clock its times are shown in
+   int64_t first_id;   // the range's rows (0 for a history saved whole: no ids yet)
+   int64_t last_id;    //
+   int64_t start;      // the first row its text covers (0: it names no rows)
+   time_t began_at;    // a history saved whole: when it began, and when the
+   time_t planned_at;  // range was planned (its messages have no times)
+} session_compaction_label_t;
+
 /* A compaction's state.  The range, its refs and the summary are read and
  * written under history_mutex; the state is atomic.  What the summarizer reads
  * is its runner's alone (the worker's, or a turn's summarizing synchronously),
@@ -375,10 +387,12 @@ typedef struct {
    atomic_bool switched;  // (switched_from under history_mutex)
    session_llm_config_t switched_from;
 
-   char *summary;             // READY: the summary to apply
-   int level;                 // its level (llm_compaction_level_t)
-   time_t last_at;            // when one last finished (cooldown)
-   _Atomic unsigned applied;  // compactions applied (a caller sees whether one was)
+   char *summary;                     // READY: the summary to apply, labelled
+   char *summary_body;                // READY: the same without its label
+   session_compaction_label_t label;  // READY: what its label names
+   int level;                         // its level (llm_compaction_level_t)
+   time_t last_at;                    // when one last finished (cooldown)
+   _Atomic unsigned applied;          // compactions applied (a caller sees whether one was)
 
    // A voice surface's history is saved whole: the messages a compaction took
    // out, and its summary, wait for the voice save (session_voice_save.c).

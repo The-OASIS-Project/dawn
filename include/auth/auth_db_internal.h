@@ -68,7 +68,7 @@
  * DAWN_ENABLE_MCP_BRIDGE_TOOL / DAWN_ENABLE_CODE_PROJECTS. Gating them on a
  * feature flag would fork the schema timeline across binaries; do not do it.
  * (arch-A2) */
-#define AUTH_DB_SCHEMA_VERSION 120
+#define AUTH_DB_SCHEMA_VERSION 121
 
 /* v90 llm_usage_log: in the base schema (created on every start) and repeated by
  * the v90 migration step, so the two can't drift.  The binding_* columns (v91)
@@ -1412,6 +1412,35 @@ int auth_db_migrations_v119(sqlite3 *db);
 /** v120: message_failed, questions whose turn ended with no reply (why, and a
  *  wordless ending's thinking). */
 int auth_db_migrations_v120(sqlite3 *db);
+
+/** v121: summary_nodes.superseded_by; each compacted conversation's stack is
+ *  the node it reloads with, labelled (auth_db_summary_nodes.h). */
+int auth_db_migrations_v121(sqlite3 *db);
+
+/**
+ * @brief summary_node_span() on @p db: the caller holds the lock (or runs the
+ *        migrations)
+ *
+ * @param db           The database
+ * @param conv_id      The conversation
+ * @param first_id     The summarized range's first message (0 or past
+ *                     @p last_id: @p last_id)
+ * @param last_id      Its last
+ * @param cumulative   It starts at the first message any of the conversation's
+ *                     summaries covers, when that is earlier
+ * @param start_out    The first message it covers
+ * @param first_at_out The first message's time (0: none left)
+ * @param last_at_out  The last message's time (0: none left)
+ * @return AUTH_DB_SUCCESS or AUTH_DB_FAILURE
+ */
+int auth_db_summary_span(sqlite3 *db,
+                         int64_t conv_id,
+                         int64_t first_id,
+                         int64_t last_id,
+                         bool cumulative,
+                         int64_t *start_out,
+                         time_t *first_at_out,
+                         time_t *last_at_out);
 
 /**
  * @brief The v98 rebuild's room check: the bytes it needs free next to the

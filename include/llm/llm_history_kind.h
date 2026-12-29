@@ -268,14 +268,29 @@ void llm_history_drop_context(struct json_object *history);
  *        and on reload, from values known when the history is compacted
  *
  * Framed as the conversation's CONVERSATION SUMMARY block, with @p tag when the
- * history has one.  No database ids: a conversation-less history has none, and
- * the same bytes must come back on reload.  @p summary is rendered verbatim
- * (its tag masked): it must be what was stored, neutralized once when it was
- * made, so a change of the neutralizer's rules never re-renders it.
+ * history has one.  No database ids of its own (its label names the rows it
+ * covers when they had ids): the same bytes must come back on reload.
+ * @p summary is rendered verbatim (its tag masked): it must be what was stored,
+ * neutralized once when it was made, so a change of the neutralizer's rules
+ * never re-renders it.
  *
  * @return Heap text (caller frees), or NULL on allocation failure
  */
 char *llm_history_summary_text(const char *summary, const char *tag);
+
+/**
+ * @brief A conversation's summary stack as the one summary a request carries:
+ *        its @p n entries (each as stored, its label first), oldest first, a
+ *        blank line between
+ *
+ * The one join, live (session_compaction) and on reload
+ * (memory_history_request_context), so both send the same bytes.
+ *
+ * @param entries The stack's texts, oldest first
+ * @param n       How many
+ * @return Heap text (caller frees), or NULL on allocation failure
+ */
+char *llm_history_summary_stack(const char *const *entries, int n);
 
 /**
  * @brief Put @p summary in front of the first question at or after @p from,

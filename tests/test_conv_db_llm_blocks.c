@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "auth/auth_db.h"
+#include "auth/auth_db_conv_prefix.h"
 #include "auth/auth_db_messages.h"
 #include "test_tmp.h"
 #include "unity.h"
@@ -178,6 +179,12 @@ static void test_blocks_only_on_assistant_rows(void) {
    sqlite3_close(db);
 }
 
+/* A compaction saved with a turn, as a turn saves one. */
+static int compact(int64_t conv, int user, const char *summary, int64_t last_id) {
+   const conv_turn_save_t save = { .compaction_summary = summary, .compaction_last_id = last_id };
+   return conv_db_save_turn(conv, user, &save, NULL);
+}
+
 static void test_after_id_and_watermark_drop_old_blocks(void) {
    int64_t conv = 0;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(alice_id, "c", &conv));
@@ -189,8 +196,7 @@ static void test_after_id_and_watermark_drop_old_blocks(void) {
    TEST_ASSERT_EQUAL_INT(1, llm.count);
    TEST_ASSERT_EQUAL_INT64(second, llm.ids[0]);
 
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_set_compaction_watermark(conv, alice_id, "summary", first));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, compact(conv, alice_id, "summary", first));
    llm = (llm_rows_t){ 0 };
    conv_db_get_messages_for_llm(conv, alice_id, 0, collect_llm, &llm);
    TEST_ASSERT_EQUAL_INT(2, llm.count);
@@ -198,8 +204,7 @@ static void test_after_id_and_watermark_drop_old_blocks(void) {
    TEST_ASSERT_TRUE(llm.has_blocks[1]);
 
    /* A stale watermark from someone else changes nothing. */
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_set_compaction_watermark(conv, bob_id, "x", second));
+   TEST_ASSERT_NOT_EQUAL(AUTH_DB_SUCCESS, compact(conv, bob_id, "x", second));
    llm = (llm_rows_t){ 0 };
    conv_db_get_messages_for_llm(conv, alice_id, 0, collect_llm, &llm);
    TEST_ASSERT_TRUE(llm.has_blocks[1]);

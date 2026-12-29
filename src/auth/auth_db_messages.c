@@ -34,7 +34,6 @@
 #include "auth/auth_db_internal.h"
 #include "core/message_kind.h"
 #include "image_store.h"
-#include "llm/llm_context_text.h"
 #include "logging.h"
 #include "utils/string_utils.h"
 
@@ -136,10 +135,11 @@ static const auth_db_stmt_def_t s_msg_stmts[] = {
    { "prompt_blob_get", "SELECT bytes FROM prompt_blobs WHERE hash = ?",
      &s_db.stmt_prompt_blob_get },
    /* The v67 watermark, with a monotonic guard so a stale async compaction
-    * can't rewind one a later pass already advanced. */
+    * can't rewind one a later pass already advanced.  The summary it stands
+    * for is its node (summary_nodes). */
    { "conv_set_watermark",
-     "UPDATE conversations SET compaction_summary = ?, context_watermark_msg_id = ? "
-     "WHERE id = ? AND user_id = ? AND ? >= context_watermark_msg_id",
+     "UPDATE conversations SET context_watermark_msg_id = ?1 "
+     "WHERE id = ?2 AND user_id = ?3 AND ?1 >= context_watermark_msg_id",
      &s_db.stmt_conv_set_watermark },
    /* kind-rows: clears blocks, whatever the row. */
    { "msg_gc_blocks",
@@ -1007,57 +1007,6 @@ void conv_db_clear_compacted_blocks(int64_t conv_id, int64_t watermark) {
          return;
       }
    }
-}
-
-int conv_db_set_compaction_watermark(int64_t conv_id,
-                                     int user_id,
-                                     const char *summary,
-                                     int64_t watermark_msg_id) {
-   if (conv_id <= 0 || watermark_msg_id <= 0) {
-      return AUTH_DB_INVALID;
-   }
-   /* Stored as it is sent (a summary is replayed verbatim,
-    * llm_history_summary_text): neutralized here, once. */
-   char *safe = summary ? llm_context_neutralize(summary) : NULL;
-   if (summary && !safe) {
-      return AUTH_DB_FAILURE;
-   }
-
-   pthread_mutex_lock(&s_db.mutex);
-   if (!s_db.initialized) {
-      pthread_mutex_unlock(&s_db.mutex);
-      free(safe);
-      return AUTH_DB_FAILURE;
-   }
-
-   sqlite3_stmt *st = s_db.stmt_conv_set_watermark;
-   sqlite3_reset(st);
-   bind_text_or_null(st, 1, safe);
-   sqlite3_bind_int64(st, 2, watermark_msg_id);
-   sqlite3_bind_int64(st, 3, conv_id);
-   sqlite3_bind_int(st, 4, user_id);
-   sqlite3_bind_int64(st, 5, watermark_msg_id);
-   const int rc = sqlite3_step(st);
-   const int changes = sqlite3_changes(s_db.db);
-   sqlite3_reset(st);
-   sqlite3_clear_bindings(st);
-
-   AUTH_DB_UNLOCK();
-   free(safe);
-
-   if (rc != SQLITE_DONE) {
-      OLOG_ERROR("conv_db_set_compaction_watermark: update failed");
-      return AUTH_DB_FAILURE;
-   }
-
-   /* No change = missing, someone else's, or a stale pass the guard refused:
-    * all benign, and nothing new is out of reach.  Otherwise the blocks the
-    * watermark just passed have no reader left: clear them now, in batches
-    * (conv_db_sweep_compacted_blocks catches any this misses). */
-   if (changes > 0) {
-      conv_db_clear_compacted_blocks(conv_id, watermark_msg_id);
-   }
-   return AUTH_DB_SUCCESS;
 }
 
 int conv_db_sweep_compacted_blocks(int *cleared_out) {

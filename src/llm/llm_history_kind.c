@@ -744,6 +744,29 @@ char *llm_history_summary_text(const char *summary, const char *tag) {
    return out;
 }
 
+char *llm_history_summary_stack(const char *const *entries, int n) {
+   size_t len = 1;
+   for (int i = 0; i < n; i++) {
+      len += strlen(entries[i]) + 2;
+   }
+   char *out = malloc(len);
+   if (!out) {
+      return NULL;
+   }
+   size_t off = 0;
+   for (int i = 0; i < n; i++) {
+      const size_t l = strlen(entries[i]);
+      if (i > 0) {
+         memcpy(out + off, "\n\n", 2);
+         off += 2;
+      }
+      memcpy(out + off, entries[i], l);
+      off += l;
+   }
+   out[off] = '\0';
+   return out;
+}
+
 int llm_history_attach_summary(struct json_object *history,
                                int from,
                                const char *summary,

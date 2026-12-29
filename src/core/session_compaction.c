@@ -34,6 +34,7 @@
 #include "core/prefix_in_force.h"
 #include "core/session_history.h"
 #include "core/session_prefix.h"
+#include "core/user_tz.h"
 #include "llm/llm_compaction.h"
 #include "llm/llm_compaction_range.h"
 #include "llm/llm_context.h"
@@ -106,6 +107,7 @@ typedef struct {
    bool tokens_over;
    llm_image_limit_t image_limit;
    float image_fraction;
+   session_compaction_label_t label; /* what its summary's label names */
 } compaction_run_t;
 
 static void run_free(compaction_run_t *run) {
@@ -266,10 +268,8 @@ static bool plan_locked(session_t *session, struct json_object *hist, compaction
          }
          end = question_at_or_before(hist, start, end - 1);
       }
-      int64_t first_id = 0;
-      int64_t last_id = 0;
-      llm_compaction_summary_ids(hist, start, end, &first_id, &last_id);
-      if (last_id <= 0) {
+      llm_compaction_summary_ids(hist, start, end, &run->label.first_id, &run->label.last_id);
+      if (run->label.last_id <= 0) {
          return false;
       }
    }
@@ -298,6 +298,14 @@ static bool plan_locked(session_t *session, struct json_object *hist, compaction
       return false;
    }
    run->input = input;
+   /* The conversation the range's rows are in: a pinned turn's, or the one the
+    * session holds. */
+   run->label.conv_id = hist == session->turn_history           ? session->turn_pin_conv
+                        : hist == session->conversation_history ? conv
+                                                                : 0;
+   run->label.began_at = session->context_started_at ? session->context_started_at
+                                                     : session->created_at;
+   run->label.planned_at = time(NULL);
    run->kept_tokens = llm_compaction_estimate_range(hist, 0, start) +
                       llm_compaction_estimate_range(hist, end, len);
    const char *tag = llm_history_tag(hist);
@@ -330,8 +338,31 @@ static bool start_locked(session_t *session, struct json_object *hist, compactio
    return true;
 }
 
-/* Summarize the planned range (no lock held).  Returns the summary, or NULL
- * (cancelled, or every level failed). */
+/* @p body behind the label @p label names (summary_node_labelled): the rows it
+ * covers (from the first any of the conversation's summaries covers: it covers
+ * what they did) and their times, or for a history saved whole when it began
+ * and when the range was planned.  Sets @p label's start; takes the database
+ * lock (the span, user_tz), so no other lock but history_mutex may be held.
+ * NULL when out of memory. */
+static char *labelled(session_compaction_label_t *label, const char *body) {
+   int64_t start = label->first_id;
+   time_t first = label->began_at;
+   time_t last = label->planned_at;
+   if (label->last_id > 0 && summary_node_span(label->conv_id, label->first_id, label->last_id,
+                                               true, &start, &first, &last) != AUTH_DB_SUCCESS) {
+      start = label->first_id;
+      first = last = 0; /* the label names the rows alone */
+   }
+   char *out = summary_node_labelled(body, start, label->last_id, first, last,
+                                     user_tz(label->user_id));
+   if (out) {
+      label->start = label->last_id > 0 ? (start > 0 ? start : label->last_id) : 0;
+   }
+   return out;
+}
+
+/* Summarize the planned range (no lock held).  Returns the summary, without
+ * its label, or NULL (cancelled, or every level failed). */
 static char *summarize(const session_t *session,
                        const compaction_run_t *run,
                        const atomic_bool *cancel,
@@ -347,18 +378,27 @@ static char *summarize(const session_t *session,
    return summary;
 }
 
-/* The end of a summary, run or sync: ready to apply, or given up. */
-static void finish(session_t *session, char *summary, int level) {
+/* The end of a summary, run or sync (@p body NULL: none), labelled here, no
+ * lock held: ready to apply, or given up.  Takes @p body. */
+static void finish(session_t *session, compaction_run_t *run, char *body, int level) {
    session_compaction_t *c = &session->compaction;
+   char *summary = NULL;
+   if (body) {
+      run->label.user_id = session_effective_user_id(session);
+      summary = labelled(&run->label, body);
+   }
    pthread_mutex_lock(&session->history_mutex);
    if (summary && !atomic_load(&c->cancel) && !c->closed && c->hist) {
       c->summary = summary;
+      c->summary_body = body;
+      c->label = run->label;
       c->level = level;
       atomic_store(&c->state, COMPACTION_READY);
       OLOG_INFO("Session %u: a summary of %d message(s) is ready (L%d)", session->session_id,
                 c->count, level + 1);
    } else {
       free(summary);
+      free(body);
       clear_range_locked(session);
       atomic_store(&c->state, COMPACTION_IDLE);
       c->last_at = time(NULL);
@@ -375,7 +415,7 @@ static void *worker(void *arg) {
 
    int level = 0;
    char *summary = atomic_load(&c->cancel) ? NULL : summarize(session, run, &c->cancel, &level);
-   finish(session, summary, level);
+   finish(session, run, summary, level);
 
    llm_set_cancel_flag(NULL);
    run_free(run);
@@ -492,8 +532,8 @@ void session_compaction_trigger(session_t *session,
    pthread_mutex_unlock(&session->history_mutex);
    if (!started) {
       OLOG_ERROR("Session %u: couldn't start the compaction worker", session->session_id);
+      finish(session, run, NULL, 0);
       run_free(run);
-      finish(session, NULL, 0);
       session_release(session);
       return;
    }
@@ -603,8 +643,8 @@ void session_compaction_prepare(session_t *session, int extra_tokens) {
    int level = 0;
    char *summary = summarize(session, run, &session->cancel_requested, &level);
    llm_set_cancel_flag_ex(prev_cancel, !session_is_background(session));
+   finish(session, run, summary, level);
    run_free(run);
-   finish(session, summary, level);
 }
 
 bool session_compaction_apply_locked(session_t *session,
@@ -630,12 +670,26 @@ bool session_compaction_apply_locked(session_t *session,
       return false;
    }
 
+   llm_compaction_summary_ids(hist, start, end, &out->first_id, &out->last_id);
+   if (!session_saved_whole(session) && out->last_id > c->label.last_id) {
+      /* Rows of its range were saved after its label was made: the label
+       * names them too, as what is sent is what is stored. */
+      c->label.first_id = out->first_id;
+      c->label.last_id = out->last_id;
+      char *again = labelled(&c->label, c->summary_body);
+      if (again) {
+         free(c->summary);
+         c->summary = again;
+      }
+   }
    out->summary = c->summary;
    c->summary = NULL;
+   free(c->summary_body);
+   c->summary_body = NULL;
+   out->span_start = c->label.start;
    out->level = c->level;
    out->count = c->count;
    out->tokens_before = llm_context_estimate_tokens(hist);
-   llm_compaction_summary_ids(hist, start, end, &out->first_id, &out->last_id);
    out->tail_calls = llm_compaction_tail_call_ids(hist, start, end);
    out->kept_first_id = llm_compaction_kept_first_id(hist, end);
 
@@ -679,9 +733,14 @@ bool session_compaction_apply_locked(session_t *session,
       json_object_put(defs);
    }
    json_object_array_del_idx(hist, (size_t)start, (size_t)c->count);
-   if (llm_history_attach_summary(hist, start, out->summary, c->tag[0] ? c->tag : NULL) < 0) {
+   /* It covers what the stack held: the stack is it alone, rendered as a
+    * reload renders the conversation's nodes. */
+   const char *entries[] = { out->summary };
+   char *stack = llm_history_summary_stack(entries, 1);
+   if (!stack || llm_history_attach_summary(hist, start, stack, c->tag[0] ? c->tag : NULL) < 0) {
       OLOG_ERROR("Session %u: out of memory putting the summary in place", session->session_id);
    }
+   free(stack);
    /* A declared boundary: nothing before it reads as it did. */
    (void)llm_history_drop_turn_blocks(hist);
    prefix_in_force_reset_to_history(hist);
@@ -724,6 +783,8 @@ void session_compaction_drop_locked(session_t *session) {
    if (atomic_load(&c->state) == COMPACTION_READY) {
       free(c->summary);
       c->summary = NULL;
+      free(c->summary_body);
+      c->summary_body = NULL;
       clear_range_locked(session);
       atomic_store(&c->state, COMPACTION_IDLE);
    }
@@ -803,6 +864,8 @@ void session_compaction_teardown(session_t *session) {
    pthread_mutex_lock(&session->history_mutex);
    free(c->summary);
    c->summary = NULL;
+   free(c->summary_body);
+   c->summary_body = NULL;
    clear_range_locked(session);
    atomic_store(&c->state, COMPACTION_IDLE);
    json_object_put(c->voice_removed);

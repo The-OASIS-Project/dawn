@@ -346,6 +346,8 @@ int session_save_voice_conversation(session_t *session, int64_t *conv_id_out) {
          .tools = tools ? json_object_to_json_string_ext(tools, JSON_C_TO_STRING_PLAIN) : NULL,
          .in_force = in_force,
          .compaction_summary = compacted ? cmp->voice_summary : NULL,
+         /* Its text covers every row a compaction took out (its label: since
+          * the history began). */
          .compaction_first_id = removed_first,
          .compaction_last_id = compacted ? watermark : 0,
          .compaction_level = cmp->voice_level,

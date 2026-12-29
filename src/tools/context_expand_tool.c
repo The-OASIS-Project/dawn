@@ -140,7 +140,7 @@ static const treg_param_t context_expand_params[] = {
    {
        .name = "start_id",
        .description = "First message ID of a range to show (with end_id). "
-                      "Omit every ID to show what this conversation's summary replaced.",
+                      "Omit every ID to list this conversation's summaries.",
        .type = TOOL_PARAM_TYPE_INT,
        .required = false,
        .maps_to = TOOL_MAPS_TO_CUSTOM,
@@ -196,8 +196,8 @@ static const treg_param_t context_expand_params[] = {
    },
    {
        .name = "node_id",
-       .description = "A summary node's ID (from an earlier expand): returns it and the "
-                      "summary before it, for drill-down.",
+       .description = "A summary node's ID (from the list): returns its text and the IDs "
+                      "and ranges of the nodes it replaced, for drill-down.",
        .type = TOOL_PARAM_TYPE_INT,
        .required = false,
        .maps_to = TOOL_MAPS_TO_CUSTOM,
@@ -216,9 +216,10 @@ static const tool_metadata_t context_expand_metadata = {
 
    .description = "Show the original messages a CONVERSATION SUMMARY block replaced, or of a "
                   "past conversation a recall or memory result points to. "
-                  "Call it with no IDs for the latest summary's messages; use "
-                  "start_id/end_id (with conversation_id for another conversation) for a "
-                  "range of message IDs, or node_id to drill down through earlier summaries. "
+                  "Call it with no IDs to list this conversation's summaries (node IDs, "
+                  "message ranges, dates, sizes); use start_id/end_id (with conversation_id "
+                  "for another conversation) for a range of message IDs, or node_id to read a "
+                  "summary and drill down through the ones it replaced. "
                   "To find where something was said, search with query (and since/until "
                   "for a time); each message shows its ID and time.",
    .params = context_expand_params,
@@ -326,35 +327,104 @@ static int expand_message_cb(const conversation_message_t *msg, void *ctx) {
    return 0;
 }
 
-/* The range of the latest summary of this turn's conversation (or of the one
- * it continues); false when there is none. */
-static bool latest_summary_range(int64_t *conv_out, int64_t *start_out, int64_t *end_out) {
+/* Most nodes the summary index lists, newest first, and the most one line of
+ * it takes (two ids and two times of up to 19 digits each, and its words). */
+#define INDEX_MAX_NODES 40
+#define INDEX_LINE_MAX 200
+
+/* A node's ", replaced by node N": its words and an id of up to 19 digits. */
+#define REPLACED_BY_MAX 48
+
+/* Node @p n's line of the summary index, appended at *@p off of @p buf. */
+static void index_line(char *buf,
+                       size_t cap,
+                       size_t *off,
+                       const summary_node_info_t *n,
+                       const tz_t *zone) {
+   char when[2 * EXPAND_TIME_MAX + 8] = "";
+   if (n->first_at > 0 && n->last_at > 0) {
+      char first[EXPAND_TIME_MAX];
+      char last[EXPAND_TIME_MAX];
+      format_time(zone, n->first_at, first);
+      format_time(zone, n->last_at, last);
+      snprintf(when, sizeof(when), ", %s - %s", first, last);
+   }
+   char by[REPLACED_BY_MAX] = "";
+   if (n->superseded_by > 0) {
+      snprintf(by, sizeof(by), ", replaced by node %lld", (long long)n->superseded_by);
+   }
+   const int w = snprintf(buf + *off, cap - *off,
+                          "- node %lld: messages %lld-%lld%s, ~%d tokens%s\n", (long long)n->id,
+                          (long long)n->msg_id_start, (long long)n->msg_id_end, when,
+                          n->token_count, by);
+   *off += w > 0 && (size_t)w < cap - *off ? (size_t)w : 0;
+}
+
+/* The summaries of this turn's conversation (or, with none, of the one it
+ * continues): each node's id, messages, times and size, the ones its requests
+ * carry first.  Ids and ranges only: a node's text is read with node_id. */
+static char *summary_index(void) {
    int64_t conv_id = turn_conversation();
    const int user_id = tool_get_current_user_id();
    if (conv_id <= 0 || user_id <= 0) {
-      return false;
+      return strdup("This conversation has no summary to expand.");
    }
+   const tz_t *zone = user_tz(user_id); /* before the reads: it takes the database lock */
+   summary_node_info_t nodes[INDEX_MAX_NODES];
    for (int hop = 0; hop < 2 && conv_id > 0; hop++) {
       conversation_t conv = { 0 };
       if (conv_db_get(conv_id, user_id, &conv) != AUTH_DB_SUCCESS) {
          conv_free(&conv);
-         return false; /* not the user's */
+         break; /* not the user's */
       }
       const int64_t parent = conv.continued_from;
+      const bool compacted = conv.context_watermark_msg_id > 0;
       conv_free(&conv);
-      summary_node_t node = { 0 };
-      if (summary_node_get_latest(conv_id, &node) == AUTH_DB_SUCCESS && node.msg_id_start > 0 &&
-          node.msg_id_end >= node.msg_id_start) {
-         *conv_out = conv_id;
-         *start_out = node.msg_id_start;
-         *end_out = node.msg_id_end;
-         summary_node_free(&node);
-         return true;
+      int n = 0;
+      int total = 0;
+      if (summary_node_index(conv_id, nodes, INDEX_MAX_NODES, &n, &total) != AUTH_DB_SUCCESS) {
+         return strdup(TOOL_RESULT_ERROR_MARK "Error: failed to read the summaries.");
       }
-      summary_node_free(&node);
-      conv_id = parent;
+      if (n == 0) {
+         conv_id = parent;
+         continue;
+      }
+      const size_t cap = (size_t)n * INDEX_LINE_MAX + 512;
+      char *buf = malloc(cap);
+      if (!buf) {
+         return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
+      }
+      int w = snprintf(buf, cap, "Summaries of conversation %lld (times in %s).\n",
+                       (long long)conv_id, tz_name(zone));
+      size_t off = w > 0 ? (size_t)w : 0;
+      for (int pass = 0; pass < 2; pass++) {
+         bool heading = false;
+         for (int i = 0; i < n; i++) {
+            const bool in_view = compacted && nodes[i].superseded_by == 0;
+            if (in_view != (pass == 0)) {
+               continue;
+            }
+            if (!heading) {
+               w = snprintf(buf + off, cap - off, "%s\n",
+                            pass == 0 ? "In view (the summary this conversation carries):"
+                                      : "Not in view (replaced, or left before a compaction):");
+               off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
+               heading = true;
+            }
+            index_line(buf, cap, &off, &nodes[i], zone);
+         }
+      }
+      if (total > n) {
+         w = snprintf(buf + off, cap - off, "(%d older not listed)\n", total - n);
+         off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
+      }
+      snprintf(buf + off, cap - off,
+               "node_id reads a summary and names those it replaced; start_id/end_id (with "
+               "conversation_id %lld) shows the messages of a range.",
+               (long long)conv_id);
+      return buf;
    }
-   return false;
+   return strdup("This conversation has no summary to expand.");
 }
 
 /* Text others wrote can sit in rows read back: a stored email or page (its own
@@ -839,6 +909,68 @@ static char *locate(int64_t conv_id,
    return buf;
 }
 
+/* Summary node @p node_id: its text, and the nodes it replaced (ids and
+ * ranges, to read in turn). */
+static char *node_read(int64_t node_id) {
+   const int user_id = tool_get_current_user_id();
+   if (user_id <= 0) {
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: no authenticated user.");
+   }
+   summary_node_t node = { 0 };
+   /* One answer for a node that isn't there and one that isn't the user's (or
+    * is private text leaving its lineage): node ids are sequential, and whose
+    * exist is not the model's to learn. */
+   if (summary_node_get(node_id, &node) != AUTH_DB_SUCCESS ||
+       !summary_readable(node.conversation_id, turn_conversation(), user_id)) {
+      summary_node_free(&node);
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: summary node not found.");
+   }
+   summary_node_info_t all[INDEX_MAX_NODES];
+   int n = 0;
+   if (summary_node_index(node.conversation_id, all, INDEX_MAX_NODES, &n, NULL) !=
+       AUTH_DB_SUCCESS) {
+      n = 0;
+   }
+   const size_t cap = (node.summary_text ? strlen(node.summary_text) : 0) +
+                      (size_t)n * INDEX_LINE_MAX + 512;
+   char *buf = malloc(cap);
+   if (!buf) {
+      summary_node_free(&node);
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
+   }
+   char by[REPLACED_BY_MAX] = "";
+   if (node.superseded_by > 0) {
+      snprintf(by, sizeof(by), ", replaced by node %lld", (long long)node.superseded_by);
+   }
+   int w = snprintf(buf, cap,
+                    "Summary node %lld (depth %d, L%d, msgs %lld-%lld, conv %lld%s):\n\n%s\n",
+                    (long long)node.id, node.depth, node.level + 1, (long long)node.msg_id_start,
+                    (long long)node.msg_id_end, (long long)node.conversation_id, by,
+                    node.summary_text ? node.summary_text : "(empty)");
+   size_t off = w > 0 && (size_t)w < cap ? (size_t)w : 0;
+   bool heading = false;
+   for (int i = 0; i < n; i++) {
+      if (all[i].superseded_by != node.id) {
+         continue;
+      }
+      w = snprintf(buf + off, cap - off, "%s node %lld (msgs %lld-%lld)",
+                   heading ? "," : "\nIt replaced:", (long long)all[i].id,
+                   (long long)all[i].msg_id_start, (long long)all[i].msg_id_end);
+      off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
+      heading = true;
+   }
+   if (heading) {
+      snprintf(buf + off, cap - off, ". Read one with node_id.\n");
+   }
+   OLOG_INFO("context_expand: returned node %lld (depth %d)", (long long)node.id, node.depth);
+   /* The conversation it was made from: outside text it paraphrases frames the
+    * result, as a read of its rows would. */
+   const int64_t source = node.conversation_id;
+   summary_node_free(&node);
+   frame_result(NULL, false, &source, 1, user_id);
+   return buf;
+}
+
 static char *context_expand_callback(const char *action, char *value, int *should_respond) {
    (void)action;
    *should_respond = 1;
@@ -864,102 +996,18 @@ static char *context_expand_callback(const char *action, char *value, int *shoul
    }
 
    /* Looking for something (words, a time): before the no-ids default below,
-    * which would narrow it to the latest summary's range. */
+    * which lists the summaries. */
    if (node_id <= 0 && (query[0] || since[0] || until[0])) {
       return locate(conv_id, start_id, end_id, query, since, until);
    }
 
-   /* Nothing named: the messages this conversation's summary replaced (the
-    * CONVERSATION SUMMARY block carries no ids; its range is the latest
-    * summary's).  The rows read are capped, not the span of ids (global and
-    * sparse). */
-   if (node_id <= 0 && start_id <= 0 && end_id <= 0 &&
-       !latest_summary_range(&conv_id, &start_id, &end_id)) {
-      return strdup("This conversation has no summary to expand.");
+   /* Nothing named: the conversation's summaries, to choose from. */
+   if (node_id <= 0 && start_id <= 0 && end_id <= 0) {
+      return summary_index();
    }
 
-   /* Node-based expansion: return the node's prior summary for multi-resolution drill-down */
    if (node_id > 0) {
-      int user_id = tool_get_current_user_id();
-      if (user_id <= 0)
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: no authenticated user.");
-
-      summary_node_t node = { 0 };
-      /* One answer for a node that isn't there and one that isn't the user's:
-       * node ids are sequential, and whose exist is not the model's to learn. */
-      if (summary_node_get(node_id, &node) != AUTH_DB_SUCCESS) {
-         summary_node_free(&node);
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: summary node not found.");
-      }
-
-      /* The user's own, and no private summary leaving its lineage (the prior
-       * node may be another conversation's: the one this continues). */
-      const int64_t turn_conv = turn_conversation();
-      if (!summary_readable(node.conversation_id, turn_conv, user_id)) {
-         summary_node_free(&node);
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: summary node not found.");
-      }
-
-      /* Pre-fetch prior node to right-size the buffer */
-      summary_node_t prior = { 0 };
-      bool has_prior = false;
-      if (node.prior_node_id > 0) {
-         has_prior = (summary_node_get(node.prior_node_id, &prior) == AUTH_DB_SUCCESS);
-         if (has_prior && !summary_readable(prior.conversation_id, turn_conv, user_id)) {
-            summary_node_free(&prior);
-            has_prior = false;
-         }
-      }
-
-      /* The conversations these summaries were made from: outside text they
-       * paraphrase frames the result, as a read of their rows would. */
-      const int64_t sources[2] = { node.conversation_id, has_prior ? prior.conversation_id : 0 };
-      size_t summary_len = node.summary_text ? strlen(node.summary_text) : 0;
-      size_t prior_len = (has_prior && prior.summary_text) ? strlen(prior.summary_text) : 0;
-      size_t buf_size = summary_len + prior_len + 512;
-      char *buf = malloc(buf_size);
-      if (!buf) {
-         if (has_prior)
-            summary_node_free(&prior);
-         summary_node_free(&node);
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
-      }
-
-      size_t offset = 0;
-      size_t cap = buf_size;
-      int written;
-
-      written = snprintf(buf, cap,
-                         "Summary node %lld (depth %d, L%d, msgs %lld-%lld, conv %lld):\n\n",
-                         (long long)node.id, node.depth, node.level + 1,
-                         (long long)node.msg_id_start, (long long)node.msg_id_end,
-                         (long long)node.conversation_id);
-      if (written > 0 && (size_t)written < cap)
-         offset = (size_t)written;
-
-      if (has_prior && offset < cap - 1) {
-         written = snprintf(buf + offset, cap - offset,
-                            "Prior summary (node %lld, depth %d):\n%s\n\n", (long long)prior.id,
-                            prior.depth, prior.summary_text ? prior.summary_text : "(empty)");
-         if (written > 0 && offset + (size_t)written < cap)
-            offset += (size_t)written;
-         summary_node_free(&prior);
-      } else if (has_prior) {
-         summary_node_free(&prior);
-      }
-
-      if (offset < cap - 1) {
-         written = snprintf(buf + offset, cap - offset, "This node's summary:\n%s\n",
-                            node.summary_text ? node.summary_text : "(empty)");
-         if (written > 0 && offset + (size_t)written < cap)
-            offset += (size_t)written;
-      }
-
-      OLOG_INFO("context_expand: returned node %lld (depth %d, %zu bytes)", (long long)node_id,
-                node.depth, offset);
-      summary_node_free(&node);
-      frame_result(NULL, false, sources, sources[1] > 0 ? 2 : 1, user_id);
-      return buf;
+      return node_read(node_id);
    }
 
    return expand_ids(conv_id, start_id, end_id);

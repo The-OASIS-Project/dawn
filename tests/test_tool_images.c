@@ -294,7 +294,7 @@ static void add_tool_turn(int64_t conv, int user, const char *call_id, const cha
 
 /* @p conv rebuilt as a model's request. */
 static struct json_object *reload(int64_t conv, int user) {
-   struct json_object *hist = memory_history_request_context(conv, user, 0, NULL, NULL, NULL);
+   struct json_object *hist = memory_history_request_context(conv, user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(hist);
    return hist;
 }

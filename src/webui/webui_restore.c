@@ -58,8 +58,8 @@ static json_object *webui_build_conversation_context(int user_id,
                                                      const conversation_t *conv,
                                                      int64_t conv_id,
                                                      int *count_out) {
-   return memory_history_request_context(conv_id, user_id, conv->context_watermark_msg_id,
-                                         conv->compaction_summary, NULL, count_out);
+   return memory_history_request_context(conv_id, user_id, conv->context_watermark_msg_id, NULL,
+                                         count_out);
 }
 
 /* A conversation's stored LLM settings (llm_selection_from_row: none of its own

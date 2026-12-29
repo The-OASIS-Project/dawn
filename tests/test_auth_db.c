@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include "auth/auth_db.h"
+#include "auth/auth_db_conv_prefix.h"
 #include "auth/auth_db_internal.h"
 #include "core/tz.h"
 #include "core/user_tz.h"
@@ -1017,8 +1018,24 @@ static int wm_count_cb(const conversation_message_t *msg, void *ctx) {
    return 0;
 }
 
-/* conv_db_set_compaction_watermark: advances forward, rejects a stale rewind
- * (watermark AND summary), and rejects an invalid (<=0) watermark. */
+/* A compaction saved with a turn, as a turn saves one. */
+static int compact(int64_t conv_id, int user_id, const char *summary, int64_t last_id) {
+   const conv_turn_save_t save = { .compaction_summary = summary, .compaction_last_id = last_id };
+   return conv_db_save_turn(conv_id, user_id, &save, NULL);
+}
+
+/* The conversation's active stack holds one node, of text @p text. */
+static void assert_stack_is(int64_t conv_id, const char *text) {
+   summary_node_t *nodes = NULL;
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv_id, &nodes, &n));
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_EQUAL_STRING(text, nodes[0].summary_text);
+   summary_nodes_free(nodes, n);
+}
+
+/* A compaction's watermark advances forward and its node replaces the stack;
+ * a stale one (a later compaction saved first) leaves both as they are. */
 static void test_compaction_watermark_monotonic(void) {
    int user_id = create_and_get_id("wm_mono", "hash", false);
    int64_t conv_id = 0;
@@ -1026,33 +1043,28 @@ static void test_compaction_watermark_monotonic(void) {
 
    conversation_t conv;
 
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_set_compaction_watermark(conv_id, user_id, "summary v1", 100));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, compact(conv_id, user_id, "summary v1", 100));
    memset(&conv, 0, sizeof(conv));
    conv_db_get(conv_id, user_id, &conv);
    TEST_ASSERT_EQUAL_INT64(100, conv.context_watermark_msg_id);
-   TEST_ASSERT_EQUAL_STRING("summary v1", conv.compaction_summary);
+   TEST_ASSERT_NULL(conv.compaction_summary); /* the node is the record */
    conv_free(&conv);
+   assert_stack_is(conv_id, "summary v1");
 
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_set_compaction_watermark(conv_id, user_id, "summary v2", 200));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, compact(conv_id, user_id, "summary v2", 200));
    memset(&conv, 0, sizeof(conv));
    conv_db_get(conv_id, user_id, &conv);
    TEST_ASSERT_EQUAL_INT64(200, conv.context_watermark_msg_id);
    conv_free(&conv);
+   assert_stack_is(conv_id, "summary v2");
 
-   /* Stale rewind: 150 < 200 -> benign no-op (success), watermark + summary unchanged. */
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_set_compaction_watermark(conv_id, user_id, "summary STALE", 150));
+   /* Stale rewind: 150 < 200 -> benign no-op (success), watermark + stack unchanged. */
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, compact(conv_id, user_id, "summary STALE", 150));
    memset(&conv, 0, sizeof(conv));
    conv_db_get(conv_id, user_id, &conv);
    TEST_ASSERT_EQUAL_INT64(200, conv.context_watermark_msg_id);
-   TEST_ASSERT_EQUAL_STRING("summary v2", conv.compaction_summary);
    conv_free(&conv);
-
-   /* Invalid watermark (<= 0). */
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_INVALID,
-                         conv_db_set_compaction_watermark(conv_id, user_id, "x", 0));
+   assert_stack_is(conv_id, "summary v2");
 }
 
 /* conv_db_get_messages_after: after_id=0 returns all; bounding excludes <= after_id. */

@@ -42,6 +42,7 @@
 #include "core/conv_turn_lease.h"
 #include "core/job_manager.h"
 #include "core/session_manager.h"
+#include "core/user_tz.h"
 #include "dawn_error.h"
 #include "llm/llm_compaction.h"
 #include "llm/llm_compaction_range.h"
@@ -224,6 +225,24 @@ static int rebuild(struct json_object *hist,
    return SUCCESS;
 }
 
+/* The newest, which the conversation's requests carry, behind its label
+ * (summary_node_labelled), as a compaction stores it. */
+static int label_newest(int64_t conv_id, int user_id, int64_t watermark, char **text) {
+   int64_t start = 0;
+   time_t first = 0;
+   time_t last = 0;
+   if (summary_node_span(conv_id, 0, watermark, true, &start, &first, &last) != AUTH_DB_SUCCESS) {
+      return FAILURE;
+   }
+   char *with = summary_node_labelled(*text, start, watermark, first, last, user_tz(user_id));
+   if (!with) {
+      return FAILURE;
+   }
+   free(*text);
+   *text = with;
+   return SUCCESS;
+}
+
 /* Write them holding the conversation's lease (no turn runs on it meanwhile),
  * and have every session holding it build its history again at its next turn. */
 static int write_all(int64_t conv_id,
@@ -297,7 +316,7 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
    if (llm_resolve_config(&cfg, &resolved) == 0) {
       say(out, sizeof(out), &off, "Model: %s\n", resolved.model ? resolved.model : "(default)");
    }
-   struct json_object *hist = memory_history_request_context(conv_id, user_id, 0, NULL, NULL, NULL);
+   struct json_object *hist = memory_history_request_context(conv_id, user_id, 0, NULL, NULL);
    if (!hist) {
       free(seed);
       return send_text_response(client_fd, ADMIN_RESP_SERVICE_ERROR, "Its rows couldn't be read.");
@@ -316,6 +335,10 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
    free(seed);
    llm_set_cancel_flag(NULL);
    json_object_put(hist);
+   if (rc == SUCCESS && label_newest(conv_id, user_id, watermark, &texts[n - 1]) != SUCCESS) {
+      say(out, sizeof(out), &off, "Its label couldn't be made.\n");
+      rc = FAILURE;
+   }
    if (rc == SUCCESS) {
       rc = write_all(conv_id, user_id, watermark, spans, n, texts, levels, &w);
       say(out, sizeof(out), &off, "%s",

@@ -605,10 +605,41 @@ static bool plain_system(struct json_object *msg) {
           llm_history_kind_of(msg) == MESSAGE_KIND_NONE;
 }
 
+/* Conversation @p conv_id's summary stack (its active nodes, oldest first),
+ * put in front of @p hist's first question; its length added to
+ * *@p text_len.  None is SUCCESS. */
+static int attach_stack(struct json_object *hist, int64_t conv_id, size_t *text_len) {
+   summary_node_t *nodes = NULL;
+   int n = 0;
+   if (summary_node_active_stack(conv_id, &nodes, &n) != AUTH_DB_SUCCESS) {
+      return FAILURE;
+   }
+   if (n == 0) {
+      return SUCCESS;
+   }
+   const char **entries = calloc((size_t)n, sizeof(*entries));
+   char *stack = NULL;
+   if (entries) {
+      for (int i = 0; i < n; i++) {
+         entries[i] = nodes[i].summary_text ? nodes[i].summary_text : "";
+      }
+      stack = llm_history_summary_stack(entries, n);
+   }
+   const int rc = stack && llm_history_attach_summary(hist, 0, stack, llm_history_tag(hist)) >= 0
+                      ? SUCCESS
+                      : FAILURE;
+   if (rc == SUCCESS) {
+      *text_len += strlen(stack);
+   }
+   free(stack);
+   free(entries);
+   summary_nodes_free(nodes, n);
+   return rc;
+}
+
 struct json_object *memory_history_request_context(int64_t conv_id,
                                                    int user_id,
                                                    int64_t watermark,
-                                                   const char *compaction_summary,
                                                    size_t *text_len_out,
                                                    int *rows_out) {
    if (text_len_out) {
@@ -663,16 +694,11 @@ struct json_object *memory_history_request_context(int64_t conv_id,
    if (prefix) {
       (void)prefix_message_install(hist, prefix);
    }
-   /* The compaction's summary, in front of the first kept question, rendered
-    * as the live compaction sent it (llm_history_attach_summary). */
-   if (watermark > 0 && compaction_summary && compaction_summary[0]) {
-      if (llm_history_attach_summary(hist, 0, compaction_summary, llm_history_tag(hist)) >= 0) {
-         text_len += strlen(compaction_summary);
-      } else {
-         OLOG_WARNING("memory_history_loader: conv %lld: compaction summary left out (out of "
-                      "memory)",
-                      (long long)conv_id);
-      }
+   /* The summary stack, in front of the first kept question, rendered as the
+    * live compaction sent it (llm_history_summary_stack). */
+   if (watermark > 0 && attach_stack(hist, conv_id, &text_len) != SUCCESS) {
+      OLOG_WARNING("memory_history_loader: conv %lld: compaction summary left out",
+                   (long long)conv_id);
    }
    if (text_len_out) {
       *text_len_out = text_len;
@@ -792,8 +818,7 @@ struct json_object *memory_history_load_for_llm(int64_t conv_id,
    }
    struct json_object *hist = memory_history_request_context(conv_id, user_id,
                                                              conv.context_watermark_msg_id,
-                                                             conv.compaction_summary, text_len_out,
-                                                             NULL);
+                                                             text_len_out, NULL);
    conv_free(&conv);
    return hist;
 }

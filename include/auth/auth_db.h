@@ -36,6 +36,7 @@
 
 #ifdef ENABLE_AUTH
 #include "auth/auth_crypto.h"
+#include "auth/auth_db_summary_nodes.h"
 #else
 /* When auth is disabled, define constants directly so structs compile
  * without libsodium. Values match auth_crypto.h definitions. */
@@ -2430,26 +2431,6 @@ int conv_db_set_title_locked(int64_t conv_id, int user_id, int locked);
 int conv_db_update_context(int64_t conv_id, int user_id, int context_tokens, int context_max);
 
 /**
- * @brief Persist a compaction watermark + summary on a conversation (v67).
- *
- * Replaces fork-on-compaction: records @watermark_msg_id (the last compacted
- * message id) and @summary on the SAME conversation row. Reload then bounds
- * context to messages with id > watermark + the summary. Single atomic UPDATE
- * with a monotonic guard (a stale watermark <= the stored one is a no-op).
- *
- * @param conv_id Conversation id (> 0).
- * @param user_id Owner id (ownership-checked in the UPDATE).
- * @param summary Latest compaction summary (may be NULL); stored neutralized
- *        (llm_context_neutralize), as it will be sent.
- * @param watermark_msg_id Last compacted message id (> 0; <= 0 returns AUTH_DB_INVALID).
- * @return AUTH_DB_SUCCESS (incl. benign no-op), AUTH_DB_INVALID, or AUTH_DB_FAILURE.
- */
-int conv_db_set_compaction_watermark(int64_t conv_id,
-                                     int user_id,
-                                     const char *summary,
-                                     int64_t watermark_msg_id);
-
-/**
  * @brief Lock LLM settings for a conversation
  *
  * Updates LLM settings only if message_count is 0 (first message lock).
@@ -2780,50 +2761,6 @@ int conv_db_briefing_mark_extracted(int64_t conv_id,
  * @return AUTH_DB_SUCCESS, AUTH_DB_FORBIDDEN, or AUTH_DB_FAILURE
  */
 int conv_db_briefing_end(int64_t conv_id, int user_id, int64_t *end_id_out, bool *replied_out);
-
-/* =============================================================================
- * Summary Nodes (LCM Phase 4 — hierarchical summaries)
- * ============================================================================= */
-
-typedef struct {
-   int64_t id;
-   int64_t conversation_id;
-   int64_t prior_node_id;
-   int depth;
-   int64_t msg_id_start;
-   int64_t msg_id_end;
-   int level;
-   char *summary_text;
-   int token_count;
-   time_t created_at;
-} summary_node_t;
-
-
-/**
- * @brief Get a summary node by ID
- *
- * @param node_id Node ID
- * @param node_out Output: node data (summary_text is heap-allocated, caller frees)
- * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND, or AUTH_DB_FAILURE
- */
-int summary_node_get(int64_t node_id, summary_node_t *node_out);
-
-/**
- * @brief Get the most recent summary node for a conversation
- *
- * Queries summary_nodes for the given conversation ID only (the
- * conversation it continues isn't searched).
- *
- * @param conv_id Conversation ID to query
- * @param node_out Output: latest node (summary_text is heap-allocated, caller frees)
- * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND, or AUTH_DB_FAILURE
- */
-int summary_node_get_latest(int64_t conv_id, summary_node_t *node_out);
-
-/**
- * @brief Free heap-allocated fields in a summary_node_t
- */
-void summary_node_free(summary_node_t *node);
 
 /**
  * @brief The user a conversation belongs to (admin access: no owner check)

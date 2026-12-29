@@ -99,12 +99,19 @@ static char *node_text(int64_t id, int *level) {
    return text;
 }
 
-static char *conv_summary(int64_t conv, int user) {
-   conversation_t c;
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, user, &c));
-   char *s = c.compaction_summary ? strdup(c.compaction_summary) : NULL;
-   conv_free(&c);
-   return s;
+/* The conversation's stack: the newer node alone, the older one replaced by it. */
+static void assert_stack(int64_t conv, const int64_t nodes[2], const char *text) {
+   summary_node_t *stack = NULL;
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &n));
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_EQUAL_INT64(nodes[1], stack[0].id);
+   TEST_ASSERT_EQUAL_STRING(text, stack[0].summary_text);
+   summary_nodes_free(stack, n);
+   summary_node_t old;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get(nodes[0], &old));
+   TEST_ASSERT_EQUAL_INT64(nodes[1], old.superseded_by);
+   summary_node_free(&old);
 }
 
 static void assert_texts(int64_t conv, const int64_t nodes[2], const char *a, const char *b) {
@@ -115,9 +122,7 @@ static void assert_texts(int64_t conv, const int64_t nodes[2], const char *a, co
    t = node_text(nodes[1], &level);
    TEST_ASSERT_EQUAL_STRING(b, t);
    free(t);
-   t = conv_summary(conv, alice_id);
-   TEST_ASSERT_EQUAL_STRING(b, t);
-   free(t);
+   assert_stack(conv, nodes, b);
 }
 
 static void test_every_summary_is_replaced_together(void) {

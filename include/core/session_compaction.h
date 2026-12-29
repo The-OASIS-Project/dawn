@@ -26,8 +26,9 @@
  *   applied if its range is still where it was: the range goes, the summary
  *   rides in front of the first kept question, every turn's reasoning is left
  *   behind (a declared boundary), and what is in force is worked out again
- *   from what the history still shows.  The turn's record saves the summary,
- *   its node and the watermark with its rows, in one transaction.
+ *   from what the history still shows.  The turn's record saves the summary
+ *   (labelled when it was made) as its node, and the watermark, with its rows,
+ *   in one transaction.
  * - A turn that would reach the hard threshold with none ready summarizes
  *   first (session_compaction_prepare), on the turn's own thread, the lock not
  *   held during the call.
@@ -60,6 +61,7 @@ typedef struct {
    char *summary;                  /**< heap */
    int level;                      /**< llm_compaction_level_t */
    int64_t first_id;               /**< first summarized row */
+   int64_t span_start;             /**< first row its text covers (its label's start); 0: none */
    int64_t last_id;                /**< last summarized row (before tail rows) */
    int64_t kept_first_id;          /**< first kept row, 0 when unsaved */
    struct json_object *tail_calls; /**< summarized tool calls' ids, for rows past last_id */

@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include "auth/auth_db.h"
+#include "auth/auth_db_conv_prefix.h"
 #include "auth/auth_db_internal.h"
 #include "auth/auth_db_messages.h"
 #include "core/outside_kind.h"
@@ -601,6 +602,69 @@ static void test_search_skips_what_a_turn_just_summarized(void) {
    free(out);
 }
 
+/* A compaction of rows @p first..@p last, as a turn saves it; its node's id. */
+static int64_t compact(int64_t conv, int64_t first, int64_t last, const char *summary) {
+   const conv_turn_save_t save = { .compaction_summary = summary,
+                                   .compaction_first_id = first,
+                                   .compaction_last_id = last };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, alice, &save, NULL));
+   summary_node_t n;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &n));
+   const int64_t id = n.id;
+   summary_node_free(&n);
+   return id;
+}
+
+/* With no ids: the conversation's summaries, the one in view first, each by
+ * node id, range and size, and no summary's text; node_id reads one and names
+ * those it replaced. */
+static void test_no_ids_lists_the_summaries(void) {
+   const int64_t conv = new_conv(alice);
+   s_turn_conv = conv;
+   char *out = call("expand");
+   TEST_ASSERT_EQUAL_STRING("This conversation has no summary to expand.", out);
+   free(out);
+   const int64_t a = add(conv, alice, "user", "one");
+   const int64_t b = add(conv, alice, "assistant", "two");
+   add(conv, alice, "user", "three");
+   const int64_t d = add(conv, alice, "assistant", "four");
+   const int64_t older = compact(conv, a, b, "the first summary");
+   const int64_t newer = compact(conv, a, d, "the second summary");
+
+   out = call("expand");
+   char line[128];
+   snprintf(line, sizeof(line), "- node %lld: messages %lld-%lld, ", (long long)newer, (long long)a,
+            (long long)d);
+   const char *in_view = strstr(out, "In view");
+   const char *newer_at = strstr(out, line);
+   TEST_ASSERT_NOT_NULL(in_view);
+   TEST_ASSERT_TRUE(newer_at > in_view);
+   snprintf(line, sizeof(line), "- node %lld: messages %lld-%lld, ", (long long)older, (long long)a,
+            (long long)b);
+   const char *older_at = strstr(out, line);
+   TEST_ASSERT_TRUE(older_at > strstr(out, "Not in view"));
+   snprintf(line, sizeof(line), "replaced by node %lld\n", (long long)newer);
+   TEST_ASSERT_NOT_NULL(strstr(older_at, line));
+   TEST_ASSERT_NULL(strstr(out, "summary\n")); /* ids only */
+   TEST_ASSERT_NULL(strstr(out, "the first summary"));
+   free(out);
+
+   char value[64];
+   snprintf(value, sizeof(value), "expand::node_id::%lld", (long long)newer);
+   out = call(value);
+   TEST_ASSERT_NOT_NULL(strstr(out, "the second summary"));
+   snprintf(line, sizeof(line), "It replaced: node %lld (msgs %lld-%lld).", (long long)older,
+            (long long)a, (long long)b);
+   TEST_ASSERT_NOT_NULL(strstr(out, line));
+   free(out);
+
+   /* Not the user's: not found, as for a node that isn't there. */
+   s_user = bob;
+   out = call(value);
+   TEST_ASSERT_NOT_NULL(strstr(out, "summary node not found"));
+   free(out);
+}
+
 /* A hit from a stored email frames the result as this conversation's, not as
  * the email: the hits are the conversation's own lines. */
 static void test_search_frames_as_the_conversation(void) {
@@ -636,5 +700,6 @@ int main(void) {
    RUN_TEST(test_search_skips_what_is_in_view);
    RUN_TEST(test_search_skips_what_a_turn_just_summarized);
    RUN_TEST(test_search_frames_as_the_conversation);
+   RUN_TEST(test_no_ids_lists_the_summaries);
    return UNITY_END();
 }

@@ -718,9 +718,9 @@ void session_prefix_apply_turn(session_t *session,
       if (turn && !whole) {
          /* An earlier compaction not yet saved (its question wasn't): this
           * summary covers it, so its node spans both ranges. */
-         if (turn->compaction.first_id > 0 &&
-             (compacted.first_id <= 0 || turn->compaction.first_id < compacted.first_id)) {
-            compacted.first_id = turn->compaction.first_id;
+         if (turn->compaction.span_start > 0 &&
+             (compacted.span_start <= 0 || turn->compaction.span_start < compacted.span_start)) {
+            compacted.span_start = turn->compaction.span_start;
          }
          session_compaction_commit_free(&turn->compaction);
          turn->compaction = compacted;
@@ -1008,7 +1008,7 @@ static void save_turn(session_t *session, struct session_prefix_turn *turn) {
                                       .built_at = turn->built_at,
                                       .built_seq = turn->built_seq,
                                       .compaction_summary = turn->compaction.summary,
-                                      .compaction_first_id = turn->compaction.first_id,
+                                      .compaction_first_id = turn->compaction.span_start,
                                       .compaction_last_id = watermark,
                                       .compaction_level = turn->compaction.level };
       rc = conv_db_save_turn(turn->conv_id, turn->user_id, &save, ids);

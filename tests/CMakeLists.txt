@@ -166,6 +166,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v118.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v119.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v120.c
+    ${SRC_ROOT}/src/auth/auth_db_migrations_v121.c
     ${SRC_ROOT}/src/core/tz.c
     ${SRC_ROOT}/src/core/user_tz.c
     ${SRC_ROOT}/src/core/iso8601.c
@@ -185,6 +186,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_user.c
     ${SRC_ROOT}/src/auth/auth_db_session.c
     ${SRC_ROOT}/src/auth/auth_db_conv.c
+    ${SRC_ROOT}/src/auth/auth_db_summary_nodes.c
     ${SRC_ROOT}/src/auth/auth_db_jobs.c
     ${SRC_ROOT}/src/auth/auth_db_research.c
     ${SRC_ROOT}/src/auth/auth_db_events.c
@@ -2426,6 +2428,13 @@ dawn_add_unit_test(test_auth_db_migrations_v113
 # new one.
 dawn_add_unit_test(test_auth_db_migrations_v114
    SOURCES test_auth_db_migrations_v114.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# v121: each compacted conversation's summary stack, labelled, from its nodes.
+dawn_add_unit_test(test_auth_db_migrations_v121
+   SOURCES test_auth_db_migrations_v121.c
            ${AUTH_DB_SOURCES}
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)

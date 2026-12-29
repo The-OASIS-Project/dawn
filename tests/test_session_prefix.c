@@ -1010,20 +1010,29 @@ static void test_a_compaction_applies_at_the_seam_and_reloads_the_same(void) {
    TEST_ASSERT_EQUAL_INT(1, s_rewritten);          /* the next call's cache state: rewritten */
    TEST_ASSERT_EQUAL_INT(1, s_compaction_notices); /* the client's marker */
 
-   /* Saved with the turn: the summary, its node, the watermark. */
+   /* Saved with the turn: the summary as its node, labelled as it was sent
+    * (the rows it covers), and the watermark. */
    conversation_t c = { 0 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
-   TEST_ASSERT_EQUAL_STRING("They talked about Q1 and Q2.", c.compaction_summary);
+   TEST_ASSERT_NULL(c.compaction_summary);
    const int64_t watermark = c.context_watermark_msg_id;
    TEST_ASSERT_TRUE(watermark > 0);
    summary_node_t node = { 0 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &node));
    TEST_ASSERT_EQUAL_INT64(watermark, node.msg_id_end);
+   TEST_ASSERT_EQUAL_INT64(0, node.superseded_by);
+   char label[64];
+   snprintf(label, sizeof(label), "[Summary \xC2\xB7 messages %lld-", (long long)node.msg_id_start);
+   TEST_ASSERT_EQUAL_INT(0, strncmp(node.summary_text, label, strlen(label)));
+   TEST_ASSERT_NOT_NULL(strstr(node.summary_text, "]\nThey talked about Q1 and Q2."));
+   const char *sent = json_object_get_string(
+       json_object_object_get(json_object_array_get_idx(parts, 0), "text"));
+   TEST_ASSERT_NOT_NULL(strstr(sent, node.summary_text)); /* what was sent */
    summary_node_free(&node);
 
    /* A reload is what was sent. */
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, watermark,
-                                                                 c.compaction_summary, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, watermark, NULL,
+                                                                 NULL);
    conv_free(&c);
    TEST_ASSERT_NOT_NULL(reloaded);
    char *live = wire_of(s->conversation_history);
@@ -1032,6 +1041,133 @@ static void test_a_compaction_applies_at_the_seam_and_reloads_the_same(void) {
    free(live);
    free(again);
    json_object_put(reloaded);
+   db_close();
+}
+
+/* A turn asking @p q that compacts at its seam into @p summary, answered @p a. */
+static void compacting_turn(int64_t conv, const char *q, const char *a, const char *summary) {
+   add("user", q);
+   save_question(conv, count() - 1);
+   s_over = true;
+   s_summary = summary;
+   session_compaction_prepare(s, 0);
+   composed_prompt_t cp = sectioned("P", "R", "U");
+   session_prefix_apply_turn(s, &cp, NULL);
+   composed_prompt_free(&cp);
+   s_over = false;
+   add("assistant", a);
+   int64_t id = 0;
+   const conv_message_row_t row = { .role = "assistant", .content = a };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_add_row(conv, s_user, &row, &id));
+   json_object_object_add(at(count() - 1), "id", json_object_new_int64(id));
+}
+
+/* A second compaction covers the first: its node alone is the stack, the
+ * first replaced by it, its label from where the first one's started, and
+ * the conversation reloads as it was sent. */
+static void test_a_second_compaction_replaces_the_stack(void) {
+   const int64_t conv = db_open_conv();
+   atomic_store(&s->history_conversation_id, conv); /* its label reads the rows' times */
+   char q[8], a[8];
+   for (int i = 1; i <= 5; i++) {
+      snprintf(q, sizeof(q), "Q%d", i);
+      snprintf(a, sizeof(a), "A%d", i);
+      run_turn(conv, q, a, "P");
+   }
+   compacting_turn(conv, "Q6", "A6", "First.");
+   summary_node_t first = { 0 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &first));
+   for (int i = 7; i <= 10; i++) {
+      snprintf(q, sizeof(q), "Q%d", i);
+      snprintf(a, sizeof(a), "A%d", i);
+      run_turn(conv, q, a, "P");
+   }
+   compacting_turn(conv, "Q11", "A11", "Second.");
+
+   summary_node_t *stack = NULL;
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &n));
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_TRUE(stack[0].id != first.id);
+   char label[64];
+   snprintf(label, sizeof(label), "[Summary \xC2\xB7 messages %lld-%lld \xC2\xB7 ",
+            (long long)first.msg_id_start, (long long)stack[0].msg_id_end);
+   TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(stack[0].summary_text, label, strlen(label)),
+                                 stack[0].summary_text);
+   TEST_ASSERT_NOT_NULL(strstr(stack[0].summary_text, "]\nSecond."));
+   /* Its range is what its text covers, from where its label starts; it
+    * replaced a node, so it stands above it. */
+   TEST_ASSERT_EQUAL_INT64(first.msg_id_start, stack[0].msg_id_start);
+   TEST_ASSERT_EQUAL_INT(1, stack[0].depth);
+   TEST_ASSERT_EQUAL_INT(0, first.depth);
+   const int64_t active = stack[0].id;
+   summary_nodes_free(stack, n);
+   summary_node_t old = { 0 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get(first.id, &old));
+   TEST_ASSERT_EQUAL_INT64(active, old.superseded_by);
+   summary_node_free(&old);
+   summary_node_free(&first);
+
+   conversation_t c = { 0 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
+   struct json_object *reloaded = memory_history_request_context(conv, s_user,
+                                                                 c.context_watermark_msg_id, NULL,
+                                                                 NULL);
+   conv_free(&c);
+   TEST_ASSERT_NOT_NULL(reloaded);
+   char *live = wire_of(s->conversation_history);
+   char *again = wire_of(reloaded);
+   TEST_ASSERT_EQUAL_STRING(live, again);
+   free(live);
+   free(again);
+   json_object_put(reloaded);
+   atomic_store(&s->history_conversation_id, 0);
+   db_close();
+}
+
+/* Rows of a summary's range saved after its label was made: at the seam the
+ * label is made again to name them, and what is stored is what was sent. */
+static void test_a_label_names_rows_saved_after_it_was_made(void) {
+   const int64_t conv = db_open_conv();
+   atomic_store(&s->history_conversation_id, conv);
+   char q[8], a[8];
+   for (int i = 1; i <= 5; i++) {
+      snprintf(q, sizeof(q), "Q%d", i);
+      snprintf(a, sizeof(a), "A%d", i);
+      run_turn(conv, q, a, "P");
+   }
+   add("user", "Q6");
+   save_question(conv, count() - 1);
+   s_over = true;
+   s_summary = "Late.";
+   session_compaction_prepare(s, 0);
+   TEST_ASSERT_EQUAL_INT(COMPACTION_READY, atomic_load(&s->compaction.state));
+   /* As if its label was made before the range's last rows had ids. */
+   const int64_t last = s->compaction.label.last_id;
+   TEST_ASSERT_TRUE(last > s->compaction.label.first_id);
+   s->compaction.label.last_id = s->compaction.label.first_id;
+   free(s->compaction.summary);
+   s->compaction.summary = strdup("[Summary]\nLate.");
+
+   composed_prompt_t cp = sectioned("P", "R", "U");
+   session_prefix_apply_turn(s, &cp, NULL);
+   composed_prompt_free(&cp);
+   s_over = false;
+
+   summary_node_t node = { 0 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &node));
+   char label[64];
+   snprintf(label, sizeof(label), "[Summary \xC2\xB7 messages %lld-%lld \xC2\xB7 ",
+            (long long)node.msg_id_start, (long long)last);
+   TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(node.summary_text, label, strlen(label)),
+                                 node.summary_text);
+   TEST_ASSERT_NOT_NULL(strstr(node.summary_text, "]\nLate."));
+   struct json_object *parts = json_object_object_get(at(1), "content");
+   const char *sent = json_object_get_string(
+       json_object_object_get(json_object_array_get_idx(parts, 0), "text"));
+   TEST_ASSERT_NOT_NULL(strstr(sent, node.summary_text));
+   summary_node_free(&node);
+   atomic_store(&s->history_conversation_id, 0);
    db_close();
 }
 
@@ -1060,14 +1196,16 @@ static void test_a_summary_is_stored_as_sent(void) {
 
    conversation_t c = { 0 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
-   TEST_ASSERT_NOT_NULL(c.compaction_summary);
-   TEST_ASSERT_NULL(strstr(c.compaction_summary, "[M3 "));
+   summary_node_t node = { 0 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &node));
+   TEST_ASSERT_NULL(strstr(node.summary_text, "[M3 "));
+   summary_node_free(&node);
    char *live = wire_of(s->conversation_history);
    TEST_ASSERT_NOT_NULL(strstr(json_object_to_json_string(s->conversation_history),
                                "(quoted M3 memory_fact] The dog is Fred."));
    struct json_object *reloaded = memory_history_request_context(conv, s_user,
-                                                                 c.context_watermark_msg_id,
-                                                                 c.compaction_summary, NULL, NULL);
+                                                                 c.context_watermark_msg_id, NULL,
+                                                                 NULL);
    char *again = wire_of(reloaded);
    TEST_ASSERT_EQUAL_STRING(live, again);
    free(live);
@@ -1476,7 +1614,7 @@ static void test_a_reload_sends_no_duplicates(void) {
    item_turn(conv, "Q1", "The dog is Ash.");
    item_turn(conv, "Q2", "The dog is Ash.");
    TEST_ASSERT_NULL(s->prefix_turn); /* both saved */
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    char *live = wire_of(s->conversation_history);
    char *again = wire_of(reloaded);
@@ -1836,14 +1974,14 @@ static void test_a_switch_summarizes_again(void) {
    s_over = true;
    s_summary = "For the old model.";
    session_compaction_prepare(s, 0);
-   TEST_ASSERT_EQUAL_STRING("For the old model.", s->compaction.summary);
+   TEST_ASSERT_NOT_NULL(strstr(s->compaction.summary, "]\nFor the old model."));
 
    session_llm_config_t from = { 0 };
    session_compaction_note_switch(s, &from);
    s_summary = "For the new model.";
    session_compaction_prepare(s, 0);
    TEST_ASSERT_EQUAL_INT(COMPACTION_READY, atomic_load(&s->compaction.state));
-   TEST_ASSERT_EQUAL_STRING("For the new model.", s->compaction.summary);
+   TEST_ASSERT_NOT_NULL(strstr(s->compaction.summary, "]\nFor the new model."));
    TEST_ASSERT_FALSE(atomic_load(&s->compaction.switched));
    db_close();
 }
@@ -2027,7 +2165,7 @@ static void test_tool_changes_reload_as_sent(void) {
    run_tool_turn(conv, "Q2", "A2", big, true);
    TEST_ASSERT_EQUAL_INT(1, kind_count(MESSAGE_KIND_TOOL_CHANGE));
 
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    char *live = wire_of(s->conversation_history);
    char *again = wire_of(reloaded);
@@ -2088,7 +2226,7 @@ static void test_a_rejected_beta_folds_after_a_restart(void) {
    session_prefix_inline_tools_rejected(s);
    TEST_ASSERT_EQUAL_STRING("a,b", request_names(s->conversation_history, true));
 
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    TEST_ASSERT_TRUE(llm_tool_defs_inline_rejected(reloaded));
    TEST_ASSERT_EQUAL_STRING("a,b", request_names(reloaded, true));
@@ -2199,7 +2337,7 @@ static void test_a_target_that_stops_taking_inline_folds_once(void) {
    TEST_ASSERT_TRUE(reasoning_kept());
 
    /* Reloaded (a restart), it renders as the live one does. */
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    TEST_ASSERT_TRUE(llm_tool_defs_inline_rejected(reloaded));
    TEST_ASSERT_EQUAL_STRING("a,b", request_names(reloaded, true));
@@ -2214,7 +2352,7 @@ static void test_stored_inline_changes_render_the_same_after_a_restart(void) {
    atomic_store(&s->history_conversation_id, conv);
    run_tool_turn(conv, "Q1", "A1", "[" TDEF("a", "A") "]", true);
    run_tool_turn(conv, "Q2", "A2", "[" TDEF("a", "A") "," TDEF("b", "B") "]", true);
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    TEST_ASSERT_FALSE(llm_tool_defs_inline_rejected(reloaded));
    TEST_ASSERT_EQUAL_STRING(request_names(s->conversation_history, true),
@@ -2505,6 +2643,8 @@ int main(void) {
    RUN_TEST(test_a_turn_built_after_a_withdrawal_keeps_its_memory);
    RUN_TEST(test_a_live_history_withdraws_too);
    RUN_TEST(test_a_compaction_applies_at_the_seam_and_reloads_the_same);
+   RUN_TEST(test_a_second_compaction_replaces_the_stack);
+   RUN_TEST(test_a_label_names_rows_saved_after_it_was_made);
    RUN_TEST(test_a_stale_summary_is_dropped);
    RUN_TEST(test_images_at_the_limit_compact_at_the_seam);
    RUN_TEST(test_a_summary_follows_its_history_when_frozen);
