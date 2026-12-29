@@ -48,7 +48,7 @@ typedef struct {
    int64_t id;              /**< Its row id */
    int64_t conversation_id; /**< The conversation it summarizes */
    int64_t superseded_by;   /**< The node that replaced it in the stack; 0 = active */
-   int depth;               /**< Its height: 0 a leaf, 1 a node that replaced others */
+   int depth;               /**< Its height: 0 a leaf, else its deepest replaced node's + 1 */
    int64_t msg_id_start;    /**< The first message its text covers */
    int64_t msg_id_end;      /**< The last (the watermark it was saved with) */
    int level;               /**< The compaction level that made it (llm_compaction_level_t) */
@@ -61,6 +61,7 @@ typedef struct {
 typedef struct {
    int64_t id;
    int64_t superseded_by; /**< 0 = active */
+   int depth;
    int64_t msg_id_start;
    int64_t msg_id_end;
    int token_count;
@@ -116,9 +117,10 @@ int summary_node_active_stack(int64_t conv_id, summary_node_t **nodes_out, int *
 void summary_nodes_free(summary_node_t *nodes, int n);
 
 /**
- * @brief A conversation's nodes for its summary index, newest first, at most
- *        @p max into @p out; their count into *@p n_out and how many it has
- *        in all into *@p total_out (may be NULL)
+ * @brief A conversation's nodes for its summary index, the active stack first,
+ *        each part newest range first, at most @p max into @p out; their
+ *        count into *@p n_out and how many it has in all into *@p total_out
+ *        (may be NULL)
  *
  * @param conv_id   The conversation
  * @param out       Where the nodes go
@@ -133,12 +135,22 @@ int summary_node_index(int64_t conv_id,
                        int *n_out,
                        int *total_out);
 
-/** One leaf a rebuild makes (summary_node_leaves): the node it is written to
- *  and the rows it covers. */
+/**
+ * @brief The nodes node @p node_id replaced, oldest range first, at most
+ *        @p max into @p out, their count into *@p n_out
+ *
+ * @return AUTH_DB_SUCCESS, AUTH_DB_INVALID or AUTH_DB_FAILURE
+ */
+int summary_node_replaced(int64_t node_id, summary_node_info_t *out, int max, int *n_out);
+
+/** One leaf a rebuild makes (summary_node_leaves): the node it is written to,
+ *  the rows it covers, and its depth once written (1 when it keeps nodes it
+ *  replaced: summaries that each covered the conversation from its start). */
 typedef struct {
    int64_t node_id;
    int64_t first;
    int64_t last;
+   int depth;
 } summary_leaf_t;
 
 /**
@@ -146,10 +158,12 @@ typedef struct {
  *        first, at most @p max, their count into *@p n_out
  *
  * Each active node, with the nodes it replaced: when their ranges follow one
- * another (compactions of their own ranges), one leaf per node, the active
- * one's from past the last it replaced; when they overlap (summaries that each
- * covered the conversation from its start), one leaf over the active node's
- * whole range.
+ * another inside its own (compactions of their own ranges, or a condensed
+ * node's children), the leaves of each of them in turn, then the node's own
+ * from past the last of them when its range goes on (a condensed node's
+ * doesn't: it has none, and goes when the leaves are written,
+ * conv_db_resummarize); when they overlap (summaries that each covered the
+ * conversation from its start), one leaf over the node's whole range.
  *
  * @return AUTH_DB_SUCCESS, AUTH_DB_INVALID (more than @p max nodes) or
  *         AUTH_DB_FAILURE
@@ -183,6 +197,22 @@ int summary_node_span(int64_t conv_id,
                       int64_t *start_out,
                       time_t *first_at_out,
                       time_t *last_at_out);
+
+/**
+ * @brief @p body labelled as summary_node_labelled() labels it, over rows
+ *        @p first_id to @p last_id of conversation @p conv_id and their times
+ *        (summary_node_span; none when it fails), or with no rows
+ *        (@p last_id 0) over @p from to @p until
+ *
+ * Takes the database lock.  Heap, or NULL (out of memory).
+ */
+char *summary_node_labelled_range(int64_t conv_id,
+                                  const char *body,
+                                  int64_t first_id,
+                                  int64_t last_id,
+                                  time_t from,
+                                  time_t until,
+                                  const tz_t *zone);
 
 /**
  * @brief @p body with its label line in front, the way a summary is stored

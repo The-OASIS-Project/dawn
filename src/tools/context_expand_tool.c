@@ -353,10 +353,14 @@ static void index_line(char *buf,
    if (n->superseded_by > 0) {
       snprintf(by, sizeof(by), ", replaced by node %lld", (long long)n->superseded_by);
    }
+   char depth[REPLACED_BY_MAX] = "";
+   if (n->depth > 0) {
+      snprintf(depth, sizeof(depth), ", depth %d (condensed)", n->depth);
+   }
    const int w = snprintf(buf + *off, cap - *off,
-                          "- node %lld: messages %lld-%lld%s, ~%d tokens%s\n", (long long)n->id,
+                          "- node %lld: messages %lld-%lld%s, ~%d tokens%s%s\n", (long long)n->id,
                           (long long)n->msg_id_start, (long long)n->msg_id_end, when,
-                          n->token_count, by);
+                          n->token_count, depth, by);
    *off += w > 0 && (size_t)w < cap - *off ? (size_t)w : 0;
 }
 
@@ -927,8 +931,7 @@ static char *node_read(int64_t node_id) {
    }
    summary_node_info_t all[INDEX_MAX_NODES];
    int n = 0;
-   if (summary_node_index(node.conversation_id, all, INDEX_MAX_NODES, &n, NULL) !=
-       AUTH_DB_SUCCESS) {
+   if (summary_node_replaced(node.id, all, INDEX_MAX_NODES, &n) != AUTH_DB_SUCCESS) {
       n = 0;
    }
    const size_t cap = (node.summary_text ? strlen(node.summary_text) : 0) +
@@ -948,19 +951,19 @@ static char *node_read(int64_t node_id) {
                     (long long)node.msg_id_end, (long long)node.conversation_id, by,
                     node.summary_text ? node.summary_text : "(empty)");
    size_t off = w > 0 && (size_t)w < cap ? (size_t)w : 0;
-   bool heading = false;
    for (int i = 0; i < n; i++) {
-      if (all[i].superseded_by != node.id) {
-         continue;
-      }
       w = snprintf(buf + off, cap - off, "%s node %lld (msgs %lld-%lld)",
-                   heading ? "," : "\nIt replaced:", (long long)all[i].id,
-                   (long long)all[i].msg_id_start, (long long)all[i].msg_id_end);
+                   i ? "," : "\nIt replaced:", (long long)all[i].id, (long long)all[i].msg_id_start,
+                   (long long)all[i].msg_id_end);
       off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
-      heading = true;
    }
-   if (heading) {
+   if (n > 0) {
       snprintf(buf + off, cap - off, ". Read one with node_id.\n");
+   } else {
+      snprintf(buf + off, cap - off,
+               "\nIts messages: start_id %lld, end_id %lld with conversation_id %lld.\n",
+               (long long)node.msg_id_start, (long long)node.msg_id_end,
+               (long long)node.conversation_id);
    }
    OLOG_INFO("context_expand: returned node %lld (depth %d)", (long long)node.id, node.depth);
    /* The conversation it was made from: outside text it paraphrases frames the

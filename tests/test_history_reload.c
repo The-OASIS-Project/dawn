@@ -655,6 +655,15 @@ char *llm_context_summarize(struct json_object *to_summarize,
    *level_out = LLM_COMPACT_NORMAL;
    return s_summary ? strdup(s_summary) : NULL;
 }
+char *llm_context_condense(struct json_object *texts,
+                           const char *context,
+                           const char *tag,
+                           const session_llm_config_t *config,
+                           const llm_compaction_calibration_t *cal,
+                           bool own_model) {
+   (void)texts, (void)context, (void)tag, (void)config, (void)cal, (void)own_model;
+   return NULL;
+}
 uint32_t llm_context_set_usage_session(uint32_t session_id) {
    (void)session_id;
    return LLM_USAGE_NO_SESSION;

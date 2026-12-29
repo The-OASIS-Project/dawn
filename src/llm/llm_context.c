@@ -1456,6 +1456,16 @@ char *llm_context_resummarize(struct json_object *to_summarize,
    return summarize_with(to_summarize, context, 0, 0, NULL, tag, &who, cancel, level_out);
 }
 
+char *llm_context_condense(struct json_object *texts,
+                           const char *context,
+                           const char *tag,
+                           const session_llm_config_t *config,
+                           const llm_compaction_calibration_t *cal,
+                           bool own_model) {
+   const summarizer_t who = { .config = config, .own_model = own_model, .cal = cal };
+   return llm_compaction_summarize_texts(texts, context, tag, compact_with_llm_cb, (void *)&who);
+}
+
 /* =============================================================================
  * Utility Functions
  * ============================================================================= */

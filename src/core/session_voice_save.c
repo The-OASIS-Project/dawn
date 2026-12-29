@@ -164,17 +164,17 @@ static bool is_saved_message(struct json_object *msg) {
             llm_history_kind_of(msg) == MESSAGE_KIND_NONE);
 }
 
-/* Leaf @p k of @p cmp's: the first and last of its messages' rows among the
+/* Node @p k of @p cmp's: the first and last of its messages' rows among the
  * removed ones (@p msg_rows: where each message's rows end; @p ids: the rows'
- * ids), 0 when it has none.  Its last is the watermark it is saved with. */
-static void leaf_rows(const session_compaction_t *cmp,
+ * ids), 0 when it has none.  A leaf's last is the watermark it is saved with. */
+static void node_rows(const session_compaction_t *cmp,
                       int k,
                       const int *msg_rows,
                       const int64_t *ids,
                       int64_t *first_out,
                       int64_t *last_out) {
-   const int from_msg = k > 0 ? cmp->voice_leaves[k - 1].removed_end : 0;
-   const int to_msg = cmp->voice_leaves[k].removed_end;
+   const int from_msg = cmp->voice_nodes[k].removed_from;
+   const int to_msg = cmp->voice_nodes[k].removed_end;
    const int from_row = from_msg > 0 ? msg_rows[from_msg - 1] : 0;
    const int to_row = to_msg > 0 ? msg_rows[to_msg - 1] : 0;
    *first_out = from_row < to_row ? ids[from_row] : 0;
@@ -350,30 +350,32 @@ int session_save_voice_conversation(session_t *session, int64_t *conv_id_out) {
     * isn't. */
    struct json_object *first = json_object_array_get_idx(session->conversation_history, 0);
    const bool frozen = session_prefix_is_frozen(session->conversation_history);
-   if (saved == AUTH_DB_SUCCESS && (frozen || (cmp->voice_leaf_count > 0 && removed_rows > 0))) {
+   if (saved == AUTH_DB_SUCCESS && (frozen || (cmp->voice_node_count > 0 && removed_rows > 0))) {
       struct json_object *tools = NULL;
       if (frozen) {
          json_object_object_get_ex(first, LLM_HISTORY_TOOLS_KEY, &tools);
       }
       char *in_force = frozen ? prefix_in_force_json(session->conversation_history) : NULL;
-      /* Each leaf a node of its own, in one transaction with the rest. */
-      conv_compaction_save_t *cps = cmp->voice_leaf_count > 0
-                                        ? calloc((size_t)cmp->voice_leaf_count, sizeof(*cps))
+      /* Each leaf a node of its own, and each node condensed over them after
+       * them (the order they were made in), in one transaction with the rest. */
+      conv_compaction_save_t *cps = cmp->voice_node_count > 0
+                                        ? calloc((size_t)cmp->voice_node_count, sizeof(*cps))
                                         : NULL;
       size_t n_cp = 0;
-      for (int k = 0; cps && k < cmp->voice_leaf_count; k++) {
-         int64_t leaf_first = 0;
-         int64_t leaf_last = 0;
-         leaf_rows(cmp, k, msg_rows, ids, &leaf_first, &leaf_last);
-         if (leaf_last <= 0) {
+      for (int k = 0; cps && k < cmp->voice_node_count; k++) {
+         int64_t node_first = 0;
+         int64_t node_last = 0;
+         node_rows(cmp, k, msg_rows, ids, &node_first, &node_last);
+         if (node_last <= 0) {
             OLOG_WARNING("Session %u: a summary's messages made no rows; it is not saved",
                          session->session_id);
             continue;
          }
-         cps[n_cp++] = (conv_compaction_save_t){ .summary = cmp->voice_leaves[k].summary,
-                                                 .first_id = leaf_first,
-                                                 .last_id = leaf_last,
-                                                 .level = cmp->voice_leaves[k].level };
+         cps[n_cp++] = (conv_compaction_save_t){ .summary = cmp->voice_nodes[k].summary,
+                                                 .first_id = node_first,
+                                                 .last_id = node_last,
+                                                 .level = cmp->voice_nodes[k].level,
+                                                 .depth = cmp->voice_nodes[k].depth };
       }
       const conv_turn_save_t save = {
          .prefix = frozen ? row_field(first, "content") : NULL,
@@ -382,7 +384,7 @@ int session_save_voice_conversation(session_t *session, int64_t *conv_id_out) {
          .compactions = cps,
          .n_compactions = n_cp,
       };
-      const int kept = cmp->voice_leaf_count > 0 && !cps
+      const int kept = cmp->voice_node_count > 0 && !cps
                            ? AUTH_DB_FAILURE
                            : conv_db_save_turn(conv_id, user_id, &save, NULL);
       free(cps);

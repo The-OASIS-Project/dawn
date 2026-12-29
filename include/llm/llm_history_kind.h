@@ -34,6 +34,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "core/message_kind.h"
 #include "llm/llm_context_text.h"
@@ -302,8 +303,16 @@ char *llm_history_summary_stack(const char *const *entries, int n);
 typedef struct {
    const char *text; /**< as stored and sent, its label first */
    int depth;        /**< its height: 0 a leaf */
-   int64_t first;    /**< the first and last rows it covers; 0 when not known */
-   int64_t last;     /**< (a voice surface's, before its save) */
+   /** The first and last rows it covers, its node's msg_id_start and
+    *  msg_id_end: the last is the watermark it was saved with (past its last
+    *  row with an id, over a summarized tool exchange's rows).  0 when not
+    *  known (a voice surface's, before its save). */
+   int64_t first;
+   int64_t last;
+   /** Without rows (a voice surface's): when its range began and was
+    *  planned, the dates its label names; 0 otherwise */
+   time_t from;
+   time_t until;
 } llm_summary_entry_t;
 
 /**

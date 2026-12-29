@@ -46,6 +46,15 @@ int llm_compaction_summary_words(int input_tokens) {
    return words > LLM_COMPACTION_SUMMARY_WORDS_MAX ? LLM_COMPACTION_SUMMARY_WORDS_MAX : words;
 }
 
+int llm_compaction_condensed_words(int input_tokens) {
+   const int words = (int)((int64_t)input_tokens * 4 / LLM_COMPACTION_CHARS_PER_WORD /
+                           LLM_SUMMARY_CONDENSE_DIVISOR);
+   if (words < LLM_COMPACTION_SUMMARY_WORDS_MIN) {
+      return LLM_COMPACTION_SUMMARY_WORDS_MIN;
+   }
+   return words > LLM_COMPACTION_SUMMARY_WORDS_MAX ? LLM_COMPACTION_SUMMARY_WORDS_MAX : words;
+}
+
 int llm_compaction_level_words(llm_compaction_level_t level, int input_tokens) {
    const int words = llm_compaction_summary_words(input_tokens);
    return level == LLM_COMPACT_NORMAL ? words : words / 2;
@@ -295,6 +304,18 @@ char *llm_compaction_prompt(struct json_object *clean,
    return prompt;
 }
 
+/* A summary just made, taken: written from history that holds untrusted text,
+ * so what imitates DAWN's framing or carries @p tag doesn't pass into the
+ * summary it replays; capped here, once (what is stored is what was sent). */
+static char *made_safe(char *summary, const char *tag) {
+   summary = llm_context_mask_tag(llm_context_neutralize_owned(summary), tag);
+   if (summary && strlen(summary) > LLM_COMPACTION_SUMMARY_MAX) {
+      summary[LLM_COMPACTION_SUMMARY_MAX] = '\0';
+      utf8_trim_incomplete(summary);
+   }
+   return summary;
+}
+
 char *llm_compaction_summarize(struct json_object *to_summarize,
                                const char *context,
                                int kept_tokens,
@@ -333,16 +354,7 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
       } else if (summarize) {
          summary = summarize(to_summarize, context, level, words, ctx);
       }
-      if (summary) {
-         /* Written from history that holds untrusted text: what imitates DAWN's
-          * framing or carries a tag doesn't pass into the summary it replays. */
-         summary = llm_context_mask_tag(llm_context_neutralize_owned(summary), tag);
-      }
-      if (summary && strlen(summary) > LLM_COMPACTION_SUMMARY_MAX) {
-         /* Capped here, once: what is stored is what was sent. */
-         summary[LLM_COMPACTION_SUMMARY_MAX] = '\0';
-         utf8_trim_incomplete(summary);
-      }
+      summary = summary ? made_safe(summary, tag) : NULL;
 
       if (!summary && cancel && atomic_load(cancel)) {
          OLOG_INFO("llm_compaction: summary cancelled");
@@ -405,6 +417,134 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
    }
    json_object_put(marked);
    return summary;
+}
+
+char *llm_compaction_summarize_texts(struct json_object *texts,
+                                     const char *context,
+                                     const char *tag,
+                                     llm_compaction_summarize_fn summarize,
+                                     void *ctx) {
+   const int len = texts ? (int)json_object_array_length(texts) : 0;
+   const int words = llm_compaction_condensed_words(estimate_range(texts, 0, len, false));
+   char *summary = summarize && len > 0 ? summarize(texts, context, LLM_COMPACT_NORMAL, words, ctx)
+                                        : NULL;
+   return summary ? made_safe(summary, tag) : NULL;
+}
+
+int llm_compaction_stack_budget(int window) {
+   const int floor = LLM_SUMMARY_STACK_MIN_LEAVES * LLM_COMPACTION_SUMMARY_WORDS_MAX *
+                     LLM_COMPACTION_CHARS_PER_WORD / 4;
+   const int share = window > 0 ? (int)((float)window * LLM_SUMMARY_STACK_FRACTION) : 0;
+   return share > floor ? share : floor;
+}
+
+int llm_compaction_stack_tokens(const llm_summary_entry_t *stack, int n) {
+   int tokens = 0;
+   for (int i = 0; i < n; i++) {
+      tokens += (int)((strlen(stack[i].text ? stack[i].text : "") + 20) / 4);
+   }
+   return tokens;
+}
+
+int llm_compaction_fanin_at(const llm_summary_entry_t *stack, int n) {
+   int best = -1;
+   for (int i = 0; i + LLM_SUMMARY_FANIN <= n; i++) {
+      bool run = true;
+      for (int j = 1; j < LLM_SUMMARY_FANIN && run; j++) {
+         run = stack[i + j].depth == stack[i].depth;
+      }
+      if (run && (best < 0 || stack[i].depth < stack[best].depth)) {
+         best = i;
+      }
+   }
+   return best;
+}
+
+void llm_condensed_free(llm_condensed_t *nodes, int n) {
+   for (int i = 0; nodes && i < n; i++) {
+      free(nodes[i].text);
+   }
+   free(nodes);
+}
+
+/* What condensing entries [@p at, @p at + LLM_SUMMARY_FANIN) of @p stack
+ * reads: their texts, one per message (NULL when out of memory), and the
+ * entries before them joined as its context (NULL: none, or out of memory,
+ * *@p ok false). */
+static struct json_object *fanin_input(const llm_summary_entry_t *stack,
+                                       int at,
+                                       char **context_out,
+                                       bool *ok) {
+   struct json_object *texts = json_object_new_array();
+   for (int i = at; texts && i < at + LLM_SUMMARY_FANIN; i++) {
+      struct json_object *msg = json_object_new_object();
+      if (!msg || json_object_array_add(texts, msg) != 0) {
+         json_object_put(msg);
+         json_object_put(texts);
+         texts = NULL;
+         break;
+      }
+      json_object_object_add(msg, "role", json_object_new_string("summary"));
+      json_object_object_add(msg, "content", json_object_new_string(stack[i].text));
+   }
+   const char **before = at > 0 ? calloc((size_t)at, sizeof(*before)) : NULL;
+   for (int i = 0; before && i < at; i++) {
+      before[i] = stack[i].text;
+   }
+   *context_out = before ? llm_history_summary_stack(before, at) : NULL;
+   free(before);
+   *ok = texts && (at == 0 || *context_out);
+   return texts;
+}
+
+int llm_compaction_condense(llm_summary_entry_t *stack,
+                            int *n,
+                            int window,
+                            llm_condense_fn fn,
+                            void *ctx,
+                            llm_condensed_t *out) {
+   const int budget = llm_compaction_stack_budget(window);
+   int made = 0;
+   while (llm_compaction_stack_tokens(stack, *n) > budget) {
+      const int at = llm_compaction_fanin_at(stack, *n);
+      if (at < 0) {
+         break;
+      }
+      const llm_summary_entry_t *last = &stack[at + LLM_SUMMARY_FANIN - 1];
+      llm_condensed_t node = { .at = at,
+                               .first = stack[at].first,
+                               .last = last->last,
+                               .from = stack[at].from,
+                               .until = last->until };
+      for (int i = at; i < at + LLM_SUMMARY_FANIN; i++) {
+         node.depth = stack[i].depth + 1 > node.depth ? stack[i].depth + 1 : node.depth;
+      }
+      char *context = NULL;
+      bool ok = false;
+      struct json_object *texts = fanin_input(stack, at, &context, &ok);
+      node.text = ok ? fn(texts, context, &node, ctx) : NULL;
+      json_object_put(texts);
+      free(context);
+      if (!node.text) {
+         OLOG_WARNING("llm_compaction: condensing %d summaries failed; the stack stays over its "
+                      "budget (%d tokens) until the next compaction",
+                      LLM_SUMMARY_FANIN, budget);
+         break;
+      }
+      OLOG_INFO("llm_compaction: %d summaries condensed into one at depth %d", LLM_SUMMARY_FANIN,
+                node.depth);
+      out[made++] = node;
+      stack[at] = (llm_summary_entry_t){ .text = node.text,
+                                         .depth = node.depth,
+                                         .first = node.first,
+                                         .last = node.last,
+                                         .from = node.from,
+                                         .until = node.until };
+      memmove(&stack[at + 1], &stack[at + LLM_SUMMARY_FANIN],
+              (size_t)(*n - at - LLM_SUMMARY_FANIN) * sizeof(*stack));
+      *n -= LLM_SUMMARY_FANIN - 1;
+   }
+   return made;
 }
 
 float llm_compaction_factor_update(float factor, int samples, int d_prompt, int d_estimate) {

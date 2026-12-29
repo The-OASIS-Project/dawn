@@ -669,6 +669,77 @@ static void test_no_ids_lists_the_summaries(void) {
    free(out);
 }
 
+/* A condensed node in view, its leaves replaced by it; node_id reads it and
+ * names its leaves, a leaf names its rows, and the rows read back. */
+static void test_a_condensed_node_drills_down_to_its_rows(void) {
+   const int64_t conv = new_conv(alice);
+   s_turn_conv = conv;
+   int64_t ids[10];
+   int64_t leaves[5];
+   for (int i = 0; i < 10; i++) {
+      char text[16];
+      snprintf(text, sizeof(text), "row %d", i);
+      ids[i] = add(conv, alice, i % 2 ? "assistant" : "user", text);
+   }
+   for (int i = 0; i < 5; i++) {
+      leaves[i] = compact(conv, ids[2 * i], ids[2 * i + 1], "a leaf");
+   }
+   const conv_compaction_save_t cp = { .summary = "the condensed summary",
+                                       .first_id = ids[0],
+                                       .last_id = ids[7],
+                                       .depth = 1 };
+   const conv_turn_save_t save = { .compactions = &cp, .n_compactions = 1 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, alice, &save, NULL));
+   summary_node_t c;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &c));
+   const int64_t condensed = c.id;
+   summary_node_free(&c);
+
+   char *out = call("expand");
+   char line[160];
+   snprintf(line, sizeof(line), "- node %lld: messages %lld-%lld, ", (long long)condensed,
+            (long long)ids[0], (long long)ids[7]);
+   const char *at = strstr(out, line);
+   TEST_ASSERT_NOT_NULL(at);
+   TEST_ASSERT_TRUE(at < strstr(out, "Not in view"));
+   TEST_ASSERT_NOT_NULL(strstr(at, "depth 1 (condensed)"));
+   snprintf(line, sizeof(line), "- node %lld: messages %lld-%lld, ", (long long)leaves[4],
+            (long long)ids[8], (long long)ids[9]);
+   TEST_ASSERT_TRUE(strstr(out, line) < strstr(out, "Not in view"));
+   snprintf(line, sizeof(line), "- node %lld: messages %lld-%lld, ", (long long)leaves[0],
+            (long long)ids[0], (long long)ids[1]);
+   at = strstr(out, line);
+   TEST_ASSERT_TRUE(at > strstr(out, "Not in view"));
+   snprintf(line, sizeof(line), "replaced by node %lld\n", (long long)condensed);
+   TEST_ASSERT_NOT_NULL(strstr(at, line));
+   free(out);
+
+   char value[64];
+   snprintf(value, sizeof(value), "expand::node_id::%lld", (long long)condensed);
+   out = call(value);
+   TEST_ASSERT_NOT_NULL(strstr(out, "the condensed summary"));
+   snprintf(line, sizeof(line), "It replaced: node %lld (msgs %lld-%lld), node %lld",
+            (long long)leaves[0], (long long)ids[0], (long long)ids[1], (long long)leaves[1]);
+   TEST_ASSERT_NOT_NULL(strstr(out, line));
+   snprintf(line, sizeof(line), "node %lld (msgs %lld-%lld).", (long long)leaves[3],
+            (long long)ids[6], (long long)ids[7]);
+   TEST_ASSERT_NOT_NULL(strstr(out, line));
+   free(out);
+
+   snprintf(value, sizeof(value), "expand::node_id::%lld", (long long)leaves[1]);
+   out = call(value);
+   snprintf(line, sizeof(line),
+            "Its messages: start_id %lld, end_id %lld with conversation_id %lld", (long long)ids[2],
+            (long long)ids[3], (long long)conv);
+   TEST_ASSERT_NOT_NULL(strstr(out, line));
+   free(out);
+   out = expand(conv, ids[2], ids[3]);
+   TEST_ASSERT_NOT_NULL(strstr(out, "row 2"));
+   TEST_ASSERT_NOT_NULL(strstr(out, "row 3"));
+   TEST_ASSERT_NULL(strstr(out, "row 4"));
+   free(out);
+}
+
 /* A hit from a stored email frames the result as this conversation's, not as
  * the email: the hits are the conversation's own lines. */
 static void test_search_frames_as_the_conversation(void) {
@@ -705,5 +776,6 @@ int main(void) {
    RUN_TEST(test_search_skips_what_a_turn_just_summarized);
    RUN_TEST(test_search_frames_as_the_conversation);
    RUN_TEST(test_no_ids_lists_the_summaries);
+   RUN_TEST(test_a_condensed_node_drills_down_to_its_rows);
    return UNITY_END();
 }

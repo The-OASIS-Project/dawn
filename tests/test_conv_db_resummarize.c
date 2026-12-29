@@ -122,7 +122,8 @@ static void test_every_summary_is_replaced_together(void) {
    const int64_t conv = compacted(alice_id, nodes, &mark, ids);
    const conv_summary_rewrite_t rw[] = { { nodes[0], "new one", 0, ids[0] },
                                          { nodes[1], "new two", 1, ids[2] } };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_resummarize(conv, alice_id, mark, rw, 2));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
+                         conv_db_resummarize(conv, alice_id, mark, rw, 2, NULL, 0));
    assert_texts(conv, nodes, "new one", "new two");
    int level = 0;
    char *t = node_text(nodes[1], &level);
@@ -153,7 +154,8 @@ static void test_a_foreign_node_writes_nothing(void) {
    (void)compacted(alice_id, other_nodes, &other_mark, ids);
    const conv_summary_rewrite_t rw[] = { { nodes[0], "new one", 0, ids[0] },
                                          { other_nodes[1], "new two", 0, ids[2] } };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_NOT_FOUND, conv_db_resummarize(conv, alice_id, mark, rw, 2));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_NOT_FOUND,
+                         conv_db_resummarize(conv, alice_id, mark, rw, 2, NULL, 0));
    assert_texts(conv, nodes, "old one", "old two");
 }
 
@@ -165,11 +167,14 @@ static void test_owner_and_watermark_are_checked(void) {
    const int64_t conv = compacted(alice_id, nodes, &mark, ids);
    const conv_summary_rewrite_t rw[] = { { nodes[0], "new one", 0, ids[0] },
                                          { nodes[1], "new two", 0, ids[2] } };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_NOT_FOUND, conv_db_resummarize(conv, bob_id, mark, rw, 2));
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_NOT_FOUND, conv_db_resummarize(conv, alice_id, mark - 1, rw, 2));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_NOT_FOUND,
+                         conv_db_resummarize(conv, bob_id, mark, rw, 2, NULL, 0));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_NOT_FOUND,
+                         conv_db_resummarize(conv, alice_id, mark - 1, rw, 2, NULL, 0));
    assert_texts(conv, nodes, "old one", "old two");
    const conv_summary_rewrite_t empty[] = { { nodes[0], "", 0, ids[0] } };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_INVALID, conv_db_resummarize(conv, alice_id, mark, empty, 1));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_INVALID,
+                         conv_db_resummarize(conv, alice_id, mark, empty, 1, NULL, 0));
 }
 
 /* A node of rows @p first..@p last, as an older release or v121 left it. */
@@ -237,7 +242,8 @@ static void test_a_cumulative_chain_is_one_leaf(void) {
    assert_leaf(&leaves[0], active, ids[0], ids[5]);
 
    const conv_summary_rewrite_t rw[] = { { active, "whole", 0, ids[0] } };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_resummarize(conv, alice_id, ids[5], rw, 1));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
+                         conv_db_resummarize(conv, alice_id, ids[5], rw, 1, NULL, 0));
    summary_node_t node;
    const int64_t replaced[] = { a, later };
    for (int i = 0; i < 2; i++) {
@@ -279,7 +285,8 @@ static void test_nodes_that_follow_one_another_are_a_leaf_each(void) {
    const conv_summary_rewrite_t rw[] = { { n1, "one", 0, ids[0] },
                                          { n2, "two", 0, ids[2] },
                                          { n3, "three", 0, ids[4] } };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_resummarize(conv, alice_id, ids[5], rw, 3));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
+                         conv_db_resummarize(conv, alice_id, ids[5], rw, 3, NULL, 0));
    summary_node_t *stack = NULL;
    int k = 0;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &k));
@@ -307,6 +314,142 @@ static void test_leaves_are_rebuilt_as_they_are(void) {
    assert_leaf(&leaves[1], nodes[1], ids[2], ids[3]);
 }
 
+/* A conversation of @p user with @p n leaves of two rows each (@p ids: 2n
+ * rows, @p nodes: n). */
+static int64_t with_leaves(int user, int n, int64_t *ids, int64_t *nodes) {
+   int64_t conv = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(user, "c", &conv));
+   for (int i = 0; i < 2 * n; i++) {
+      ids[i] = add_msg(conv, user, i % 2 ? "assistant" : "user", "text");
+   }
+   for (int i = 0; i < n; i++) {
+      compact(conv, user, ids[2 * i], ids[2 * i + 1], "leaf");
+      summary_node_t node;
+      TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &node));
+      nodes[i] = node.id;
+      summary_node_free(&node);
+   }
+   return conv;
+}
+
+static int64_t watermark_of(int64_t conv, int user) {
+   conversation_t c;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, user, &c));
+   const int64_t mark = c.context_watermark_msg_id;
+   conv_free(&c);
+   return mark;
+}
+
+/* A turn's leaf and the node condensed over it and the three before it are
+ * saved together (the children linked to it), or nothing is. */
+static void test_a_leaf_and_its_condensed_node_save_together(void) {
+   int64_t ids[10];
+   int64_t nodes[5];
+   const int64_t conv = with_leaves(alice_id, 3, ids, nodes);
+   for (int i = 6; i < 10; i++) {
+      ids[i] = add_msg(conv, alice_id, i % 2 ? "assistant" : "user", "text");
+   }
+   /* The trigger refuses a condensed node: the leaf before it goes too. */
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK,
+                         sqlite3_exec(s_db.db,
+                                      "CREATE TRIGGER no_condense BEFORE INSERT ON summary_nodes "
+                                      "WHEN NEW.depth > 0 BEGIN SELECT RAISE(ABORT, 'no'); END",
+                                      NULL, NULL, NULL));
+   const conv_compaction_save_t cps[] = {
+      { .summary = "leaf", .first_id = ids[6], .last_id = ids[7] },
+      { .summary = "condensed", .first_id = ids[0], .last_id = ids[7], .depth = 1 },
+   };
+   const conv_turn_save_t save = { .compactions = cps, .n_compactions = 2 };
+   TEST_ASSERT_NOT_EQUAL(AUTH_DB_SUCCESS, conv_db_save_turn(conv, alice_id, &save, NULL));
+   TEST_ASSERT_EQUAL_INT64(ids[5], watermark_of(conv, alice_id));
+   summary_node_t *stack = NULL;
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &n));
+   TEST_ASSERT_EQUAL_INT(3, n);
+   summary_nodes_free(stack, n);
+
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK,
+                         sqlite3_exec(s_db.db, "DROP TRIGGER no_condense", NULL, NULL, NULL));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, alice_id, &save, NULL));
+   TEST_ASSERT_EQUAL_INT64(ids[7], watermark_of(conv, alice_id));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &n));
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_EQUAL_STRING("condensed", stack[0].summary_text);
+   TEST_ASSERT_EQUAL_INT(1, stack[0].depth);
+   TEST_ASSERT_EQUAL_INT64(ids[0], stack[0].msg_id_start);
+   TEST_ASSERT_EQUAL_INT64(ids[7], stack[0].msg_id_end);
+   summary_node_info_t replaced[8];
+   int k = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_replaced(stack[0].id, replaced, 8, &k));
+   TEST_ASSERT_EQUAL_INT(4, k);
+   TEST_ASSERT_EQUAL_INT64(nodes[0], replaced[0].id);
+   TEST_ASSERT_EQUAL_INT64(ids[6], replaced[3].msg_id_start);
+   summary_nodes_free(stack, n);
+}
+
+/* A condensed stack rebuilt: its leaves, not the condensed node (it goes);
+ * condensed again over the new leaves when given, all in one write. */
+static void test_a_condensed_stack_rebuilds_its_leaves_then_condenses(void) {
+   int64_t ids[8];
+   int64_t nodes[4];
+   const int64_t conv = with_leaves(alice_id, 4, ids, nodes);
+   const conv_compaction_save_t old = { .summary = "old condensed",
+                                        .first_id = ids[0],
+                                        .last_id = ids[7],
+                                        .depth = 1 };
+   const conv_turn_save_t save = { .compactions = &old, .n_compactions = 1 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, alice_id, &save, NULL));
+   summary_node_t latest;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &latest));
+   const int64_t old_id = latest.id;
+   summary_node_free(&latest);
+
+   summary_leaf_t leaves[8];
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_leaves(conv, leaves, 8, &n));
+   TEST_ASSERT_EQUAL_INT(4, n);
+   for (int i = 0; i < 4; i++) {
+      assert_leaf(&leaves[i], nodes[i], ids[2 * i], ids[2 * i + 1]);
+      TEST_ASSERT_EQUAL_INT(0, leaves[i].depth);
+   }
+   conv_summary_rewrite_t rw[4];
+   for (int i = 0; i < 4; i++) {
+      rw[i] = (conv_summary_rewrite_t){ nodes[i], "new leaf", 0, ids[2 * i] };
+   }
+   const conv_compaction_save_t made = { .summary = "new condensed",
+                                         .first_id = ids[0],
+                                         .last_id = ids[7],
+                                         .depth = 1 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
+                         conv_db_resummarize(conv, alice_id, ids[7], rw, 4, &made, 1));
+   summary_node_t gone;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_NOT_FOUND, summary_node_get(old_id, &gone));
+   summary_node_t *stack = NULL;
+   int k = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &k));
+   TEST_ASSERT_EQUAL_INT(1, k);
+   TEST_ASSERT_EQUAL_STRING("new condensed", stack[0].summary_text);
+   TEST_ASSERT_EQUAL_INT(1, stack[0].depth);
+   for (int i = 0; i < 4; i++) {
+      summary_node_t leaf;
+      TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get(nodes[i], &leaf));
+      TEST_ASSERT_EQUAL_STRING("new leaf", leaf.summary_text);
+      TEST_ASSERT_EQUAL_INT(0, leaf.depth);
+      TEST_ASSERT_EQUAL_INT64(stack[0].id, leaf.superseded_by);
+      summary_node_free(&leaf);
+   }
+   summary_nodes_free(stack, k);
+
+   /* Rebuilt again with nothing to condense: the four leaves are the stack. */
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_leaves(conv, leaves, 8, &n));
+   TEST_ASSERT_EQUAL_INT(4, n);
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
+                         conv_db_resummarize(conv, alice_id, ids[7], rw, 4, NULL, 0));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &k));
+   TEST_ASSERT_EQUAL_INT(4, k);
+   summary_nodes_free(stack, k);
+}
+
 static void test_owner_of_a_conversation(void) {
    int64_t conv = 0;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(bob_id, "b", &conv));
@@ -325,6 +468,8 @@ int main(void) {
    RUN_TEST(test_a_cumulative_chain_is_one_leaf);
    RUN_TEST(test_nodes_that_follow_one_another_are_a_leaf_each);
    RUN_TEST(test_leaves_are_rebuilt_as_they_are);
+   RUN_TEST(test_a_leaf_and_its_condensed_node_save_together);
+   RUN_TEST(test_a_condensed_stack_rebuilds_its_leaves_then_condenses);
    RUN_TEST(test_owner_of_a_conversation);
    return UNITY_END();
 }

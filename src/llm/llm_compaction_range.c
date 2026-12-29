@@ -157,6 +157,14 @@ struct json_object *llm_compaction_input(struct json_object *history, int start_
          json_object_put(input);
          return NULL;
       }
+      /* Nothing left once its summary part is out (the summary's own message,
+       * with no question after it): no message to summarize. */
+      struct json_object *content = NULL;
+      if (json_object_object_get_ex(copy, "content", &content) &&
+          json_object_is_type(content, json_type_array) && json_object_array_length(content) == 0) {
+         json_object_put(copy);
+         continue;
+      }
       json_object_array_add(input, copy);
    }
    return input;

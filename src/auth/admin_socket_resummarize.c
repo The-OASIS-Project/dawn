@@ -211,6 +211,62 @@ static int rebuild(struct json_object *hist,
    return SUCCESS;
 }
 
+/* What condensing a rebuilt stack summarizes with: the conversation's own
+ * model, as a rebuild's leaves. */
+typedef struct {
+   int64_t conv_id;
+   int user_id;
+   const char *tag;
+   const session_llm_config_t *cfg;
+} rebuild_model_t;
+
+/* A condensed node's text (llm_condense_fn), labelled over its span. */
+static char *condense_one(struct json_object *texts,
+                          const char *context,
+                          const llm_condensed_t *node,
+                          void *ctx) {
+   const rebuild_model_t *m = ctx;
+   char *body = llm_context_condense(texts, context, m->tag, m->cfg, NULL, true);
+   char *text = body ? summary_node_labelled_range(m->conv_id, body, node->first, node->last, 0, 0,
+                                                   user_tz(m->user_id))
+                     : NULL;
+   free(body);
+   return text;
+}
+
+/* The rebuilt stack (@p n leaves) condensed as a compaction condenses it, on
+ * a @p window-token model, into @p out (room for @p n); lines for the reply
+ * into @p out_text.  How many were made. */
+static int condense_rebuilt(const rebuild_model_t *m,
+                            const summary_leaf_t *leaves,
+                            int n,
+                            char *const *texts,
+                            const int64_t *firsts,
+                            int window,
+                            llm_condensed_t *out,
+                            char *out_text,
+                            size_t out_size,
+                            size_t *off) {
+   llm_summary_entry_t stack[RESUMMARIZE_MAX_NODES];
+   for (int i = 0; i < n; i++) {
+      stack[i] = (llm_summary_entry_t){ .text = texts[i],
+                                        .depth = leaves[i].depth,
+                                        .first = firsts[i],
+                                        .last = leaves[i].last };
+   }
+   int left = n;
+   const int made = llm_compaction_condense(stack, &left, window, condense_one, (void *)m, out);
+   for (int i = 0; i < made; i++) {
+      say(out_text, out_size, off, "condensed  msgs %lld-%lld  depth %d  %d words\n",
+          (long long)out[i].first, (long long)out[i].last, out[i].depth, count_words(out[i].text));
+   }
+   if (llm_compaction_stack_tokens(stack, left) > llm_compaction_stack_budget(window)) {
+      say(out_text, out_size, off, "The stack stays over its budget (%d tokens).\n",
+          llm_compaction_stack_budget(window));
+   }
+   return made;
+}
+
 /* Write them holding the conversation's lease (no turn runs on it meanwhile),
  * and have every session holding it build its history again at its next turn. */
 static int write_all(int64_t conv_id,
@@ -221,6 +277,8 @@ static int write_all(int64_t conv_id,
                      char **texts,
                      const int *levels,
                      const int64_t *firsts,
+                     const llm_condensed_t *condensed,
+                     int n_condensed,
                      watch_t *w) {
    const uint64_t token = conv_turn_lease_new_token();
    if (conv_turn_lease_acquire(conv_id, CONV_TURN_LEASE_POST_SESSION, token, lease_should_stop,
@@ -231,7 +289,15 @@ static int write_all(int64_t conv_id,
    for (int i = 0; i < n; i++) {
       rw[i] = (conv_summary_rewrite_t){ leaves[i].node_id, texts[i], levels[i], firsts[i] };
    }
-   const int rc = conv_db_resummarize(conv_id, user_id, watermark, rw, n);
+   conv_compaction_save_t cn[RESUMMARIZE_MAX_NODES];
+   for (int i = 0; i < n_condensed; i++) {
+      cn[i] = (conv_compaction_save_t){ .summary = condensed[i].text,
+                                        .first_id = condensed[i].first,
+                                        .last_id = condensed[i].last,
+                                        .level = LLM_COMPACT_NORMAL,
+                                        .depth = condensed[i].depth };
+   }
+   const int rc = conv_db_resummarize(conv_id, user_id, watermark, rw, n, cn, n_condensed);
    if (rc == AUTH_DB_SUCCESS) {
       int64_t conv = conv_id;
       session_manager_for_each_session_any(forget_point, &conv);
@@ -279,8 +345,10 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
       return send_text_response(client_fd, ADMIN_RESP_FAILURE, out);
    }
    llm_resolved_config_t resolved;
+   int window = 0;
    if (llm_resolve_config(&cfg, &resolved) == 0) {
       say(out, sizeof(out), &off, "Model: %s\n", resolved.model ? resolved.model : "(default)");
+      window = llm_context_get_size(resolved.type, resolved.cloud_provider, resolved.model);
    }
    struct json_object *hist = memory_history_request_context(conv_id, user_id, 0, NULL, NULL);
    if (!hist) {
@@ -299,10 +367,24 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
    int64_t firsts[RESUMMARIZE_MAX_NODES] = { 0 };
    int rc = rebuild(hist, conv_id, user_id, leaves, n, &cfg, &w, texts, levels, firsts, out,
                     sizeof(out), &off);
+   /* Then condensed where it is over its budget, as a compaction condenses
+    * the stack it appends to. */
+   llm_condensed_t condensed[RESUMMARIZE_MAX_NODES];
+   int n_condensed = 0;
+   if (rc == SUCCESS) {
+      const rebuild_model_t m = { conv_id, user_id, llm_history_tag(hist), &cfg };
+      n_condensed = condense_rebuilt(&m, leaves, n, texts, firsts, window, condensed, out,
+                                     sizeof(out), &off);
+      if (atomic_load(&w.cancel)) {
+         say(out, sizeof(out), &off, "Cancelled.\n");
+         rc = FAILURE;
+      }
+   }
    llm_set_cancel_flag(NULL);
    json_object_put(hist);
    if (rc == SUCCESS) {
-      rc = write_all(conv_id, user_id, watermark, leaves, n, texts, levels, firsts, &w);
+      rc = write_all(conv_id, user_id, watermark, leaves, n, texts, levels, firsts, condensed,
+                     n_condensed, &w);
       say(out, sizeof(out), &off, "%s",
           rc == AUTH_DB_SUCCESS ? "Written.\n"
           : rc == AUTH_DB_NOT_FOUND
@@ -317,6 +399,9 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
    }
    for (int i = 0; i < n; i++) {
       free(texts[i]);
+   }
+   for (int i = 0; i < n_condensed; i++) {
+      free(condensed[i].text);
    }
    OLOG_INFO("admin: conversation %lld's summaries %s", (long long)conv_id,
              rc == SUCCESS ? "rebuilt" : "left as they were");

@@ -108,7 +108,9 @@ bool llm_compaction_row_in_calls(const char *role,
  *
  * A copy of each message in the range, its summary parts left out (the
  * conversation's summaries so far go to the summarizer on their own, as
- * context), tool-set changes left out (definitions, not conversation).
+ * context), tool-set changes left out (definitions, not conversation), and a
+ * message left with no parts once its summary part is out (the summary's own
+ * message) skipped.
  *
  * @return A new array (caller owns), or NULL when out of memory
  */

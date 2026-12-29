@@ -163,35 +163,39 @@ int summary_node_active_stack(int64_t conv_id, summary_node_t **nodes_out, int *
    return AUTH_DB_SUCCESS;
 }
 
-int summary_node_index(int64_t conv_id,
-                       summary_node_info_t *out,
-                       int max,
-                       int *n_out,
-                       int *total_out) {
-   if (conv_id <= 0 || !out || max <= 0 || !n_out) {
+/* The index's columns of the nodes @p where (binding ?1 = @p key, ?2 =
+ * @p max) picks, into @p out; how many it picks in all into *@p total_out
+ * (may be NULL).  Message ids are global: a range's rows are its
+ * conversation's in it, and its times those of the messages people see (no
+ * request context). */
+static int node_infos(const char *where,
+                      int64_t key,
+                      summary_node_info_t *out,
+                      int max,
+                      int *n_out,
+                      int *total_out) {
+   if (key <= 0 || !out || max <= 0 || !n_out) {
       return AUTH_DB_INVALID;
    }
    *n_out = 0;
+   char sql[1024];
+   snprintf(sql, sizeof(sql),
+            "SELECT n.id, n.superseded_by, n.depth, n.msg_id_start, n.msg_id_end, n.token_count, "
+            "(SELECT MIN(m.created_at) FROM messages m WHERE m.conversation_id = "
+            "n.conversation_id AND m.kind IS NULL AND m.id BETWEEN n.msg_id_start "
+            "AND n.msg_id_end), "
+            "(SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = "
+            "n.conversation_id AND m.kind IS NULL AND m.id BETWEEN n.msg_id_start "
+            "AND n.msg_id_end), "
+            "COUNT(*) OVER () FROM summary_nodes n WHERE %s LIMIT ?2",
+            where);
    AUTH_DB_LOCK_OR_FAIL();
    sqlite3_stmt *s = NULL;
-   /* Message ids are global: a range's rows are its conversation's in it, and
-    * its times those of the messages people see (no request context). */
-   if (sqlite3_prepare_v2(s_db.db,
-                          "SELECT n.id, n.superseded_by, n.msg_id_start, n.msg_id_end, "
-                          "n.token_count, "
-                          "(SELECT MIN(m.created_at) FROM messages m WHERE m.conversation_id = "
-                          "n.conversation_id AND m.kind IS NULL AND m.id BETWEEN n.msg_id_start "
-                          "AND n.msg_id_end), "
-                          "(SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = "
-                          "n.conversation_id AND m.kind IS NULL AND m.id BETWEEN n.msg_id_start "
-                          "AND n.msg_id_end), "
-                          "COUNT(*) OVER () FROM summary_nodes n WHERE n.conversation_id = ? "
-                          "ORDER BY n.id DESC LIMIT ?",
-                          -1, &s, NULL) != SQLITE_OK) {
+   if (sqlite3_prepare_v2(s_db.db, sql, -1, &s, NULL) != SQLITE_OK) {
       AUTH_DB_UNLOCK();
       return AUTH_DB_FAILURE;
    }
-   sqlite3_bind_int64(s, 1, conv_id);
+   sqlite3_bind_int64(s, 1, key);
    sqlite3_bind_int(s, 2, max);
    int n = 0;
    int total = 0;
@@ -200,13 +204,14 @@ int summary_node_index(int64_t conv_id,
       out[n] = (summary_node_info_t){
          .id = sqlite3_column_int64(s, 0),
          .superseded_by = column_id_or_zero(s, 1),
-         .msg_id_start = sqlite3_column_int64(s, 2),
-         .msg_id_end = sqlite3_column_int64(s, 3),
-         .token_count = sqlite3_column_int(s, 4),
-         .first_at = (time_t)sqlite3_column_int64(s, 5),
-         .last_at = (time_t)sqlite3_column_int64(s, 6),
+         .depth = sqlite3_column_int(s, 2),
+         .msg_id_start = sqlite3_column_int64(s, 3),
+         .msg_id_end = sqlite3_column_int64(s, 4),
+         .token_count = sqlite3_column_int(s, 5),
+         .first_at = (time_t)sqlite3_column_int64(s, 6),
+         .last_at = (time_t)sqlite3_column_int64(s, 7),
       };
-      total = sqlite3_column_int(s, 7);
+      total = sqlite3_column_int(s, 8);
       n++;
    }
    sqlite3_finalize(s);
@@ -221,30 +226,53 @@ int summary_node_index(int64_t conv_id,
    return AUTH_DB_SUCCESS;
 }
 
-/* Active node @p a's leaves into @p out at *@p k (room for its group): the
- * nodes it replaced and it, one each, when their ranges follow one another;
- * else it alone over its range.  @p nodes are in range order. */
-static void group_leaves(const summary_node_info_t *nodes,
-                         int n,
-                         const summary_node_info_t *a,
-                         summary_leaf_t *out,
-                         int *k) {
-   const int first = *k;
+int summary_node_index(int64_t conv_id,
+                       summary_node_info_t *out,
+                       int max,
+                       int *n_out,
+                       int *total_out) {
+   /* The stack first, so it is listed whole however many nodes came since. */
+   return node_infos("n.conversation_id = ?1 ORDER BY n.superseded_by IS NOT NULL, "
+                     "n.msg_id_start DESC, n.id DESC",
+                     conv_id, out, max, n_out, total_out);
+}
+
+int summary_node_replaced(int64_t node_id, summary_node_info_t *out, int max, int *n_out) {
+   return node_infos("n.superseded_by = ?1 ORDER BY n.msg_id_start, n.id", node_id, out, max, n_out,
+                     NULL);
+}
+
+/* Node @p a's leaves into @p out at *@p k (room for them all): the leaves of
+ * the nodes it replaced, in turn, when those follow one another inside its
+ * range, then its own past them when its range goes on; else (none replaced,
+ * or they overlap) it alone over its range.  @p nodes are in range order. */
+static void node_leaves(const summary_node_info_t *nodes,
+                        int n,
+                        const summary_node_info_t *a,
+                        summary_leaf_t *out,
+                        int *k) {
    int64_t end = 0;
    bool follow = true;
+   int replaced = 0;
    for (int i = 0; i < n; i++) {
-      if (nodes[i].superseded_by != a->id) {
-         continue;
+      if (nodes[i].superseded_by == a->id) {
+         follow = follow && nodes[i].msg_id_start > end && nodes[i].msg_id_end <= a->msg_id_end;
+         end = nodes[i].msg_id_end;
+         replaced++;
       }
-      follow = follow && nodes[i].msg_id_start > end && nodes[i].msg_id_end < a->msg_id_end;
-      end = nodes[i].msg_id_end;
-      out[(*k)++] = (summary_leaf_t){ nodes[i].id, nodes[i].msg_id_start, nodes[i].msg_id_end };
    }
-   if (!follow) {
-      *k = first;
+   if (replaced == 0 || !follow) {
+      out[(*k)++] = (summary_leaf_t){ a->id, a->msg_id_start, a->msg_id_end, replaced > 0 };
+      return;
    }
-   const int64_t start = *k > first ? end + 1 : a->msg_id_start;
-   out[(*k)++] = (summary_leaf_t){ a->id, start, a->msg_id_end };
+   for (int i = 0; i < n; i++) {
+      if (nodes[i].superseded_by == a->id) {
+         node_leaves(nodes, n, &nodes[i], out, k);
+      }
+   }
+   if (a->msg_id_end > end) {
+      out[(*k)++] = (summary_leaf_t){ a->id, end + 1, a->msg_id_end, 0 };
+   }
 }
 
 int summary_node_leaves(int64_t conv_id, summary_leaf_t *out, int max, int *n_out) {
@@ -278,16 +306,26 @@ int summary_node_leaves(int64_t conv_id, summary_leaf_t *out, int max, int *n_ou
    }
    sqlite3_finalize(s);
    AUTH_DB_UNLOCK();
+   /* A node is one leaf at most, and a node's own leaf past those it replaced
+    * one more: room for twice the nodes. */
+   summary_leaf_t *all = rc == AUTH_DB_SUCCESS ? calloc((size_t)(2 * n) + 1, sizeof(*all)) : NULL;
    int k = 0;
-   for (int i = 0; rc == AUTH_DB_SUCCESS && i < n; i++) {
+   for (int i = 0; all && i < n; i++) {
       if (nodes[i].superseded_by == 0) {
-         group_leaves(nodes, n, &nodes[i], out, &k);
+         node_leaves(nodes, n, &nodes[i], all, &k);
       }
    }
    free(nodes);
+   if (rc == AUTH_DB_SUCCESS && !all) {
+      rc = AUTH_DB_FAILURE;
+   } else if (rc == AUTH_DB_SUCCESS && k > max) {
+      rc = AUTH_DB_INVALID;
+   }
    if (rc == AUTH_DB_SUCCESS) {
+      memcpy(out, all, (size_t)k * sizeof(*out));
       *n_out = k;
    }
+   free(all);
    return rc;
 }
 
@@ -361,6 +399,21 @@ static void label_time(const tz_t *zone, time_t t, char out[LABEL_TIME_MAX]) {
    if (strftime(out, LABEL_TIME_MAX, "%Y-%m-%d %H:%M", &tm) == 0) {
       out[0] = '\0';
    }
+}
+
+char *summary_node_labelled_range(int64_t conv_id,
+                                  const char *body,
+                                  int64_t first_id,
+                                  int64_t last_id,
+                                  time_t from,
+                                  time_t until,
+                                  const tz_t *zone) {
+   int64_t start = 0;
+   if (last_id > 0 && summary_node_span(conv_id, first_id, last_id, false, &start, &from, &until) !=
+                          AUTH_DB_SUCCESS) {
+      from = until = 0; /* the label names the rows alone */
+   }
+   return summary_node_labelled(body, first_id, last_id, from, until, zone);
 }
 
 char *summary_node_labelled(const char *body,

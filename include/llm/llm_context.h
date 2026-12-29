@@ -375,6 +375,23 @@ char *llm_context_resummarize(struct json_object *to_summarize,
                               const atomic_bool *cancel,
                               llm_compaction_level_t *level_out);
 
+/**
+ * @brief A condensed node's text: @p texts (summaries, one per message)
+ *        summarized as one (llm_compaction_summarize_texts), with @p context
+ *        (the summaries before them, or NULL) to read
+ * @param config The summarizer's model (as llm_context_summarize)
+ * @param cal How the conversation reads (NULL: the plain estimate)
+ * @param own_model @p config's model always, never the dedicated compaction
+ *        provider (as llm_context_resummarize)
+ * @return Heap text, unlabelled, or NULL when the model's call failed
+ */
+char *llm_context_condense(struct json_object *texts,
+                           const char *context,
+                           const char *tag,
+                           const session_llm_config_t *config,
+                           const llm_compaction_calibration_t *cal,
+                           bool own_model);
+
 /* =============================================================================
  * Utility Functions
  * ============================================================================= */

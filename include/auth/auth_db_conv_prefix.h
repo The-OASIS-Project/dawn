@@ -79,12 +79,16 @@ int conv_db_prefix_get(int64_t conv_id, int user_id, conv_prefix_t *out);
  */
 int conv_db_prompt_blob_get(const char *hash, char **out);
 
-/** A compaction a turn applied, saved as a summary node of its own. */
+/** A summary node a turn's compaction made, saved as a node of its own: its
+ *  leaf, or a node it condensed others into. */
 typedef struct {
    const char *summary; /**< its text as sent (labelled, neutralized) */
    int64_t first_id;    /**< the first row it covers (its label's start; 0: @p last_id) */
-   int64_t last_id;     /**< its last: the conversation's new watermark */
+   int64_t last_id;     /**< its last: a leaf's is the conversation's new watermark */
    int level;           /**< llm_compaction_level_t */
+   /** 0 a leaf; else a condensed node's height: it replaces the stack's
+    *  nodes inside its range, and moves no watermark */
+   int depth;
 } conv_compaction_save_t;
 
 /** What a turn's prompt added to its conversation, saved together. */
@@ -101,8 +105,10 @@ typedef struct {
    int64_t question_id; /**< The question the rows were sent with, or 0 */
    int64_t built_at;    /**< When the turn's prompt was built (unix time), or 0 */
    int64_t built_seq;   /**< Where withdrawals stood then (conv_db_withdraw_seq) */
-   /** The compactions the turn's record applied, oldest first (NULL: none):
-    *  one node each */
+   /** The nodes the turn's record's compactions made (NULL: none), in the
+    *  order they are saved: each leaf, oldest range first, followed by the
+    *  nodes condensed with it in the order they were made (left out with it
+    *  when a watermark is already past it) */
    const conv_compaction_save_t *compactions;
    size_t n_compactions;
    /** A failed turn's question: the tool changes saved with it that no
@@ -115,7 +121,8 @@ typedef struct {
  * tool set it ran under (stored when they differ from those bound), what is in
  * force after it, a declared boundary's reasoning floor, and the compactions
  * it applied (each a leaf summary node added to the active stack, and the
- * watermark reloads start after).  All of it, or none.  What the user forgot after the
+ * watermark reloads start after; a condensed node in place of the nodes it
+ * replaced, their superseded_by set to it).  All of it, or none.  What the user forgot after the
  * turn was built (@p save->built_at,
  * @p save->built_seq) is withdrawn from the rows as they are saved
  * (auth_db_withdraw.h), and a floor a withdrawal left pending settles at
@@ -160,10 +167,13 @@ typedef struct {
 /**
  * Replace a compacted conversation's summaries in one transaction: each node
  * becomes a leaf of its rows, with its text, level and first row, and is in
- * the stack (superseded_by cleared); nodes not named stay as they are, and so
- * does the watermark.  All of it, or none: the conversation must be
- * @p user_id's with its watermark still at @p watermark (no compaction since
- * the nodes were read), and each node must be one of its own.
+ * the stack (superseded_by cleared); a node one of them was condensed into
+ * goes (it summarized the texts replaced); then @p condensed (@p n_condensed,
+ * depth > 0, in order) are added over the new leaves, as a compaction adds
+ * them.  Other nodes stay as they are, and so does the watermark.  All of it,
+ * or none: the conversation must be @p user_id's with its watermark still at
+ * @p watermark (no compaction since the nodes were read), and each node must
+ * be one of its own.
  *
  * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND (not the user's, compacted since,
  *         or a node not its own), AUTH_DB_INVALID or AUTH_DB_FAILURE
@@ -172,7 +182,9 @@ int conv_db_resummarize(int64_t conv_id,
                         int user_id,
                         int64_t watermark,
                         const conv_summary_rewrite_t *nodes,
-                        int n);
+                        int n,
+                        const conv_compaction_save_t *condensed,
+                        int n_condensed);
 
 /**
  * Delete stored prefixes and tool sets no conversation refers to any more.

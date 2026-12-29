@@ -27,6 +27,10 @@
 
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+#include "llm/llm_history_kind.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -69,6 +73,13 @@ typedef enum {
  *        @p input_tokens (LLM_COMPACTION_TOKENS_PER_WORD, within the bounds)
  */
 int llm_compaction_summary_words(int input_tokens);
+
+/**
+ * @brief A condensed summary's word budget for summaries estimated at
+ *        @p input_tokens: 1/LLM_SUMMARY_CONDENSE_DIVISOR of their words, within
+ *        the L1 bounds
+ */
+int llm_compaction_condensed_words(int input_tokens);
 
 /**
  * @brief The word budget of a summary at @p level of a range estimated at
@@ -229,6 +240,108 @@ float llm_compaction_density(const llm_compaction_calibration_t *cal);
 
 /** Maximum bytes of a summary (capped when it is made, never on reload). */
 #define LLM_COMPACTION_SUMMARY_MAX 16384
+
+/*
+ * Condensing (fan-in): a conversation's summary stack stays within a budget.
+ * When it is over, LLM_SUMMARY_FANIN of its oldest entries at the lowest
+ * depth that has that many in a row become one node a depth above them, a
+ * summary of their texts (not their rows), so a span is summarized again
+ * about log_K(n) times (the LCM paper's condensed nodes).
+ */
+#define LLM_SUMMARY_FANIN 4
+/* A condensed summary keeps this share of the words it replaces (1/N), within
+ * the L1 bounds: summaries are already dense, so they are not re-sized by the
+ * tokens-per-word rule meant for raw history (four full leaves -> one full). */
+#define LLM_SUMMARY_CONDENSE_DIVISOR 2
+
+/* The stack's budget: this share of the model's window ... */
+#define LLM_SUMMARY_STACK_FRACTION 0.03f
+/* ... and never less than this many full normal summaries (the most words,
+ * in tokens): two fan-ins of leaves at their largest. */
+#define LLM_SUMMARY_STACK_MIN_LEAVES 8
+
+/* The smallest model window DAWN supports, in tokens (128K).  It is set by the
+ * tool definitions sent with every request (about 101 KB today, ~25K tokens,
+ * which alone nearly fill a 32K window), and should come down when they
+ * shrink, with the stack's floor above.  A session on a smaller window warns
+ * once; nothing is refused. */
+#define LLM_COMPACTION_MIN_WINDOW 128000
+
+/**
+ * @brief The summary stack's budget on a @p window-token model (0: unknown):
+ *        LLM_SUMMARY_STACK_FRACTION of it, never under
+ *        LLM_SUMMARY_STACK_MIN_LEAVES full normal summaries
+ */
+int llm_compaction_stack_budget(int window);
+
+/** @brief The tokens @p n entries of a stack add to a request (4 characters a
+ *         token, and 20 each for its framing) */
+int llm_compaction_stack_tokens(const llm_summary_entry_t *stack, int n);
+
+/**
+ * @brief Where the next condensing starts: the oldest run of
+ *        LLM_SUMMARY_FANIN entries of one depth, at the lowest depth that has
+ *        one; -1 when none has
+ *
+ * A stack's depths never rise from oldest to newest (a leaf is appended at 0,
+ * a condensed node takes its children's place one above them), so a depth's
+ * entries are in a row.
+ */
+int llm_compaction_fanin_at(const llm_summary_entry_t *stack, int n);
+
+/** One condensing: LLM_SUMMARY_FANIN entries from @p at made one node. */
+typedef struct llm_condensed {
+   int at;        /**< where its children started in the stack, as it stood */
+   int depth;     /**< the deepest child's, plus one */
+   char *text;    /**< labelled, as stored and sent (heap) */
+   int64_t first; /**< the first child's first row and the last child's last */
+   int64_t last;
+   time_t from; /**< without rows: the first child's from, the last's until */
+   time_t until;
+} llm_condensed_t;
+
+/** Free @p n condensed nodes' texts and the array. */
+void llm_condensed_free(llm_condensed_t *nodes, int n);
+
+/**
+ * @brief Summarize @p texts (one summary per message) with @p context (the
+ *        summaries before them, or NULL) for @p node, labelled: heap, or NULL
+ *        when it failed
+ */
+typedef char *(*llm_condense_fn)(struct json_object *texts,
+                                 const char *context,
+                                 const llm_condensed_t *node,
+                                 void *ctx);
+
+/**
+ * @brief Condense @p stack (*@p n entries, in place) while it is over the
+ *        budget of a @p window-token model and a run can be condensed
+ *
+ * Each condensing replaces its children by one entry (@p fn's text, owned by
+ * @p out) and is recorded in @p out, in order (room for *@p n).  A failed
+ * call stops it: what was condensed before stands.
+ *
+ * @return How many were made
+ */
+int llm_compaction_condense(llm_summary_entry_t *stack,
+                            int *n,
+                            int window,
+                            llm_condense_fn fn,
+                            void *ctx,
+                            llm_condensed_t *out);
+
+/**
+ * @brief A normal summary of @p texts (summaries, one per message) in the
+ *        words their size gives (llm_compaction_condensed_words), with
+ *        @p context to read, neutralized and @p tag's secret masked as
+ *        llm_compaction_summarize() does.  Only a model's summary: NULL when
+ *        @p summarize fails (no shorter or mechanical one).
+ */
+char *llm_compaction_summarize_texts(struct json_object *texts,
+                                     const char *context,
+                                     const char *tag,
+                                     llm_compaction_summarize_fn summarize,
+                                     void *ctx);
 
 /**
  * @brief The summarizer's prompt for @p clean (the range as it reads it: no

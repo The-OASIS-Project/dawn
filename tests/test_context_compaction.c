@@ -906,8 +906,173 @@ static void test_rows_span_finds_a_nodes_rows(void) {
    json_object_put(h);
 }
 
+/* =============================================================================
+ * Condensing the summary stack (fan-in)
+ * ============================================================================= */
+
+/* A stack's entry of @p depth over rows @p first..@p last, @p chars long. */
+static llm_summary_entry_t entry_of(char *buf, int chars, int depth, int64_t first, int64_t last) {
+   memset(buf, 'x', (size_t)chars);
+   buf[chars] = '\0';
+   return (llm_summary_entry_t){ .text = buf, .depth = depth, .first = first, .last = last };
+}
+
+/* The budget: 3% of the window, never under eight full summaries. */
+static void test_stack_budget_is_a_share_of_the_window_with_a_floor(void) {
+   const int floor = LLM_SUMMARY_STACK_MIN_LEAVES * LLM_COMPACTION_SUMMARY_WORDS_MAX *
+                     LLM_COMPACTION_CHARS_PER_WORD / 4;
+   TEST_ASSERT_EQUAL_INT(18000, floor);
+   TEST_ASSERT_EQUAL_INT(30000, llm_compaction_stack_budget(1000000));
+   TEST_ASSERT_EQUAL_INT(floor, llm_compaction_stack_budget(128000));
+   TEST_ASSERT_EQUAL_INT(floor, llm_compaction_stack_budget(0));
+}
+
+/* The oldest run of four at the lowest depth that has one. */
+static void test_fanin_picks_the_oldest_at_the_lowest_depth(void) {
+   static char b[8][4];
+   llm_summary_entry_t s[8];
+   const int depths[] = { 2, 1, 1, 1, 1, 0, 0, 0 };
+   for (int i = 0; i < 8; i++) {
+      s[i] = entry_of(b[i], 1, depths[i], i, i);
+   }
+   TEST_ASSERT_EQUAL_INT(1, llm_compaction_fanin_at(s, 8)); /* depth 0 has three */
+   s[7].depth = 0;
+   llm_summary_entry_t more[9];
+   memcpy(more, s, sizeof(s));
+   more[8] = entry_of(b[0], 1, 0, 8, 8);
+   TEST_ASSERT_EQUAL_INT(5, llm_compaction_fanin_at(more, 9)); /* now depth 0 has four */
+   const int leaves[] = { 1, 0, 0, 0, 0, 0 };
+   for (int i = 0; i < 6; i++) {
+      s[i].depth = leaves[i];
+   }
+   TEST_ASSERT_EQUAL_INT(1, llm_compaction_fanin_at(s, 6)); /* the oldest four leaves */
+   TEST_ASSERT_EQUAL_INT(-1, llm_compaction_fanin_at(s, 3));
+}
+
+static int s_condense_calls;
+static char *condense_stub(struct json_object *texts,
+                           const char *context,
+                           const llm_condensed_t *node,
+                           void *ctx) {
+   (void)context;
+   s_condense_calls++;
+   TEST_ASSERT_EQUAL_INT(LLM_SUMMARY_FANIN, (int)json_object_array_length(texts));
+   char out[64];
+   snprintf(out, sizeof(out), "[Summary %lld-%lld]\nC", (long long)node->first,
+            (long long)node->last);
+   return ctx ? NULL : strdup(out);
+}
+
+/* Over its budget: the oldest four leaves become one node a depth above, over
+ * their span, again while it is still over; a failed call stops it. */
+static void test_condense_repeats_while_over_budget(void) {
+   static char b[21][6001];
+   llm_summary_entry_t s[21];
+   for (int i = 0; i < 21; i++) {
+      s[i] = entry_of(b[i], 6000, 0, 10 * i + 1, 10 * i + 9); /* 1505 tokens each */
+   }
+   int n = 21;
+   llm_condensed_t out[21];
+   s_condense_calls = 0;
+   /* 21 x 1505 is over a 1M window's 30000; one condensing brings it under. */
+   const int made = llm_compaction_condense(s, &n, 1000000, condense_stub, NULL, out);
+   TEST_ASSERT_EQUAL_INT(1, made);
+   TEST_ASSERT_EQUAL_INT(1, s_condense_calls);
+   TEST_ASSERT_EQUAL_INT(18, n);
+   TEST_ASSERT_EQUAL_INT(0, out[0].at);
+   TEST_ASSERT_EQUAL_INT(1, out[0].depth);
+   TEST_ASSERT_EQUAL_INT64(1, out[0].first);
+   TEST_ASSERT_EQUAL_INT64(39, out[0].last);
+   TEST_ASSERT_EQUAL_STRING(out[0].text, s[0].text);
+   TEST_ASSERT_EQUAL_INT(1, s[0].depth);
+   TEST_ASSERT_EQUAL_INT64(41, s[1].first);
+   free(out[0].text);
+
+   /* 16 on a 128K window (the 18000 floor): twice, the second over the next
+    * four leaves (the condensed node stays as it is). */
+   for (int i = 0; i < 16; i++) {
+      s[i] = entry_of(b[i], 6000, 0, 10 * i + 1, 10 * i + 9);
+   }
+   n = 16;
+   const int again = llm_compaction_condense(s, &n, 128000, condense_stub, NULL, out);
+   TEST_ASSERT_EQUAL_INT(2, again);
+   TEST_ASSERT_EQUAL_INT(10, n);
+   TEST_ASSERT_EQUAL_INT(1, out[1].at);
+   TEST_ASSERT_EQUAL_INT64(41, out[1].first);
+   TEST_ASSERT_EQUAL_INT64(79, out[1].last);
+   TEST_ASSERT_TRUE(llm_compaction_stack_tokens(s, n) <= llm_compaction_stack_budget(128000));
+   free(out[0].text);
+   free(out[1].text);
+
+   /* Under budget: none; a failed call: none, the stack as it was. */
+   n = 4;
+   TEST_ASSERT_EQUAL_INT(0, llm_compaction_condense(s + 6, &n, 128000, condense_stub, NULL, out));
+   for (int i = 0; i < 16; i++) {
+      s[i] = entry_of(b[i], 6000, 0, 10 * i + 1, 10 * i + 9);
+   }
+   n = 16;
+   TEST_ASSERT_EQUAL_INT(0, llm_compaction_condense(s, &n, 128000, condense_stub, (void *)1, out));
+   TEST_ASSERT_EQUAL_INT(16, n);
+   TEST_ASSERT_EQUAL_INT(0, s[0].depth);
+}
+
+/* A summary of summaries: one normal call in the words their size gives, made
+ * safe as any summary; a failed call is no summary (no shorter one). */
+static int s_texts_words;
+static char *texts_stub(struct json_object *to_summarize,
+                        const char *context,
+                        llm_compaction_level_t level,
+                        int words,
+                        void *ctx) {
+   (void)to_summarize, (void)context;
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACT_NORMAL, level);
+   s_texts_words = words;
+   return ctx ? NULL : strdup("Condensed.");
+}
+
+static void test_summarize_texts_is_one_normal_summary(void) {
+   struct json_object *texts = json_object_new_array();
+   static char big[40001];
+   memset(big, 'x', 40000);
+   json_object_array_add(texts, make_msg("summary", big));
+   char *out = llm_compaction_summarize_texts(texts, NULL, NULL, texts_stub, NULL);
+   TEST_ASSERT_EQUAL_STRING("Condensed.", out);
+   TEST_ASSERT_EQUAL_INT(llm_compaction_condensed_words(10005), s_texts_words);
+   free(out);
+   TEST_ASSERT_NULL(llm_compaction_summarize_texts(texts, NULL, NULL, texts_stub, (void *)1));
+   json_object_put(texts);
+}
+
+/* A summary that is a message of its own (no question after it) leaves
+ * nothing to summarize: the input skips it rather than send an empty one. */
+static void test_compaction_input_skips_a_summary_alone(void) {
+   struct json_object *h = json_object_new_array();
+   json_object_array_add(h, make_msg("system", "prompt"));
+   json_object_array_add(h, make_msg("assistant", "A0"));
+   const llm_summary_entry_t e = { .text = "[Summary]\nS." };
+   TEST_ASSERT_TRUE(llm_history_attach_summary(h, 1, &e, 1, NULL) >= 0);
+   struct json_object *input = llm_compaction_input(h, 1, (int)json_object_array_length(h));
+   TEST_ASSERT_EQUAL_INT(1, (int)json_object_array_length(input));
+   TEST_ASSERT_NULL(strstr(json_object_to_json_string(input), "Summary"));
+   json_object_put(input);
+   json_object_put(h);
+}
+
+/* A condensed summary keeps half the words it replaces, within the L1 bounds:
+ * four full leaves come out as one full summary, never a sliver. */
+static void test_condensed_words_keep_half(void) {
+   const int full_leaf_tokens = LLM_COMPACTION_SUMMARY_WORDS_MAX * LLM_COMPACTION_CHARS_PER_WORD /
+                                4;
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MAX,
+                         llm_compaction_condensed_words(LLM_SUMMARY_FANIN * full_leaf_tokens));
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MAX / 2,
+                         llm_compaction_condensed_words(full_leaf_tokens));
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, llm_compaction_condensed_words(10));
+}
+
 int main(void) {
    UNITY_BEGIN();
+   RUN_TEST(test_condensed_words_keep_half);
    RUN_TEST(test_compaction_input_gives_the_earlier_summary_first);
    RUN_TEST(test_rows_span_finds_a_nodes_rows);
    RUN_TEST(test_compact_deterministic_basic);
@@ -943,5 +1108,10 @@ int main(void) {
    RUN_TEST(test_a_kept_part_over_the_target_takes_the_first_summary);
    RUN_TEST(test_summary_input_marks_a_stopped_reply);
    RUN_TEST(test_summarize_stops_when_cancelled);
+   RUN_TEST(test_stack_budget_is_a_share_of_the_window_with_a_floor);
+   RUN_TEST(test_fanin_picks_the_oldest_at_the_lowest_depth);
+   RUN_TEST(test_condense_repeats_while_over_budget);
+   RUN_TEST(test_summarize_texts_is_one_normal_summary);
+   RUN_TEST(test_compaction_input_skips_a_summary_alone);
    return UNITY_END();
 }

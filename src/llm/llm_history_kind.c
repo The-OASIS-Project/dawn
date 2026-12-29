@@ -800,6 +800,10 @@ int llm_history_summary_entries(struct json_object *msg, llm_summary_entry_t **o
          .depth = json_object_object_get_ex(entry, "depth", &v) ? json_object_get_int(v) : 0,
          .first = json_object_object_get_ex(entry, "first", &v) ? json_object_get_int64(v) : 0,
          .last = json_object_object_get_ex(entry, "last", &v) ? json_object_get_int64(v) : 0,
+         .from = json_object_object_get_ex(entry, "from", &v) ? (time_t)json_object_get_int64(v)
+                                                              : 0,
+         .until = json_object_object_get_ex(entry, "until", &v) ? (time_t)json_object_get_int64(v)
+                                                                : 0,
       };
    }
    return n;
@@ -822,6 +826,8 @@ static struct json_object *entry_object(const llm_summary_entry_t *e) {
       json_object_object_add(o, "depth", json_object_new_int(e->depth));
       json_object_object_add(o, "first", json_object_new_int64(e->first));
       json_object_object_add(o, "last", json_object_new_int64(e->last));
+      json_object_object_add(o, "from", json_object_new_int64((int64_t)e->from));
+      json_object_object_add(o, "until", json_object_new_int64((int64_t)e->until));
    }
    return o;
 }
