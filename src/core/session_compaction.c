@@ -164,7 +164,7 @@ static void run_free(compaction_run_t *run) {
    if (run) {
       json_object_put(run->input);
       free(run->context);
-      for (int i = 0; i < run->n_stack; i++) {
+      for (int i = 0; run->stack && i < run->n_stack; i++) {
          free((char *)run->stack[i].text);
       }
       free(run->stack);
@@ -976,7 +976,7 @@ static void voice_condensed_locked(session_t *session, const llm_condensed_t *no
       }
       active[j] = i;
    }
-   if (node->at + LLM_SUMMARY_FANIN <= n) {
+   if (active && node->at + LLM_SUMMARY_FANIN <= n) {
       const session_voice_node_t *first = &c->voice_nodes[active[node->at]];
       const session_voice_node_t *last = &c->voice_nodes[active[node->at + LLM_SUMMARY_FANIN - 1]];
       const session_voice_node_t made = { .summary = strdup(node->text),

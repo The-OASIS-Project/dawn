@@ -375,10 +375,30 @@ static int condensed_locked(int64_t conv_id, const conv_compaction_save_t *save)
    return rc;
 }
 
+/* The conversation's first leaf @p leaf_id (it had no watermark before):
+ * every other node then active was never in its requests (one v121 left, its
+ * requests carrying no summary), so the leaf replaces them in the stack; they
+ * stay readable.  Caller holds the lock and the transaction. */
+static int first_leaf_locked(int64_t conv_id, int64_t leaf_id) {
+   sqlite3_stmt *st = NULL;
+   if (sqlite3_prepare_v2(s_db.db,
+                          "UPDATE summary_nodes SET superseded_by = ?1 WHERE conversation_id = ?2 "
+                          "AND superseded_by IS NULL AND id != ?1",
+                          -1, &st, NULL) != SQLITE_OK) {
+      OLOG_ERROR("conv_prefix: prepare first leaf failed: %s", sqlite3_errmsg(s_db.db));
+      return AUTH_DB_FAILURE;
+   }
+   sqlite3_bind_int64(st, 1, leaf_id);
+   sqlite3_bind_int64(st, 2, conv_id);
+   const int rc = sqlite3_step(st);
+   sqlite3_finalize(st);
+   return rc == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
+}
+
 /* A compaction the turn applied: the watermark reloads start after (never
  * moved back), then its summary as a leaf node of its own range, added to the
- * conversation's active stack.  A watermark already past this one (a later
- * compaction saved first) leaves both as they are, and *@p recorded false.  A
+ * conversation's active stack (the first leaf: first_leaf_locked).  A watermark already past this
+ * one (a later compaction saved first) leaves both as they are, and *@p recorded false.  A
  * condensed node moves no watermark (condensed_locked).  Caller holds the lock
  * and the transaction.  The summary must be the one the turn sent, labelled
  * and neutralized when it was made: it is stored as given and replayed
@@ -391,7 +411,21 @@ static int compaction_locked(int64_t conv_id,
       return condensed_locked(conv_id, save);
    }
    *recorded = false;
-   sqlite3_stmt *st = s_db.stmt_conv_set_watermark;
+   /* Read before it moves: 0 makes this the conversation's first leaf. */
+   sqlite3_stmt *st = NULL;
+   int64_t had = -1;
+   if (sqlite3_prepare_v2(s_db.db,
+                          "SELECT context_watermark_msg_id FROM conversations WHERE id = ?", -1,
+                          &st, NULL) == SQLITE_OK) {
+      sqlite3_bind_int64(st, 1, conv_id);
+      had = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int64(st, 0) : -1;
+   }
+   sqlite3_finalize(st);
+   if (had < 0) {
+      OLOG_ERROR("conv_prefix: compaction watermark read failed: %s", sqlite3_errmsg(s_db.db));
+      return AUTH_DB_FAILURE;
+   }
+   st = s_db.stmt_conv_set_watermark;
    sqlite3_reset(st);
    sqlite3_bind_int64(st, 1, save->last_id);
    sqlite3_bind_int64(st, 2, conv_id);
@@ -412,7 +446,11 @@ static int compaction_locked(int64_t conv_id,
    }
    *recorded = true;
    int64_t id = 0;
-   return node_insert_locked(conv_id, save, &id);
+   int result = node_insert_locked(conv_id, save, &id);
+   if (result == AUTH_DB_SUCCESS && had == 0) {
+      result = first_leaf_locked(conv_id, id);
+   }
+   return result;
 }
 
 /* A failed turn's tool changes no model answered: those saved with

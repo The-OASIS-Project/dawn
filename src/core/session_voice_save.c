@@ -173,12 +173,16 @@ static void node_rows(const session_compaction_t *cmp,
                       const int64_t *ids,
                       int64_t *first_out,
                       int64_t *last_out) {
+   *first_out = 0;
+   *last_out = 0;
+   if (!msg_rows || !ids) {
+      return; /* nothing removed, or it made no rows */
+   }
    const int from_msg = cmp->voice_nodes[k].removed_from;
    const int to_msg = cmp->voice_nodes[k].removed_end;
    const int from_row = from_msg > 0 ? msg_rows[from_msg - 1] : 0;
    const int to_row = to_msg > 0 ? msg_rows[to_msg - 1] : 0;
    *first_out = from_row < to_row ? ids[from_row] : 0;
-   *last_out = 0;
    for (int r = from_row; r < to_row; r++) {
       *last_out = ids[r] > *last_out ? ids[r] : *last_out;
    }

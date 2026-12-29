@@ -121,8 +121,10 @@ typedef struct {
  * tool set it ran under (stored when they differ from those bound), what is in
  * force after it, a declared boundary's reasoning floor, and the compactions
  * it applied (each a leaf summary node added to the active stack, and the
- * watermark reloads start after; a condensed node in place of the nodes it
- * replaced, their superseded_by set to it).  All of it, or none.  What the user forgot after the
+ * watermark reloads start after; a conversation's first leaf replaces the
+ * nodes left over from before it, which were never sent; a condensed node in
+ * place of the nodes it replaced, their superseded_by set to it).  All of it,
+ * or none.  What the user forgot after the
  * turn was built (@p save->built_at,
  * @p save->built_seq) is withdrawn from the rows as they are saved
  * (auth_db_withdraw.h), and a floor a withdrawal left pending settles at

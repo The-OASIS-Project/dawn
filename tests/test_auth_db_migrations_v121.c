@@ -21,7 +21,8 @@
  * carried behind the label of everything its summaries cover, every other
  * node of it replaced by that one (ranges untouched), its reasoning floor
  * raised; one whose summary no node holds gets a node of it; one never
- * compacted is left as it was; and a second run changes nothing.
+ * compacted is left as it was, until its first leaf replaces its nodes; and a
+ * second run changes nothing.
  */
 
 #define AUTH_DB_INTERNAL_ALLOWED
@@ -33,6 +34,7 @@
 #include <unistd.h>
 
 #include "auth/auth_db.h"
+#include "auth/auth_db_conv_prefix.h"
 #include "auth/auth_db_internal.h"
 #include "test_tmp.h"
 #include "unity.h"
@@ -235,9 +237,69 @@ static void test_each_compacted_conversation_gets_its_stack(void) {
    TEST_ASSERT_EQUAL_INT64(nodes, int_of("SELECT COUNT(*) FROM summary_nodes"));
 }
 
+/* Never compacted, with nodes its requests never carried: its first leaf
+ * replaces them in the stack (they stay readable), a rebuild plans that leaf
+ * alone over its range, and a later leaf joins it. */
+static void test_first_leaf_replaces_nodes_never_sent(void) {
+   int64_t conv = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(s_user, "dormant", &conv));
+   int64_t m[5];
+   for (int i = 0; i < 5; i++) {
+      m[i] = add_msg(conv);
+   }
+   back_to_v120();
+   node(1, conv, m[1], m[1], "never sent");
+   node(2, conv, m[2], m[2], "never sent either");
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_migrations_v121(s_db.db));
+   TEST_ASSERT_EQUAL_INT64(0, int_of("SELECT COUNT(superseded_by) FROM summary_nodes"));
+
+   const conv_compaction_save_t leaf = { .summary = "first leaf",
+                                         .first_id = m[0],
+                                         .last_id = m[3] };
+   const conv_turn_save_t save = { .compactions = &leaf, .n_compactions = 1 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, s_user, &save, NULL));
+   summary_node_t *stack = NULL;
+   int count = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &count));
+   TEST_ASSERT_EQUAL_INT(1, count);
+   const int64_t first = stack[0].id;
+   TEST_ASSERT_EQUAL_STRING("first leaf", stack[0].summary_text);
+   summary_nodes_free(stack, count);
+   char sql[128];
+   snprintf(sql, sizeof(sql),
+            "SELECT COUNT(*) FROM summary_nodes WHERE id IN (1, 2) AND superseded_by = %lld",
+            (long long)first);
+   TEST_ASSERT_EQUAL_INT64(2, int_of(sql));
+   char *t = node_text(1);
+   TEST_ASSERT_EQUAL_STRING("never sent", t);
+   free(t);
+
+   /* Planned as itself, from its first row: not as the nodes it replaced. */
+   summary_leaf_t leaves[4];
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_leaves(conv, leaves, 4, &n));
+   TEST_ASSERT_EQUAL_INT(1, n);
+   TEST_ASSERT_EQUAL_INT64(first, leaves[0].node_id);
+   TEST_ASSERT_EQUAL_INT64(m[0], leaves[0].first);
+   TEST_ASSERT_EQUAL_INT64(m[3], leaves[0].last);
+   TEST_ASSERT_EQUAL_INT(0, leaves[0].depth);
+
+   /* The next leaf replaces nothing. */
+   const conv_compaction_save_t next = { .summary = "next leaf",
+                                         .first_id = m[4],
+                                         .last_id = m[4] };
+   const conv_turn_save_t again = { .compactions = &next, .n_compactions = 1 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, s_user, &again, NULL));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &count));
+   TEST_ASSERT_EQUAL_INT(2, count);
+   TEST_ASSERT_EQUAL_INT64(first, stack[0].id);
+   summary_nodes_free(stack, count);
+}
+
 int main(void) {
    test_tmp_path(s_path, sizeof(s_path), "dawn_test_v121.db");
    UNITY_BEGIN();
    RUN_TEST(test_each_compacted_conversation_gets_its_stack);
+   RUN_TEST(test_first_leaf_replaces_nodes_never_sent);
    return UNITY_END();
 }

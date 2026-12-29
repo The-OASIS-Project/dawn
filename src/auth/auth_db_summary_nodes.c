@@ -244,7 +244,9 @@ int summary_node_replaced(int64_t node_id, summary_node_info_t *out, int max, in
  * another, then its own past them when its range goes on; else (none replaced,
  * or they overlap) it alone over its range.  A replaced node starting before
  * it is not inside it: a rebuild links a node it made again as several leaves
- * to the last of them.  @p nodes are in range order. */
+ * to the last of them.  A leaf of depth 0 stands for no other node, whatever
+ * it replaced (a conversation's first leaf replaces nodes its requests never
+ * carried).  @p nodes are in range order. */
 static void node_leaves(const summary_node_info_t *nodes,
                         int n,
                         const summary_node_info_t *a,
@@ -253,7 +255,7 @@ static void node_leaves(const summary_node_info_t *nodes,
    int64_t end = 0;
    bool follow = true;
    int replaced = 0;
-   for (int i = 0; i < n; i++) {
+   for (int i = 0; a->depth > 0 && i < n; i++) {
       if (nodes[i].superseded_by == a->id && nodes[i].msg_id_start >= a->msg_id_start) {
          follow = follow && nodes[i].msg_id_start > end && nodes[i].msg_id_end <= a->msg_id_end;
          end = nodes[i].msg_id_end;
@@ -287,7 +289,7 @@ int summary_node_leaves(int64_t conv_id, summary_leaf_t *out, int max, int *n_ou
    sqlite3_stmt *s = NULL;
    int rc = nodes && sqlite3_prepare_v2(
                          s_db.db,
-                         "SELECT id, superseded_by, msg_id_start, msg_id_end FROM "
+                         "SELECT id, superseded_by, msg_id_start, msg_id_end, depth FROM "
                          "summary_nodes WHERE conversation_id = ? ORDER BY msg_id_start, id",
                          -1, &s, NULL) == SQLITE_OK
                 ? AUTH_DB_SUCCESS
@@ -308,7 +310,8 @@ int summary_node_leaves(int64_t conv_id, summary_leaf_t *out, int max, int *n_ou
          nodes[n++] = (summary_node_info_t){ .id = sqlite3_column_int64(s, 0),
                                              .superseded_by = column_id_or_zero(s, 1),
                                              .msg_id_start = sqlite3_column_int64(s, 2),
-                                             .msg_id_end = sqlite3_column_int64(s, 3) };
+                                             .msg_id_end = sqlite3_column_int64(s, 3),
+                                             .depth = sqlite3_column_int(s, 4) };
       }
       rc = step == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
    }

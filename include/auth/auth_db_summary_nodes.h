@@ -155,7 +155,7 @@ typedef struct {
  * node's own from past the last of them when its range goes on (a condensed
  * node's doesn't: it has none); when they overlap (summaries that each
  * covered the conversation from its start), one leaf over the node's whole
- * range.
+ * range.  A node of depth 0 is one leaf over its range, whatever it replaced.
  *
  * @return AUTH_DB_SUCCESS, AUTH_DB_INVALID (more than @p max leaves; the
  *         superseded nodes that make no leaf of their own don't count) or

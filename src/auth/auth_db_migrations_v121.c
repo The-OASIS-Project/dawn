@@ -115,8 +115,8 @@ static int v121_read(sqlite3 *db, v121_conv_t **out, size_t *n_out) {
    return ok ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
 }
 
-/* @p sql with ?1 = @p a and, where it has them, ?2 = @p b, ?3 = @p text and
- * ?4 = its token count. */
+/* @p sql with ?1 = @p a and, where it has them, ?2 = @p b and (@p text given)
+ * ?3 = @p text and ?4 = its token count. */
 static int v121_step(sqlite3 *db, const char *sql, int64_t a, int64_t b, const char *text) {
    sqlite3_stmt *st = NULL;
    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) {
@@ -128,7 +128,7 @@ static int v121_step(sqlite3 *db, const char *sql, int64_t a, int64_t b, const c
    if (params >= 2) {
       sqlite3_bind_int64(st, 2, b);
    }
-   if (params >= 4) {
+   if (text) {
       sqlite3_bind_text(st, 3, text, -1, SQLITE_STATIC);
       sqlite3_bind_int(st, 4, SUMMARY_NODE_TOKENS(text));
    }
