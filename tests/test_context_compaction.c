@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "dawn_error.h"
 #include "llm/llm_compaction.h"
 #include "llm/llm_compaction_range.h"
 #include "llm/llm_context.h"
@@ -826,10 +827,15 @@ static void test_compaction_input_gives_the_earlier_summary_first(void) {
                                        { .text = "old two", .first = 6, .last = 9 } };
    TEST_ASSERT_EQUAL_INT(1, llm_history_attach_summary(h, 1, old, 2, NULL));
    /* The part keeps its stack's entries, for the next compaction's leaf. */
-   TEST_ASSERT_EQUAL_INT(1, llm_history_summary_holder(h, 0, 6));
-   TEST_ASSERT_EQUAL_INT(-1, llm_history_summary_holder(h, 2, 6));
+   int holder = -1;
+   TEST_ASSERT_TRUE(llm_history_summary_holder(h, 0, 6, &holder));
+   TEST_ASSERT_EQUAL_INT(1, holder);
+   TEST_ASSERT_FALSE(llm_history_summary_holder(h, 2, 6, &holder));
    llm_summary_entry_t *entries = NULL;
-   TEST_ASSERT_EQUAL_INT(2, llm_history_summary_entries(json_object_array_get_idx(h, 1), &entries));
+   int n_entries = 0;
+   TEST_ASSERT_EQUAL_INT(SUCCESS, llm_history_summary_entries(json_object_array_get_idx(h, 1),
+                                                              &entries, &n_entries));
+   TEST_ASSERT_EQUAL_INT(2, n_entries);
    TEST_ASSERT_EQUAL_STRING("old one", entries[0].text);
    TEST_ASSERT_EQUAL_INT(1, entries[0].depth);
    TEST_ASSERT_EQUAL_INT64(2, entries[0].first);

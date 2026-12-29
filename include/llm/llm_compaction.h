@@ -50,6 +50,18 @@ struct json_object;
  * summary's size from its word budget. */
 #define LLM_COMPACTION_CHARS_PER_WORD 6
 
+/* The size estimate's characters per token (a heuristic: real tokenizers read
+ * English at 3.5-4.5; llm_context's calibration corrects for the model). */
+#define LLM_COMPACTION_CHARS_PER_TOKEN 4
+
+/* What a message adds to the estimate beside its text (role, separators), in
+ * characters. */
+#define LLM_COMPACTION_MESSAGE_CHARS 20
+
+/* The CONVERSATION SUMMARY framing around a summary in the history
+ * (llm_history_summary_text, with the tag), in characters. */
+#define LLM_COMPACTION_SUMMARY_FRAME_CHARS 120
+
 /* An image's share of the estimate: vision providers bill an image by its
  * pixel tiles, not its encoded size, so a flat, generous charge per image
  * (about 2000 tokens) beats scaling with base64 length. */

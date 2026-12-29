@@ -54,8 +54,9 @@
 #include "logging.h"
 #include "memory/memory_history_loader.h"
 
-/* The most summaries one conversation's rebuild takes (its reply lists each). */
-#define RESUMMARIZE_MAX_NODES 32
+/* The most leaves one conversation's rebuild makes (its reply lists each);
+ * the superseded nodes they come from aren't counted. */
+#define RESUMMARIZE_MAX_LEAVES 32
 
 /* How often the watcher looks for a client that left or a daemon stopping. */
 #define RESUMMARIZE_WATCH_MS 250
@@ -247,7 +248,7 @@ static int condense_rebuilt(const rebuild_model_t *m,
                             char *out_text,
                             size_t out_size,
                             size_t *off) {
-   llm_summary_entry_t stack[RESUMMARIZE_MAX_NODES];
+   llm_summary_entry_t stack[RESUMMARIZE_MAX_LEAVES];
    for (int i = 0; i < n; i++) {
       stack[i] = (llm_summary_entry_t){ .text = texts[i],
                                         .depth = leaves[i].depth,
@@ -285,11 +286,11 @@ static int write_all(int64_t conv_id,
                                w) != CONV_TURN_LEASE_GRANTED) {
       return FAILURE;
    }
-   conv_summary_rewrite_t rw[RESUMMARIZE_MAX_NODES];
+   conv_summary_rewrite_t rw[RESUMMARIZE_MAX_LEAVES];
    for (int i = 0; i < n; i++) {
       rw[i] = (conv_summary_rewrite_t){ leaves[i].node_id, texts[i], levels[i], firsts[i] };
    }
-   conv_compaction_save_t cn[RESUMMARIZE_MAX_NODES];
+   conv_compaction_save_t cn[RESUMMARIZE_MAX_LEAVES];
    for (int i = 0; i < n_condensed; i++) {
       cn[i] = (conv_compaction_save_t){ .summary = condensed[i].text,
                                         .first_id = condensed[i].first,
@@ -330,9 +331,9 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
 
    char out[ADMIN_MSG_CONTENT_MAX + 1] = "";
    size_t off = 0;
-   summary_leaf_t leaves[RESUMMARIZE_MAX_NODES];
+   summary_leaf_t leaves[RESUMMARIZE_MAX_LEAVES];
    int n = 0;
-   if (summary_node_leaves(conv_id, leaves, RESUMMARIZE_MAX_NODES, &n) != AUTH_DB_SUCCESS) {
+   if (summary_node_leaves(conv_id, leaves, RESUMMARIZE_MAX_LEAVES, &n) != AUTH_DB_SUCCESS) {
       return send_text_response(client_fd, ADMIN_RESP_FAILURE,
                                 "Its summaries couldn't be read, or it has too many to rebuild.");
    }
@@ -361,14 +362,14 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
    pthread_t watcher;
    const bool watching = pthread_create(&watcher, NULL, watch_client, &w) == 0;
    llm_set_cancel_flag_ex(&w.cancel, false);
-   char *texts[RESUMMARIZE_MAX_NODES] = { 0 };
-   int levels[RESUMMARIZE_MAX_NODES] = { 0 };
-   int64_t firsts[RESUMMARIZE_MAX_NODES] = { 0 };
+   char *texts[RESUMMARIZE_MAX_LEAVES] = { 0 };
+   int levels[RESUMMARIZE_MAX_LEAVES] = { 0 };
+   int64_t firsts[RESUMMARIZE_MAX_LEAVES] = { 0 };
    int rc = rebuild(hist, conv_id, user_id, leaves, n, &cfg, &w, texts, levels, firsts, out,
                     sizeof(out), &off);
    /* Then condensed where it is over its budget, as a compaction condenses
     * the stack it appends to. */
-   llm_condensed_t condensed[RESUMMARIZE_MAX_NODES];
+   llm_condensed_t condensed[RESUMMARIZE_MAX_LEAVES];
    int n_condensed = 0;
    if (rc == SUCCESS) {
       const rebuild_model_t m = { conv_id, user_id, llm_history_tag(hist), &cfg };

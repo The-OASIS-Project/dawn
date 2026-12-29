@@ -725,9 +725,10 @@ int memory_db_consolidation_drop_conversation_locked(int user_id,
 /* The batches that go and the others whose rows change, for their tabs. */
 #define RET " RETURNING batch_id"
    static const char *const k_sql[] = {
-      "DELETE FROM memory_consolidation_batches WHERE user_id = ?1 AND conversation_id = ?2 "
-      "RETURNING id",
-      "DELETE FROM memory_consolidation_ops WHERE user_id = ?1 AND source_conversation_id = ?2" RET,
+      "DELETE FROM memory_consolidation_batches WHERE user_id = ?1 AND conversation_id "
+      "IN " MEMORY_FORGET_CONV " RETURNING id",
+      "DELETE FROM memory_consolidation_ops WHERE user_id = ?1 AND source_conversation_id "
+      "IN " MEMORY_FORGET_CONV RET,
       /* The DELETE runs before the two trims: a pre-image whose only source
        * is forgotten would otherwise be trimmed to empty and escape it. */
       "DELETE FROM memory_consolidation_ops WHERE " PREF_OPS "json_extract(pre_image, "

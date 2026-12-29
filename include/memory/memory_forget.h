@@ -43,7 +43,8 @@ extern "C" {
 #define MEMORY_FORGET_WAIT_SEC 120
 
 /**
- * @brief Count what memory learned from a conversation
+ * @brief Count what memory learned from a conversation and any conversation
+ *        split from it before v67 (MEMORY_FORGET_CONV)
  *
  * Waits (up to MEMORY_FORGET_WAIT_SEC) for an extraction already running for the
  * user, so rows it is still writing are counted.  Blocking: call off the WebUI
@@ -54,7 +55,8 @@ extern "C" {
 int memory_conversation_learned(int user_id, int64_t conv_id, memory_conv_learned_t *out);
 
 /**
- * @brief Delete every memory learned from a conversation
+ * @brief Delete every memory learned from a conversation and any conversation
+ *        split from it before v67 (they share its context)
  *
  * Waits for an extraction already running for the user and keeps a
  * new one from starting until done, then deletes in one transaction (see

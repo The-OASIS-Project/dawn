@@ -298,8 +298,9 @@ void memory_consolidation_touched_notify(int user_id,
 
 /**
  * @brief In a forget's transaction (lock held): remove the batches (and with
- *        them their ops) of conversation @p conv_id, and the rows other
- *        batches made quoting what it taught
+ *        them their ops) of conversation @p conv_id and those split from it
+ *        before v67 (MEMORY_FORGET_CONV), and the rows other batches made
+ *        quoting what they taught
  * @param touched The batches removed and the others whose rows changed,
  *                added to (may be NULL)
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE

@@ -12,17 +12,6 @@ This is not a changelog: git history and the pull requests cover everything else
 
 ---
 
-## 2026-12-29 — Conversations split before June 2026 are now separate conversations
-
-**What changed.** Before mid-June 2026 a long conversation was split into pieces when its context
-filled. Those pieces are now separate conversations: making one private, or forgetting what memory
-learned from it, no longer covers the others.
-
-**What you need to do.** If you make one of those conversations private or forget what it taught,
-do the same for each of its other pieces.
-
----
-
 ## 2026-12-25 — Agent gateway: longer pull request descriptions
 
 **What changed.** A coding job's pull request description can now be up to about 64 KB (it was

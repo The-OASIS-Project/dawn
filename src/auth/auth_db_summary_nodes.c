@@ -275,7 +275,10 @@ int summary_node_leaves(int64_t conv_id, summary_leaf_t *out, int max, int *n_ou
    }
    *n_out = 0;
    AUTH_DB_LOCK_OR_FAIL();
-   summary_node_info_t *nodes = calloc((size_t)max + 1, sizeof(*nodes));
+   /* Every node, superseded ones included (the bound is on the leaves they
+    * make, below): read in growing room. */
+   int cap = max;
+   summary_node_info_t *nodes = calloc((size_t)cap, sizeof(*nodes));
    sqlite3_stmt *s = NULL;
    int rc = nodes && sqlite3_prepare_v2(
                          s_db.db,
@@ -288,15 +291,21 @@ int summary_node_leaves(int64_t conv_id, summary_leaf_t *out, int max, int *n_ou
    if (rc == AUTH_DB_SUCCESS) {
       sqlite3_bind_int64(s, 1, conv_id);
       int step;
-      while ((step = sqlite3_step(s)) == SQLITE_ROW && n <= max) {
+      while ((step = sqlite3_step(s)) == SQLITE_ROW) {
+         if (n == cap) {
+            summary_node_info_t *grown = realloc(nodes, (size_t)cap * 2 * sizeof(*nodes));
+            if (!grown) {
+               break;
+            }
+            nodes = grown;
+            cap *= 2;
+         }
          nodes[n++] = (summary_node_info_t){ .id = sqlite3_column_int64(s, 0),
                                              .superseded_by = column_id_or_zero(s, 1),
                                              .msg_id_start = sqlite3_column_int64(s, 2),
                                              .msg_id_end = sqlite3_column_int64(s, 3) };
       }
-      rc = n > max                                     ? AUTH_DB_INVALID
-           : step == SQLITE_DONE || step == SQLITE_ROW ? AUTH_DB_SUCCESS
-                                                       : AUTH_DB_FAILURE;
+      rc = step == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
    }
    sqlite3_finalize(s);
    AUTH_DB_UNLOCK();

@@ -783,6 +783,54 @@ void test_forget_marks_conversations_extracted(void) {
 
 /* Forgetting conversation 25 removes what only it taught, keeps (and re-points)
  * what another conversation also taught, and cleans up orphaned entities. */
+/* A conversation split from another before v67 (continued_from, which nothing
+ * writes now) opens with a summary of it: counting and forgetting the parent
+ * cover its continuations, down the chain; counting a continuation covers what
+ * follows it, not its parent. */
+void test_forget_covers_continuations(void) {
+   q_exec("INSERT INTO conversations (id, user_id, is_private, continued_from) VALUES "
+          "(26, 1, 0, 25), (27, 1, 0, 26), (28, 2, 0, 27);"
+          "INSERT INTO messages (id, conversation_id, role, content) VALUES "
+          "(7101, 26, 'user', 'a'), (7102, 27, 'user', 'b');"
+          "UPDATE conversations SET message_count = 1 WHERE id IN (26, 27);");
+   memory_provenance_t p25 = { .conv_id = 25 };
+   memory_provenance_t p26 = { .conv_id = 26 };
+   memory_provenance_t p27 = { .conv_id = 27 };
+   memory_provenance_t p10 = { .conv_id = 10 };
+   int64_t f25 = 0, f26 = 0, f27 = 0, shared = 0;
+   memory_db_fact_create(1, "User likes tea", 0.9f, "explicit", &p25, &f25);
+   memory_db_fact_create(1, "User has a cat", 0.9f, "explicit", &p26, &f26);
+   memory_db_fact_create(1, "User plays cello", 0.9f, "explicit", &p27, &f27);
+   memory_db_fact_create(1, "User lives in Atlanta", 0.9f, "explicit", &p10, &shared);
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_provenance_extend(shared, 1, 27, 0, 0));
+
+   memory_conv_learned_t n;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_learned_count(1, 26, &n));
+   TEST_ASSERT_EQUAL_INT(2, n.facts); /* 26 and 27's own; 25's is its parent's */
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_learned_count(1, 25, &n));
+   TEST_ASSERT_EQUAL_INT(3, n.facts);
+
+   memory_conv_learned_t d;
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, 25, &d));
+   TEST_ASSERT_EQUAL_INT(n.facts, d.facts);
+   char sql[160];
+   snprintf(sql, sizeof(sql), "SELECT COUNT(*) FROM memory_facts WHERE id IN (%lld, %lld, %lld)",
+            (long long)f25, (long long)f26, (long long)f27);
+   TEST_ASSERT_EQUAL_INT64(0, q_int(sql));
+   /* Taught elsewhere too: it stays, pointed at the other conversation. */
+   snprintf(sql, sizeof(sql), "SELECT source_conversation_id FROM memory_facts WHERE id = %lld",
+            (long long)shared);
+   TEST_ASSERT_EQUAL_INT64(10, q_int(sql));
+   /* The continuations count as extracted, so a queued extraction learns
+    * nothing again; another user's conversation in the chain is not touched. */
+   TEST_ASSERT_EQUAL_INT64(7101, q_int("SELECT last_extracted_msg_id FROM conversations "
+                                       "WHERE id = 26"));
+   TEST_ASSERT_EQUAL_INT64(7102, q_int("SELECT last_extracted_msg_id FROM conversations "
+                                       "WHERE id = 27"));
+   TEST_ASSERT_EQUAL_INT64(0, q_int("SELECT last_extracted_msg_id FROM conversations "
+                                    "WHERE id = 28"));
+}
+
 void test_forget_keeps_facts_taught_elsewhere(void) {
    memory_provenance_t p10 = { .conv_id = 10, .msg_id_start = 100, .msg_id_end = 101 };
    memory_provenance_t p25 = { .conv_id = 25, .msg_id_start = 0, .msg_id_end = 0 };
@@ -1830,6 +1878,7 @@ int main(void) {
    RUN_TEST(test_fact_list_sort_orders);
    RUN_TEST(test_prune_expired_removes_past_only);
    RUN_TEST(test_forget_keeps_facts_taught_elsewhere);
+   RUN_TEST(test_forget_covers_continuations);
    RUN_TEST(test_forget_marks_conversations_extracted);
    RUN_TEST(test_forget_is_user_scoped);
    RUN_TEST(test_preference_sources_follow_the_value);

@@ -69,7 +69,8 @@ int memory_forget_conversation(int user_id, int64_t conv_id, memory_conv_learned
                    user_id, (long long)conv_id);
       return MEMORY_FORGET_BUSY;
    }
-   /* A queued extraction of it would learn them again once the hold lets go. */
+   /* A queued extraction of it would learn them again once the hold lets go (one
+    * of a conversation split from it finds it marked extracted by the forget). */
    memory_extraction_unqueue_conversation(user_id, conv_id);
    int rc = memory_db_conversation_forget(user_id, conv_id, &d);
    memory_extraction_release_user(user_id);

@@ -164,8 +164,9 @@ static const char *SCHEMA_SQL =
     "   context_max INTEGER DEFAULT 0,"
     /* continued_from and compaction_summary (v7) are historical: compaction
      * forked a conversation before v67 and kept its summary here before v121.
-     * Nothing writes them now; they stay because old migrations (v100, v113,
-     * v121) read them. */
+     * Nothing writes them now.  Old migrations (v100, v113, v121) read them,
+     * and continued_from still carries privacy and a memory forget down an old
+     * split (conv_db_set_private, MEMORY_FORGET_CONV). */
     "   continued_from INTEGER DEFAULT NULL,"
     "   compaction_summary TEXT DEFAULT NULL,"
     /* context_watermark_msg_id (v67): last compacted message id.  0 = never
@@ -264,8 +265,9 @@ static const char *SCHEMA_SQL =
      * the CREATE TABLE above is a no-op (is_pinned not yet added), so referencing
      * is_pinned in a base-schema index would fail with "no such column" until the
      * migration runs.  The migration creates the column then the index. */
-    /* idx_conversations_continued (v7) stays where it exists; nothing reads
-     * continued_from, so nothing creates it now. */
+    /* idx_conversations_continued (v7) stays where it exists (the installs
+     * with old splits, whose cascades walk continued_from); a new database has
+     * no split to walk, so nothing creates it now. */
 
     /* Messages (schema v4; its v98 shape, the same text the v98 rebuild runs).
      * tool_calls/tool_call_id (v56), reasoning (v57), is_error (v81),

@@ -1313,7 +1313,13 @@ char *llm_chat_completion_streaming_with_config(struct json_object *conversation
    llm_set_last_error(LLM_ERR_NONE); /* see contract on llm_chat_completion_with_config */
    // Clear any previous interrupt flag from cancelled requests
    llm_clear_interrupt();
-   t_compaction_due.due = false; /* an earlier turn's, never run */
+   if (t_compaction_due.due) {
+      /* An earlier turn's, never run: its caller didn't reach
+       * llm_turn_compaction_run, so its history nears the window unsummarized. */
+      OLOG_WARNING("Session %u: the last turn's compaction was due and never ran; dropped",
+                   t_compaction_due.session_id);
+      t_compaction_due.due = false;
+   }
 
    if (!config) {
       llm_set_last_error(LLM_ERR_NOT_SELECTED); /* nothing to send it to */

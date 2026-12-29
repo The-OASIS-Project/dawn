@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "auth/auth_db_messages.h"
+#include "dawn_error.h"
 #include "llm/llm_context_text.h"
 #include "prompts.h"
 
@@ -783,12 +784,13 @@ static struct json_object *entries_of(struct json_object *msg) {
    return NULL;
 }
 
-int llm_history_summary_entries(struct json_object *msg, llm_summary_entry_t **out) {
+int llm_history_summary_entries(struct json_object *msg, llm_summary_entry_t **out, int *n_out) {
    struct json_object *entries = entries_of(msg);
    const int n = entries ? (int)json_object_array_length(entries) : 0;
+   *n_out = 0;
    *out = n > 0 ? calloc((size_t)n, sizeof(**out)) : NULL;
    if (n > 0 && !*out) {
-      return -1;
+      return FAILURE;
    }
    for (int i = 0; i < n; i++) {
       struct json_object *entry = json_object_array_get_idx(entries, (size_t)i);
@@ -806,16 +808,18 @@ int llm_history_summary_entries(struct json_object *msg, llm_summary_entry_t **o
                                                                 : 0,
       };
    }
-   return n;
+   *n_out = n;
+   return SUCCESS;
 }
 
-int llm_history_summary_holder(struct json_object *history, int from, int end) {
+bool llm_history_summary_holder(struct json_object *history, int from, int end, int *at_out) {
    for (int i = from < 0 ? 0 : from; i < end; i++) {
       if (entries_of(json_object_array_get_idx(history, (size_t)i))) {
-         return i;
+         *at_out = i;
+         return true;
       }
    }
-   return -1;
+   return false;
 }
 
 /* @p e as a summary part keeps it. */

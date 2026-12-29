@@ -338,19 +338,20 @@ int llm_history_attach_summary(struct json_object *history,
 
 /**
  * @brief The summary stack @p msg's summary part holds, oldest first, into
- *        *@p out (heap, caller frees; the texts are @p msg's, borrowed)
- * @return Its length (0 when it holds none, *@p out NULL), or -1 when out of
- *         memory
+ *        *@p out (heap, caller frees; the texts are @p msg's, borrowed), its
+ *        length into *@p n_out (0 when it holds none, *@p out NULL)
+ * @return SUCCESS, or FAILURE when out of memory (*@p n_out 0)
  */
-int llm_history_summary_entries(struct json_object *msg, llm_summary_entry_t **out);
+int llm_history_summary_entries(struct json_object *msg, llm_summary_entry_t **out, int *n_out);
 
 /**
- * @brief The message in [@p from, @p end) of @p history whose summary part
- *        holds the summary stack, or -1 (llm_history_attach_summary puts it
- *        on the first question at or after where the messages start, which a
- *        context message may precede)
+ * @brief Whether a message in [@p from, @p end) of @p history has the summary
+ *        part that holds the summary stack, and which, into *@p at_out
+ *        (llm_history_attach_summary puts it on the first question at or after
+ *        where the messages start, which a context message may precede)
+ * @return true when one does (*@p at_out set), false when none does
  */
-int llm_history_summary_holder(struct json_object *history, int from, int end);
+bool llm_history_summary_holder(struct json_object *history, int from, int end, int *at_out);
 
 #ifdef __cplusplus
 }

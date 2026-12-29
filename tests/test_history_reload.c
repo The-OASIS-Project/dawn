@@ -688,6 +688,8 @@ char *llm_compaction_cached_summary(const llm_claude_prebuilt_t *request,
    *over = false;
    return NULL;
 }
+/* What condensing writes (NULL: it fails). */
+static const char *s_condensed;
 char *llm_context_condense(struct json_object *texts,
                            const char *context,
                            const char *tag,
@@ -695,7 +697,7 @@ char *llm_context_condense(struct json_object *texts,
                            const llm_compaction_calibration_t *cal,
                            bool own_model) {
    (void)texts, (void)context, (void)tag, (void)config, (void)cal, (void)own_model;
-   return NULL;
+   return s_condensed ? strdup(s_condensed) : NULL;
 }
 uint32_t llm_context_set_usage_session(uint32_t session_id) {
    (void)session_id;
@@ -1020,6 +1022,7 @@ static void free_session(session_t *x) {
 void setUp(void) {
    s_over = false;
    s_summary = NULL;
+   s_condensed = NULL;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_init(":memory:"));
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_create_user("alice", "h", true));
    auth_user_t u;
@@ -1309,6 +1312,52 @@ static void test_compactions_add_leaves(void) {
       }
       assert_live_is_reload(s_conv, summaries[k]);
    }
+}
+
+/* Leaves past the stack's budget (the floor of a 200K window: eight full
+ * ones), the oldest four condensed by the compaction ahead at a turn's end and
+ * applied at the next seam: before and after, every provider is sent the same
+ * request from the live history as from a reload, and the stack is two. */
+static void test_a_condensed_stack_reloads_as_sent(void) {
+   static char bufs[5][15100];
+   char q[8], a[8];
+   int turn = 1;
+   s_condensed = "Condensed.";
+   g_config.llm.compact_soft_threshold = 0.6f;
+   for (int k = 0; k < 5; k++) {
+      for (int i = 0; i < 5; i++, turn++) {
+         snprintf(q, sizeof(q), "Q%d", turn);
+         snprintf(a, sizeof(a), "A%d", turn);
+         run_turn(s_conv, q, (script_t){ .reply = a });
+      }
+      const int n = snprintf(bufs[k], sizeof(bufs[k]), "Leaf%d. ", k + 1);
+      memset(bufs[k] + n, 'x', 15000);
+      bufs[k][n + 15000] = '\0';
+      s_over = true;
+      s_summary = bufs[k];
+      s->compaction.last_at = 0; /* no cooldown between the test's compactions */
+      session_compaction_trigger(s, s->conversation_history, LLM_CLOUD, CLOUD_PROVIDER_CLAUDE,
+                                 MODEL);
+      if (atomic_exchange(&s->compaction.thread_active, false)) {
+         pthread_join(s->compaction.thread_id, NULL);
+      }
+      TEST_ASSERT_EQUAL_INT(COMPACTION_READY, atomic_load(&s->compaction.state));
+      TEST_ASSERT_EQUAL_INT(k == 4 ? 1 : 0, s->compaction.n_condensed);
+      s_over = false;
+      snprintf(q, sizeof(q), "Q%d", turn);
+      snprintf(a, sizeof(a), "A%d", turn++);
+      run_turn(s_conv, q, (script_t){ .reply = a });
+      s_summary = NULL;
+      assert_live_is_reload(s_conv, k == 4 ? "Condensed." : "Leaf");
+   }
+   summary_node_t *stack = NULL;
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(s_conv, &stack, &n));
+   TEST_ASSERT_EQUAL_INT(2, n);
+   TEST_ASSERT_EQUAL_INT(1, stack[0].depth);
+   summary_nodes_free(stack, n);
+   run_turn(s_conv, "Qlast", (script_t){ .reply = "Alast" });
+   assert_live_is_reload(s_conv, "Alast");
 }
 
 /* ---- two sessions on one conversation ---- */
@@ -1933,6 +1982,7 @@ int main(void) {
    RUN_TEST(test_a_reply_with_a_rendered_visual);
    RUN_TEST(test_a_compaction_at_the_seam);
    RUN_TEST(test_compactions_add_leaves);
+   RUN_TEST(test_a_condensed_stack_reloads_as_sent);
    RUN_TEST(test_two_sessions_alternate_turns_of_every_kind);
    RUN_TEST(test_two_sessions_share_a_tool_result_image);
    RUN_TEST(test_a_post_deferred_while_a_turn_runs);

@@ -229,20 +229,22 @@ typedef struct {
 } memory_conv_learned_t;
 
 /**
- * @brief Count the memory rows learned from conversation @p conv_id
+ * @brief Count the memory rows learned from conversation @p conv_id and those
+ *        split from it before v67 (MEMORY_FORGET_CONV)
  *
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
  */
 int memory_db_conversation_learned_count(int user_id, int64_t conv_id, memory_conv_learned_t *out);
 
 /**
- * @brief Delete every memory row learned from conversation @p conv_id
+ * @brief Delete every memory row learned from conversation @p conv_id and those
+ *        split from it before v67 (its set, MEMORY_FORGET_CONV)
  *
  * In one transaction (all or nothing):
- *  - facts learned only from this conversation (memory_fact_sources); a fact
- *    another conversation also taught stays, pointed at that conversation;
+ *  - facts learned only from the set (memory_fact_sources); a fact another
+ *    conversation also taught stays, pointed at that conversation;
  *  - their relations, and relations not tied to a fact whose source is here;
- *  - summaries of this conversation and preferences it last set;
+ *  - summaries of the set and preferences it last set;
  *  - any named entity those rows referenced that nothing references afterwards
  *    (not the user, no contact details, no other fact or relation, no alias).
  * The duplicates merged into a deleted fact go with it.  A fact it replaced

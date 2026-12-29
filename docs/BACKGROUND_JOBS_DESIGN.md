@@ -46,7 +46,7 @@ A terminal/VM sandbox where agents create files, compile, and test is coming. DA
 **Reuse — DAWN already owns these:**
 
 - Conversations are **session-independent**, durably persisted, created/loaded/searched/deleted by `(conv_id, user_id)` — `conv_db_*` in `src/auth/auth_db_conv.c`. A conversation exists with no live session.
-- A **self-FK precedent** exists: `continued_from INTEGER → conversations(id) ON DELETE SET NULL` (historical: compaction split conversations before v67, and nothing reads it now). `parent_id` is the job edge.
+- A **self-FK precedent** exists: `continued_from INTEGER → conversations(id) ON DELETE SET NULL` (historical: compaction split conversations before v67; nothing writes it now, and going private and a memory forget still follow it down an old split). `parent_id` is the job edge.
 - **Generation is bound to the session, not the fd**: the chunk callback captures a session pointer; the socket is resolved at emit time from `session->client_data`, so reconnect re-homes a live stream.
 - **No global gate on the WebUI path**: `llm_processing`/single `llm_thread` is voice/Session-0 only. WebUI/DAP2/messaging already spawn one detached worker per request keyed to a session.
 - The **ownership-JOIN authorization pattern**: `conv_db_get_messages` binds `user_id` via a JOIN; every WS conv handler binds `conn->auth_user_id`. New surfaces reuse this exactly.

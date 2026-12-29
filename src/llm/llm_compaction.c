@@ -49,8 +49,8 @@ int llm_compaction_summary_words(int input_tokens) {
 }
 
 int llm_compaction_condensed_words(int input_tokens) {
-   const int words = (int)((int64_t)input_tokens * 4 / LLM_COMPACTION_CHARS_PER_WORD /
-                           LLM_SUMMARY_CONDENSE_DIVISOR);
+   const int words = (int)((int64_t)input_tokens * LLM_COMPACTION_CHARS_PER_TOKEN /
+                           LLM_COMPACTION_CHARS_PER_WORD / LLM_SUMMARY_CONDENSE_DIVISOR);
    if (words < LLM_COMPACTION_SUMMARY_WORDS_MIN) {
       return LLM_COMPACTION_SUMMARY_WORDS_MIN;
    }
@@ -156,10 +156,10 @@ static int estimate_range(struct json_object *history,
             }
          }
       }
-      total_chars += 20;
+      total_chars += LLM_COMPACTION_MESSAGE_CHARS;
    }
 
-   size_t tokens = total_chars / 4;
+   size_t tokens = total_chars / LLM_COMPACTION_CHARS_PER_TOKEN;
    return (tokens > (size_t)INT_MAX) ? INT_MAX : (int)tokens;
 }
 
@@ -172,7 +172,8 @@ int llm_compaction_estimate_range(struct json_object *history, int start_idx, in
 #define COMPACT_DET_SNIPPET 80
 
 char *llm_compaction_deterministic(struct json_object *to_summarize, int token_budget) {
-   const int buf_size = (token_budget > 0 ? token_budget : 0) * 4 + 128;
+   const int buf_size = (token_budget > 0 ? token_budget : 0) * LLM_COMPACTION_CHARS_PER_TOKEN +
+                        128;
    char *buf = malloc((size_t)buf_size);
    if (!buf)
       return NULL;
@@ -266,6 +267,10 @@ char *llm_compaction_deterministic(struct json_object *to_summarize, int token_b
    return buf;
 }
 
+/* The prompt's fenced blocks: an earlier-summaries pair and a conversation
+ * pair of delimiter lines, each its words and nonce. */
+#define COMPACTION_DELIMITERS 4
+#define COMPACTION_DELIMITER_CHARS 40
 
 char *llm_compaction_prompt(struct json_object *clean,
                             const char *context,
@@ -290,7 +295,7 @@ char *llm_compaction_prompt(struct json_object *clean,
    }
    const bool earlier = context && *context;
    const size_t len = strlen(prefix) + (earlier ? strlen(context) : 0) + strlen(json_str) +
-                      4 * (sizeof(nonce) + 40) + 1;
+                      COMPACTION_DELIMITERS * (sizeof(nonce) + COMPACTION_DELIMITER_CHARS) + 1;
    char *prompt = malloc(len);
    if (!prompt) {
       return NULL;
@@ -318,11 +323,12 @@ static char *made_safe(char *summary, const char *tag) {
    return summary;
 }
 
-/* A summary's tokens in the history: its text and the CONVERSATION SUMMARY
- * framing around it (llm_history_summary_text, ~120 chars with the tag), +20
- * for the message, at the /4 heuristic. */
+/* A summary's tokens in the history: its text, the CONVERSATION SUMMARY
+ * framing around it and its message. */
 static int summary_estimate(const char *summary) {
-   return ((int)strlen(summary) + 120 + 20) / 4;
+   return ((int)strlen(summary) + LLM_COMPACTION_SUMMARY_FRAME_CHARS +
+           LLM_COMPACTION_MESSAGE_CHARS) /
+          LLM_COMPACTION_CHARS_PER_TOKEN;
 }
 
 int llm_compaction_leaf_words(struct json_object *range) {
@@ -482,8 +488,8 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
       /* Sized to the range's text: reasoning never reaches the summarizer. */
       const int words = llm_compaction_level_words(level, text_tokens);
       if (level == LLM_COMPACT_DETERMINISTIC) {
-         summary = llm_compaction_deterministic(to_summarize,
-                                                words * LLM_COMPACTION_CHARS_PER_WORD / 4);
+         summary = llm_compaction_deterministic(
+             to_summarize, words * LLM_COMPACTION_CHARS_PER_WORD / LLM_COMPACTION_CHARS_PER_TOKEN);
       } else if (summarize) {
          summary = summarize(to_summarize, context, level, words, ctx);
       }
@@ -563,7 +569,7 @@ char *llm_compaction_summarize_texts(struct json_object *texts,
 
 int llm_compaction_stack_budget(int window) {
    const int floor = LLM_SUMMARY_STACK_MIN_LEAVES * LLM_COMPACTION_SUMMARY_WORDS_MAX *
-                     LLM_COMPACTION_CHARS_PER_WORD / 4;
+                     LLM_COMPACTION_CHARS_PER_WORD / LLM_COMPACTION_CHARS_PER_TOKEN;
    const int share = window > 0 ? (int)((float)window * LLM_SUMMARY_STACK_FRACTION) : 0;
    return share > floor ? share : floor;
 }
@@ -571,7 +577,8 @@ int llm_compaction_stack_budget(int window) {
 int llm_compaction_stack_tokens(const llm_summary_entry_t *stack, int n) {
    int tokens = 0;
    for (int i = 0; i < n; i++) {
-      tokens += (int)((strlen(stack[i].text ? stack[i].text : "") + 20) / 4);
+      tokens += (int)((strlen(stack[i].text ? stack[i].text : "") + LLM_COMPACTION_MESSAGE_CHARS) /
+                      LLM_COMPACTION_CHARS_PER_TOKEN);
    }
    return tokens;
 }
@@ -743,7 +750,7 @@ int llm_compaction_question_tokens(struct json_object *history, const char *inpu
        strcmp(json_object_get_string(role), "user") == 0) {
       return 0;
    }
-   return (int)(strlen(input_text) / 4);
+   return (int)(strlen(input_text) / LLM_COMPACTION_CHARS_PER_TOKEN);
 }
 
 int llm_compaction_request_estimate(struct json_object *history, const char *input_text) {

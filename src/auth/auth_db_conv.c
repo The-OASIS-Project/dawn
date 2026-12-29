@@ -637,7 +637,8 @@ int conv_db_set_private(int64_t conv_id,
 
    AUTH_DB_LOCK_OR_FAIL();
 
-   /* Going private updates the conversation and its jobs together. */
+   /* Going private updates the conversation, its continuations and its jobs
+    * together. */
    const bool txn = is_private &&
                     auth_db_txn_begin_locked("conv_db_set_private") == AUTH_DB_SUCCESS;
    if (is_private && !txn) {
@@ -656,15 +657,18 @@ int conv_db_set_private(int64_t conv_id,
 
    int cascaded = 0;
    if (rc == SQLITE_DONE && changes > 0 && is_private) {
-      /* Its jobs and research runs carry its work (and their results feed
-       * memory): they go private with it, and what they spawned in turn. */
+      /* A conversation split from it before v67 (continued_from, historical:
+       * nothing writes it now) opens with a summary of it, and its jobs and
+       * research runs carry its work (and their results feed memory): all go
+       * private with it, and what they continued into or spawned in turn. */
       sqlite3_stmt *st = NULL;
       if (sqlite3_prepare_v2(s_db.db,
                              "WITH RECURSIVE chain(id) AS ("
-                             "  SELECT id FROM conversations WHERE parent_id = ?1 AND "
-                             "  user_id = ?2 "
+                             "  SELECT id FROM conversations WHERE (continued_from = ?1 OR "
+                             "  parent_id = ?1) AND user_id = ?2 "
                              "  UNION SELECT c.id FROM conversations c JOIN chain ON "
-                             "  c.parent_id = chain.id WHERE c.user_id = ?2) "
+                             "  (c.continued_from = chain.id OR c.parent_id = chain.id) "
+                             "  WHERE c.user_id = ?2) "
                              "UPDATE conversations SET is_private = 1 WHERE user_id = ?2 AND "
                              "is_private = 0 AND id IN (SELECT id FROM chain)",
                              -1, &st, NULL) == SQLITE_OK) {
@@ -679,7 +683,8 @@ int conv_db_set_private(int64_t conv_id,
    }
    if (rc == SQLITE_DONE && changes > 0 && is_private) {
       /* The per-call usage rows of the user's private conversations (this one and
-       * the jobs just made private) lose their conversation link. */
+       * the continuations and jobs just made private) lose their conversation
+       * link. */
       rc = unlink_usage_rows_locked("conversation_id IN (SELECT id FROM conversations WHERE "
                                     "user_id = ?1 AND is_private = 1)",
                                     (int64_t)user_id);
@@ -729,11 +734,62 @@ int conv_db_set_private(int64_t conv_id,
 
    if (changes > 0) {
       OLOG_INFO("Conversation %lld privacy set to %s%s", (long long)conv_id,
-                is_private ? "private" : "public", cascaded > 0 ? " (with its jobs)" : "");
+                is_private ? "private" : "public",
+                cascaded > 0 ? " (with its continuations and jobs)" : "");
    }
 
    /* No rows updated means either not found or forbidden */
    return (changes > 0) ? AUTH_DB_SUCCESS : AUTH_DB_NOT_FOUND;
+}
+
+int conv_db_continuation_chain(int64_t conv_id,
+                               int user_id,
+                               int64_t *ids_out,
+                               int max,
+                               int *count_out) {
+   if (count_out) {
+      *count_out = 0;
+   }
+   if (conv_id <= 0 || user_id <= 0 || !ids_out || max <= 0 || !count_out) {
+      return AUTH_DB_INVALID;
+   }
+   AUTH_DB_LOCK_OR_FAIL();
+   sqlite3_stmt *st = NULL;
+   if (sqlite3_prepare_v2(
+           s_db.db,
+           "WITH RECURSIVE chain(id, depth) AS ("
+           "  SELECT id, 0 FROM conversations WHERE id = ?1 AND user_id = ?2 "
+           "  UNION SELECT c.id, chain.depth + 1 FROM conversations c JOIN chain "
+           "  ON c.continued_from = chain.id WHERE c.user_id = ?2 AND chain.depth < ?3) "
+           "SELECT id FROM chain ORDER BY depth, id LIMIT ?3",
+           -1, &st, NULL) != SQLITE_OK) {
+      OLOG_ERROR("conv_db_continuation_chain: prepare failed: %s", sqlite3_errmsg(s_db.db));
+      AUTH_DB_UNLOCK();
+      return AUTH_DB_FAILURE;
+   }
+   sqlite3_bind_int64(st, 1, conv_id);
+   sqlite3_bind_int(st, 2, user_id);
+   sqlite3_bind_int(st, 3, max + 1); /* one more, to tell "exactly max" from "more" */
+   int n = 0;
+   int rc;
+   bool too_long = false;
+   while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+      if (n == max) {
+         too_long = true;
+         break;
+      }
+      ids_out[n++] = sqlite3_column_int64(st, 0);
+   }
+   sqlite3_finalize(st);
+   AUTH_DB_UNLOCK();
+   if (too_long) {
+      return AUTH_DB_LIMIT_EXCEEDED;
+   }
+   if (rc != SQLITE_DONE) {
+      return AUTH_DB_FAILURE;
+   }
+   *count_out = n;
+   return AUTH_DB_SUCCESS;
 }
 
 int conv_db_set_pinned(int64_t conv_id, int user_id, bool is_pinned) {

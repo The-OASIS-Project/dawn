@@ -694,37 +694,61 @@ static void test_messages_ownership(void) {
    TEST_ASSERT_EQUAL_INT(1, own.matched);
 }
 
-/* Going private reaches the conversation's jobs (they carry its work); a
- * legacy conversation split from it before v67 is a conversation of its own
- * and keeps its setting.  Going public changes only the one conversation. */
-static void test_set_private_cascades_to_jobs(void) {
+/* A conversation split from another before v67 (continued_from, which nothing
+ * writes now) opens with a summary of it: going private reaches every one down
+ * the chain, and the conversation's jobs (they carry its work).  Going public
+ * changes only the one conversation. */
+static void set_continued_from(int64_t child, int64_t parent) {
+   char sql[128];
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
+            (long long)parent, (long long)child);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+}
+
+static void test_set_private_cascades_to_continuations_and_jobs(void) {
    int user_id = create_and_get_id("cascade_user", "hash", false);
    int other = create_and_get_id("cascade_other", "hash", false);
 
-   int64_t root = 0, legacy = 0, unrelated = 0;
+   int64_t root = 0, child = 0, grandchild = 0, unrelated = 0;
    conv_db_create(user_id, "Root", &root);
-   conv_db_create(user_id, "Root (cont.)", &legacy);
-   char sql[128];
-   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
-            (long long)root, (long long)legacy);
-   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   conv_db_create(user_id, "Root (cont.)", &child);
+   conv_db_create(user_id, "Root (cont. 2)", &grandchild);
+   set_continued_from(child, root);
+   set_continued_from(grandchild, child);
    conv_db_create(user_id, "Unrelated", &unrelated);
    int64_t job = 0; /* a job (or research run) the root spawned while public */
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create_job(user_id, "Job", root, "detached",
                                                              "notify", NULL, 1, NULL, &job));
 
+   int64_t chain[CONV_CHAIN_MAX];
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
+                         conv_db_continuation_chain(root, user_id, chain, CONV_CHAIN_MAX, &n));
+   TEST_ASSERT_EQUAL_INT(3, n);
+   TEST_ASSERT_EQUAL_INT64(root, chain[0]);
+   TEST_ASSERT_EQUAL_INT64(child, chain[1]);
+   TEST_ASSERT_EQUAL_INT64(grandchild, chain[2]);
+   /* Another user sees none of it. */
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
+                         conv_db_continuation_chain(root, other, chain, CONV_CHAIN_MAX, &n));
+   TEST_ASSERT_EQUAL_INT(0, n);
+
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_set_private(root, user_id, true, NULL));
    bool p = false;
+   conv_db_is_private(child, user_id, &p);
+   TEST_ASSERT_TRUE(p);
+   conv_db_is_private(grandchild, user_id, &p);
+   TEST_ASSERT_TRUE(p);
    conv_db_is_private(job, user_id, &p);
    TEST_ASSERT_TRUE(p);
-   conv_db_is_private(legacy, user_id, &p);
-   TEST_ASSERT_FALSE(p);
    conv_db_is_private(unrelated, user_id, &p);
    TEST_ASSERT_FALSE(p);
 
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_set_private(root, user_id, false, NULL));
    conv_db_is_private(root, user_id, &p);
    TEST_ASSERT_FALSE(p);
+   conv_db_is_private(child, user_id, &p);
+   TEST_ASSERT_TRUE(p);
    conv_db_is_private(job, user_id, &p);
    TEST_ASSERT_TRUE(p);
 
@@ -1783,7 +1807,7 @@ int main(void) {
    RUN_TEST(test_delete_conversation_keeps_its_memories);
    RUN_TEST(test_conversation_user_isolation);
    RUN_TEST(test_messages_ownership);
-   RUN_TEST(test_set_private_cascades_to_jobs);
+   RUN_TEST(test_set_private_cascades_to_continuations_and_jobs);
    RUN_TEST(test_conversation_add_message);
    RUN_TEST(test_message_reasoning_round_trip);
    RUN_TEST(test_message_reasoning_null);

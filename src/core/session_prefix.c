@@ -714,8 +714,8 @@ void session_prefix_apply_turn(session_t *session,
       notice_conv = hist_conv_locked(session, hist);
       boundary = true;
       if (turn && !whole) {
-         /* An earlier compaction not yet saved (its question wasn't): one node
-          * holds both leaves. */
+         /* An earlier compaction not yet saved (its question wasn't) is saved
+          * with this one, each leaf a node of its own. */
          session_compaction_commit_merge(&compacted, &turn->compaction);
          turn->compaction = compacted;
          memset(&compacted, 0, sizeof(compacted));

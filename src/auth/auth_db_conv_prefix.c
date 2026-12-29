@@ -544,8 +544,8 @@ static int rewrite_step_locked(sqlite3_stmt *st) {
  * aren't among them go: each summarized texts now replaced.  Caller holds the
  * lock and the transaction. */
 static int drop_condensed_locked(int64_t conv_id, const conv_summary_rewrite_t *nodes, int n) {
-   /* The ids as a JSON array, for json_each: an id is at most 20 characters. */
-   const size_t cap = (size_t)n * 21 + 3;
+   /* The ids as a JSON array, for json_each. */
+   const size_t cap = AUTH_DB_IDS_JSON_SIZE(n);
    char *ids = malloc(cap);
    if (!ids) {
       return AUTH_DB_FAILURE;

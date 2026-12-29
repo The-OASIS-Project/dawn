@@ -474,15 +474,24 @@ void memory_db_internal_source_add_locked(memory_source_kind_t kind,
  * conversation id.  Shared by the count shown before a forget and the forget
  * itself, so the two always agree.
  *
- * A row goes only if it was learned from this conversation alone (one another
- * conversation also taught stays; it just loses this source).  The sources are
- * the kind's *_sources table plus the row's own source_conversation_id (either
- * one naming another conversation keeps the row, so the two can't disagree
- * into a loss), and a row also learned outside any conversation
- * (origin_unsourced: "remember", an import) always stays; the conversation's
- * rows are found through the source indexes, so the cost follows the
- * conversation's size, not the user's whole memory. */
-#define MEMORY_FORGET_CONV "(?2)"
+ * What is forgotten is the conversation's set: it, and every conversation of
+ * the user's split from it before v67 (continued_from, historical: nothing
+ * writes it now, so for any later conversation the set is the conversation
+ * alone), transitively.  A continuation opens with a summary of its parent, so
+ * what it taught came from the parent too.  UNION ends a cycle.
+ *
+ * A row goes only if it was learned from the set alone (one another
+ * conversation also taught stays; it just loses these sources).  The sources
+ * are the kind's *_sources table plus the row's own source_conversation_id
+ * (either one naming a conversation outside the set keeps the row, so the two
+ * can't disagree into a loss), and a row also learned outside any conversation
+ * (origin_unsourced: "remember", an import) always stays; the set's rows are
+ * found through the source indexes, so the cost follows the conversations'
+ * size, not the user's whole memory. */
+#define MEMORY_FORGET_CONV                                                                     \
+   "(WITH RECURSIVE forget_set(id) AS (SELECT ?2 UNION SELECT c.id FROM conversations c JOIN " \
+   "forget_set ON c.continued_from = forget_set.id WHERE c.user_id = ?1) SELECT id FROM "      \
+   "forget_set)"
 #define MEMORY_FORGET_ONLY_FROM(alias, table, src_table, src_col)                               \
    "(" alias ".user_id = ?1 AND " alias ".origin_unsourced = 0 AND " alias                      \
    ".id IN (SELECT " src_col " FROM " src_table " WHERE conversation_id IN " MEMORY_FORGET_CONV \

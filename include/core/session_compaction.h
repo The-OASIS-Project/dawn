@@ -44,7 +44,10 @@
  * - A turn that would reach the hard threshold with none ready summarizes
  *   first (session_compaction_prepare), on the turn's own thread, the lock not
  *   held during the call: its leaf alone, no condensing (the user waits on
- *   it; the next compaction in the background condenses the stack).
+ *   it; the next compaction in the background condenses the stack).  One
+ *   already running in the background is waited for, its condensing included
+ *   (leaf and condensed nodes are ready together).  A background job, which
+ *   never compacts ahead, condenses there too.
  *
  * What a summary reads is its runner's own copy; the session holds only the
  * range's refs and the result, so a teardown never frees what is being read.
@@ -121,9 +124,12 @@ void session_compaction_trigger(session_t *session,
 /**
  * @brief A turn is about to be applied: when the history it will run on, with
  *        @p extra_tokens the turn adds, reaches the hard threshold and no
- *        summary is ready, make one now (a running one is waited for)
+ *        summary is ready, make one now (a running one is waited for,
+ *        with its condensing)
  *
- * The lock is not held during the summarizer's call.  A failure falls to the
+ * Made now, it is the leaf alone, except for a session that never compacts
+ * ahead (a background job), which condenses its stack here.  The lock is not
+ * held during the summarizer's call.  A failure falls to the
  * mechanical summary; only a cancel leaves the history as it is.
  */
 void session_compaction_prepare(session_t *session, int extra_tokens);

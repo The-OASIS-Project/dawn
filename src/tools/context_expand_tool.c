@@ -301,6 +301,10 @@ static int expand_message_cb(const conversation_message_t *msg, void *ctx) {
 #define INDEX_MAX_NODES 40
 #define INDEX_LINE_MAX 200
 
+/* The index's note on a summary this turn made, not saved yet: its words and
+ * an id of up to 19 digits. */
+#define UNSAVED_SUMMARY_MAX 160
+
 /* A node's ", replaced by node N": its words and an id of up to 19 digits. */
 #define REPLACED_BY_MAX 48
 
@@ -347,7 +351,17 @@ static char *summary_index(void) {
    if (conv_db_get(conv_id, user_id, &conv) != AUTH_DB_SUCCESS) {
       return strdup("This conversation has no summary to expand."); /* not the user's */
    }
-   const bool compacted = conv.context_watermark_msg_id > 0;
+   /* A compaction this turn applied is saved with the turn: until then the
+    * database's point is behind what the model sees (as a search reads it). */
+   const int64_t live = session_prefix_compacted_through(session_get_command_context(), conv_id);
+   const bool compacted = conv.context_watermark_msg_id > 0 || live > 0;
+   char unsaved[UNSAVED_SUMMARY_MAX] = "";
+   if (live > conv.context_watermark_msg_id) {
+      snprintf(unsaved, sizeof(unsaved),
+               "A summary made this turn (messages through %lld) is listed once the turn is "
+               "saved; start_id/end_id reads its messages.\n",
+               (long long)live);
+   }
    summary_node_info_t nodes[INDEX_MAX_NODES];
    int n = 0;
    int total = 0;
@@ -355,9 +369,9 @@ static char *summary_index(void) {
       return strdup(TOOL_RESULT_ERROR_MARK "Error: failed to read the summaries.");
    }
    if (n == 0) {
-      return strdup("This conversation has no summary to expand.");
+      return strdup(unsaved[0] ? unsaved : "This conversation has no summary to expand.");
    }
-   const size_t cap = (size_t)n * INDEX_LINE_MAX + 512;
+   const size_t cap = (size_t)n * INDEX_LINE_MAX + sizeof(unsaved) + 512;
    char *buf = malloc(cap);
    if (!buf) {
       return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
@@ -386,6 +400,8 @@ static char *summary_index(void) {
       w = snprintf(buf + off, cap - off, "(%d older not listed)\n", total - n);
       off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
    }
+   w = snprintf(buf + off, cap - off, "%s", unsaved);
+   off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
    snprintf(buf + off, cap - off,
             "node_id reads a summary and names those it replaced; start_id/end_id (with "
             "conversation_id %lld) shows the messages of a range.",

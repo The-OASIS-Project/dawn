@@ -1403,7 +1403,7 @@
       // Pinned browse-section is suppressed while searching (search is
       // find-not-browse; flat results are clearer).
       const searchActive = !!(historyState.searchQuery && historyState.searchQuery.length);
-      const isPinnedTop = (conv) => !searchActive && conv.is_pinned === true;
+      const isPinnedRow = (conv) => !searchActive && conv.is_pinned === true;
 
       let html = '';
 
@@ -1411,7 +1411,7 @@
       // sorts is_pinned DESC, updated_at DESC; sort defensively in case the cached
       // array was mutated in place (pin toggle patches without a refetch).
       const pinned = conversations
-         .filter(isPinnedTop)
+         .filter(isPinnedRow)
          .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
       if (pinned.length > 0) {
          // Decorative glyph (aria-hidden) — the visible "Pinned" text is the label.
@@ -1421,7 +1421,7 @@
          });
       }
 
-      // Group the remaining top-level rows by date (pinned rows already emitted).
+      // Group the remaining rows by date (pinned rows already emitted).
       const groups = {};
       /* Days in the user's zone (DawnTime), as Friday says them. */
       const now = DawnTime.today();
@@ -1437,7 +1437,7 @@
       // groups below render in Object.entries (first-seen) order, an out-of-order
       // array would otherwise make that row's date-group heading jump above Today.
       const datedTopLevel = conversations
-         .filter((conv) => !isPinnedTop(conv))
+         .filter((conv) => !isPinnedRow(conv))
          .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
 
       datedTopLevel.forEach((conv) => {

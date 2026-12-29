@@ -1436,8 +1436,7 @@ An assistant row whose text links conversations its user may open carries `conve
 
 `context_items` (flag `context_items`): an array of item ids (`fact:8502`, in the
 vocabulary of `context_injection`'s `items[].item_id`), every memory item the restored
-history shows the model, each once; `[]` when it shows none (or the conversation is
-archived, so no history is restored).  Left out when it couldn't be read.
+history shows the model, each once; `[]` when it shows none.  Left out when it couldn't be read.
 
 #### `set_active_conversation`
 Re-anchor the connection's active conversation **without** replaying history — a
@@ -1502,9 +1501,11 @@ yet, it sets the privacy of the next conversation this connection creates, typed
 gets no reply. That lasts until a conversation is created or loaded or the session is cleared,
 and lives on the connection: send it again after a reconnect.
 
-When marking private, the conversation's background jobs go private with it. Then, once any
-memory extraction in flight has finished, a `conversation_learned` frame reports what the conversation already taught, so the
-client can offer to forget it.
+When marking private, the conversation's background jobs go private with it, and so does any
+conversation split from it before June 2026 (a continuation); the response then carries
+`also_private`, those continuations' ids. Then, once any memory extraction in flight has
+finished, a `conversation_learned` frame reports what the conversation (with its
+continuations) already taught, so the client can offer to forget it.
 
 #### `set_pinned`
 Pin or unpin a conversation.
@@ -1553,7 +1554,8 @@ Response: `conversation_learned`
   be made or started).
 
 #### `forget_conversation_memories`
-Forget what a conversation taught (private or not; the user's own conversations only).
+Forget what a conversation taught, and any conversation split from it before June 2026
+(private or not; the user's own conversations only).
 ```json
 {"type": "forget_conversation_memories", "payload": {"conversation_id": 42}}
 ```

@@ -2090,9 +2090,11 @@ typedef struct {
  * @brief Set private mode for a conversation
  *
  * Private conversations are excluded from memory extraction.  Making one private
- * also makes its background jobs private (parent_id, transitively): they carry
- * its work, and their results feed memory.  Making one public changes only that
- * conversation.
+ * also makes private every conversation split from it before v67
+ * (continued_from, historical) and its background jobs (parent_id), transitively:
+ * a continuation opens with a summary of it, and a job carries its work, so a
+ * public one would leak its content into memory.  Making one public changes only
+ * that conversation.
  *
  * Going private also removes what memory recorded of them (their consolidation
  * batches, and other batches' rows quoting them); those batches come back in
@@ -2108,6 +2110,30 @@ int conv_db_set_private(int64_t conv_id,
                         int user_id,
                         bool is_private,
                         conv_db_batches_t *batches_out);
+
+/** Upper bound on conv_db_continuation_chain() results. */
+#define CONV_CHAIN_MAX 256
+
+/**
+ * @brief A conversation and every conversation split from it before v67
+ *
+ * @p conv_id first, then its continuations (continued_from, historical: nothing
+ * writes it now, transitively), all owned by @p user_id.
+ *
+ * @param conv_id   Root conversation
+ * @param user_id   Owner
+ * @param ids_out   Receives the ids
+ * @param max       Capacity of @p ids_out
+ * @param count_out Receives the count (0 when @p conv_id isn't the user's)
+ * @return AUTH_DB_SUCCESS; AUTH_DB_LIMIT_EXCEEDED if the chain has more than
+ *         @p max conversations (nothing returned); AUTH_DB_INVALID; or
+ *         AUTH_DB_FAILURE
+ */
+int conv_db_continuation_chain(int64_t conv_id,
+                               int user_id,
+                               int64_t *ids_out,
+                               int max,
+                               int *count_out);
 
 /**
  * @brief Pin or unpin a conversation

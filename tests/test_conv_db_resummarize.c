@@ -254,6 +254,9 @@ static void test_a_cumulative_chain_is_one_leaf(void) {
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_leaves(conv, leaves, 8, &n));
    TEST_ASSERT_EQUAL_INT(1, n);
    assert_leaf(&leaves[0], active, ids[0], ids[5]);
+   /* Bounded by the leaves it makes, not by the nodes they come from. */
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_leaves(conv, leaves, 1, &n));
+   TEST_ASSERT_EQUAL_INT(1, n);
 
    const conv_summary_rewrite_t rw[] = { { active, "whole", 0, ids[0] } };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,

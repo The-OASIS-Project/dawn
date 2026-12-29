@@ -153,7 +153,8 @@ typedef struct {
  * conv_db_resummarize); when they overlap (summaries that each covered the
  * conversation from its start), one leaf over the node's whole range.
  *
- * @return AUTH_DB_SUCCESS, AUTH_DB_INVALID (more than @p max nodes) or
+ * @return AUTH_DB_SUCCESS, AUTH_DB_INVALID (more than @p max leaves; the
+ *         superseded nodes that make no leaf of their own don't count) or
  *         AUTH_DB_FAILURE
  */
 int summary_node_leaves(int64_t conv_id, summary_leaf_t *out, int max, int *n_out);

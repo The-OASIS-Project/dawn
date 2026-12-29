@@ -82,7 +82,7 @@
               'current again.'
             : '';
       const confirmed = await DawnDialog.confirm(
-         `${name} already learned ${what} from this conversation ` +
+         `${name} already learned ${what} from this conversation (and any continuation of it) ` +
             `before it was private. Forget them too?${comesBack} This cannot be undone.`,
          {
             title: 'Forget what was learned?',

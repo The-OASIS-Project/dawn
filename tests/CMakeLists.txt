@@ -981,6 +981,16 @@ dawn_add_unit_test(test_session_prefix
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# A session's compaction at the turn seam: leaves, labels, condensing, the
+# summary on the cached prompt, and the reload of what was sent (the fixture
+# is test_session_fixture.h, shared with test_session_prefix).
+dawn_add_unit_test(test_session_compaction
+   SOURCES test_session_compaction.c
+           ${SRC_ROOT}/src/core/session_voice_save.c
+           ${SESSION_UNIT_TEST_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
 # A session's history after each kind of turn is the request a reload of its
 # conversation builds, as the Claude and Responses builders render them.
 dawn_add_unit_test(test_history_reload
@@ -1600,6 +1610,7 @@ dawn_add_unit_test(test_conv_refs_check
 dawn_add_unit_test(test_context_expand
    SOURCES test_context_expand.c
            ${SRC_ROOT}/src/tools/context_expand_tool.c
+           ${SRC_ROOT}/src/llm/llm_context_text.c
            ${AUTH_DB_SOURCES}
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
