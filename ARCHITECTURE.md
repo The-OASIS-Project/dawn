@@ -609,7 +609,10 @@ Conversation turn lease (src/core/conv_turn_lease.c) — OUTERMOST for a turn:
   held only to update the table, never across the post writer, a stop check or a log line; any lock
   may be held while taking it (session_cancel_turn and session_teardown_flags wake a waiting turn
   through it, under the job pool lock, the session registry or history_mutex).  A post
-  (conv_post.c) never waits, so two turns can't deadlock posting into each other's conversations
+  (conv_post.c) never waits, so two turns can't deadlock posting into each other's conversations.
+  An operator rebuild of a conversation's summaries (dawn-admin conv resummarize) takes the lease
+  like a turn, with no lock held and a stop check, only around its write; the admin socket serves
+  one command at a time, so other admin commands wait for the rebuild
 
 Global daemon locks (src/dawn.c):
   llm_mutex              — LLM worker thread ↔ main thread buffer transfer

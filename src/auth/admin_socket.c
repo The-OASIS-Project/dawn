@@ -281,6 +281,10 @@ void admin_socket_shutdown(void) {
    OLOG_INFO("Admin socket stopped");
 }
 
+bool admin_socket_stopping(void) {
+   return s_shutdown_requested;
+}
+
 bool admin_socket_is_running(void) {
    return s_thread_running;
 }
@@ -2320,6 +2324,9 @@ static int handle_client(int client_fd) {
 
       case ADMIN_MSG_LLM_CAPTURE:
          return handle_llm_capture_cmd(client_fd, payload, header.payload_len);
+
+      case ADMIN_MSG_CONV_RESUMMARIZE:
+         return handle_conv_resummarize_cmd(client_fd, payload, header.payload_len);
 
 #ifdef DAWN_ENABLE_DEEP_RESEARCH_TOOL
       /* Deep-research operator commands (headless benchmark spawn path, §16). */

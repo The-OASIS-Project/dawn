@@ -403,12 +403,17 @@ static void test_drop_leading_results(void) {
 typedef struct {
    const char *reply[2]; /* per level; NULL = the call fails */
    int calls;
+   int words[2]; /* the word budget each level was given */
 } fake_summarizer_t;
 
-static char *fake_summarize(struct json_object *in, llm_compaction_level_t level, void *ctx) {
+static char *fake_summarize(struct json_object *in,
+                            llm_compaction_level_t level,
+                            int words,
+                            void *ctx) {
    (void)in;
    fake_summarizer_t *f = ctx;
    f->calls++;
+   f->words[level] = words;
    return f->reply[level] ? strdup(f->reply[level]) : NULL;
 }
 
@@ -444,6 +449,9 @@ static void test_summarize_falls_through_to_l3(void) {
    TEST_ASSERT_NOT_NULL(s);
    TEST_ASSERT_EQUAL_INT(LLM_COMPACT_DETERMINISTIC, level);
    TEST_ASSERT_EQUAL_INT(2, f.calls);
+   /* The normal summary is given its word budget, the aggressive one none. */
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, f.words[LLM_COMPACT_NORMAL]);
+   TEST_ASSERT_EQUAL_INT(0, f.words[LLM_COMPACT_AGGRESSIVE]);
    TEST_ASSERT_NOT_NULL(strstr(s, "garage"));
    free(s);
    json_object_put(h);
@@ -452,8 +460,12 @@ static void test_summarize_falls_through_to_l3(void) {
 /* A reply the user stopped reads as cut off at every level: the note after its
  * text for the summarizer, and on its role in the mechanical L3, whose snippet
  * is cut before a long reply's end. */
-static char *seen_input(struct json_object *in, llm_compaction_level_t level, void *ctx) {
+static char *seen_input(struct json_object *in,
+                        llm_compaction_level_t level,
+                        int words,
+                        void *ctx) {
    (void)level;
+   (void)words;
    free(*(char **)ctx);
    *(char **)ctx = strdup(json_object_to_json_string(in));
    return NULL;
@@ -528,6 +540,100 @@ static void test_a_request_is_fixed_part_plus_density(void) {
    TEST_ASSERT_EQUAL_INT(40000, llm_compaction_calibrated_tokens(&none, 40000));
    TEST_ASSERT_EQUAL_INT(40000, llm_compaction_estimate_budget(&none, 40000));
    TEST_ASSERT_EQUAL_INT(40000, llm_compaction_calibrated_tokens(NULL, 40000));
+}
+
+/* A density above the history's average (it is a rate of growth) would put the
+ * fixed part below zero.  The line then meets the measured request through no
+ * history at no tokens, not the density times the whole estimate.  (The numbers
+ * are a real conversation's: 543,803 tokens measured, then read as 953,344 by
+ * the density alone, which started a compaction at 54% of a 1M window.) */
+static void test_a_density_above_average_still_meets_the_measured_count(void) {
+   const llm_compaction_calibration_t cal = {
+      .known = true,
+      .last_prompt = 543803,
+      .last_estimate = 236000,
+      .last_factor = 4.0f,
+      .factor = 4.0f,
+   };
+   const int expect = (int)(543803.0 * 238336.0 / 236000.0); /* ~549,186 */
+   const int tokens = llm_compaction_calibrated_tokens(&cal, 238336);
+   TEST_ASSERT_INT_WITHIN(2, expect, tokens);
+   TEST_ASSERT_TRUE(tokens < 600000); /* under a 60% threshold of 1M */
+   TEST_ASSERT_INT_WITHIN(2, 236000, llm_compaction_estimate_budget(&cal, 543803));
+   TEST_ASSERT_INT_WITHIN(2, 238336, llm_compaction_estimate_budget(&cal, tokens));
+
+   /* Right after a compaction the history estimates far lower: read in
+    * proportion, never below zero. */
+   const int after = llm_compaction_calibrated_tokens(&cal, 14000);
+   TEST_ASSERT_INT_WITHIN(2, (int)(543803.0 * 14000.0 / 236000.0), after);
+
+   /* Where the two readings meet (a fixed part of exactly zero) they agree. */
+   llm_compaction_calibration_t edge = cal;
+   edge.last_prompt = 4 * 236000;
+   TEST_ASSERT_INT_WITHIN(2, 4 * 238336, llm_compaction_calibrated_tokens(&edge, 238336));
+   edge.last_prompt = 4 * 236000 - 4; /* just below: the average reading */
+   TEST_ASSERT_INT_WITHIN(8, 4 * 238336, llm_compaction_calibrated_tokens(&edge, 238336));
+
+   /* Another model: the same reading, rescaled to its density. */
+   llm_compaction_calibration_t other = cal;
+   other.factor = 2.0f;
+   TEST_ASSERT_INT_WITHIN(2, expect / 2, llm_compaction_calibrated_tokens(&other, 238336));
+
+   /* A measured count of zero says nothing: the estimate as it is. */
+   llm_compaction_calibration_t zero = cal;
+   zero.last_prompt = 0;
+   TEST_ASSERT_EQUAL_INT(238336, llm_compaction_calibrated_tokens(&zero, 238336));
+   TEST_ASSERT_EQUAL_INT(500000, llm_compaction_estimate_budget(&zero, 500000));
+}
+
+/* A summarizer request fits a window with a reply's margins and room for the
+ * longest summary; an unknown window is taken to fit. */
+static void test_a_summary_input_fits_a_window(void) {
+   TEST_ASSERT_TRUE(llm_compaction_fits_window(100000, 1000000));
+   /* 340,000 tokens: in a 1M window, not in a 200K one. */
+   TEST_ASSERT_TRUE(llm_compaction_fits_window(340000, 1000000));
+   TEST_ASSERT_FALSE(llm_compaction_fits_window(340000, 200000));
+   /* Just under a 200K window is still too close: the margins and the summary. */
+   TEST_ASSERT_FALSE(llm_compaction_fits_window(195000, 200000));
+   TEST_ASSERT_TRUE(llm_compaction_fits_window(150000, 200000));
+   TEST_ASSERT_TRUE(llm_compaction_fits_window(5000000, 0));
+}
+
+/* A summarizer input's density: the measured average (never the fixed part on
+ * top), the densest reading when nothing is measured. */
+static void test_a_summary_input_reads_at_the_average_density(void) {
+   const llm_compaction_calibration_t cal = {
+      .known = true,
+      .last_prompt = 543803,
+      .last_estimate = 236000,
+      .last_factor = 4.0f,
+      .factor = 4.0f,
+   };
+   TEST_ASSERT_FLOAT_WITHIN(0.01f, 543803.0f / 236000.0f, llm_compaction_density(&cal));
+   const llm_compaction_calibration_t none = { 0 };
+   TEST_ASSERT_EQUAL_FLOAT(LLM_COMPACTION_FACTOR_MAX, llm_compaction_density(&none));
+   TEST_ASSERT_EQUAL_FLOAT(LLM_COMPACTION_FACTOR_MAX, llm_compaction_density(NULL));
+   /* A short last request: its tools and system prompt dominate; capped. */
+   const llm_compaction_calibration_t short_one = { .known = true,
+                                                    .last_prompt = 25000,
+                                                    .last_estimate = 500,
+                                                    .last_factor = 1.0f,
+                                                    .factor = 1.0f };
+   TEST_ASSERT_EQUAL_FLOAT(LLM_COMPACTION_FACTOR_MAX, llm_compaction_density(&short_one));
+   /* A 345K-token range at that density fits a 1M compaction model. */
+   TEST_ASSERT_TRUE(
+       llm_compaction_fits_window((int)(150000 * llm_compaction_density(&cal)), 1000000));
+}
+
+/* A summary is sized to what it replaces, within bounds. */
+static void test_summary_words_follow_the_input(void) {
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, llm_compaction_summary_words(0));
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, llm_compaction_summary_words(2000));
+   TEST_ASSERT_EQUAL_INT(500, llm_compaction_summary_words(500 * LLM_COMPACTION_TOKENS_PER_WORD));
+   /* A 1M-window conversation's range (~224k estimated): the most. */
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MAX, llm_compaction_summary_words(224000));
+   /* The most, in characters, is far under what a summary may hold. */
+   TEST_ASSERT_TRUE(LLM_COMPACTION_SUMMARY_WORDS_MAX * 8 < LLM_COMPACTION_SUMMARY_MAX);
 }
 
 /* The question beside the history counts once: not when the history already
@@ -612,8 +718,81 @@ static void test_reply_room_holds_the_ceiling_to_the_window(void) {
    TEST_ASSERT_EQUAL_INT(128000, llm_compaction_reply_room(128000, 0, 900000));
 }
 
+/* Whether @p msg has a summary part. */
+static bool has_summary_part(struct json_object *msg) {
+   struct json_object *content = NULL;
+   if (!json_object_object_get_ex(msg, "content", &content) ||
+       !json_object_is_type(content, json_type_array)) {
+      return false;
+   }
+   for (size_t i = 0; i < json_object_array_length(content); i++) {
+      if (llm_history_kind_of(json_object_array_get_idx(content, i)) == MESSAGE_KIND_SUMMARY) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/* The summarizer's input: the earlier summary once, first; the range's
+ * messages without their own summary part or a tool change; the history as
+ * it was. */
+static void test_compaction_input_gives_the_earlier_summary_first(void) {
+   struct json_object *h = json_object_new_array();
+   json_object_array_add(h, make_msg("system", "s"));
+   json_object_array_add(h, with_id(make_msg("user", "q1"), 10));
+   json_object_array_add(h, with_id(make_msg("assistant", "a1"), 11));
+   struct json_object *change = with_id(make_msg("system", "tools"), 12);
+   json_object_object_add(change, "_kind", json_object_new_string("tool_change"));
+   json_object_array_add(h, change);
+   json_object_array_add(h, with_id(make_msg("user", "q2"), 13));
+   json_object_array_add(h, with_id(make_msg("assistant", "a2"), 14));
+   TEST_ASSERT_EQUAL_INT(1, llm_history_attach_summary(h, 1, "old summary", NULL));
+
+   struct json_object *in = llm_compaction_input(h, 1, 5, "EARLIER");
+   TEST_ASSERT_NOT_NULL(in);
+   TEST_ASSERT_EQUAL_INT(4, (int)json_object_array_length(in));
+   struct json_object *first = json_object_array_get_idx(in, 0);
+   TEST_ASSERT_EQUAL_STRING("user", json_object_get_string(json_object_object_get(first, "role")));
+   TEST_ASSERT_EQUAL_STRING("EARLIER",
+                            json_object_get_string(json_object_object_get(first, "content")));
+   TEST_ASSERT_FALSE(has_summary_part(json_object_array_get_idx(in, 1)));
+   TEST_ASSERT_EQUAL_INT64(13, llm_compaction_row_id(json_object_array_get_idx(in, 3)));
+   TEST_ASSERT_TRUE(has_summary_part(json_object_array_get_idx(h, 1)));
+   json_object_put(in);
+
+   /* No earlier summary: the range alone. */
+   in = llm_compaction_input(h, 4, 6, NULL);
+   TEST_ASSERT_EQUAL_INT(2, (int)json_object_array_length(in));
+   TEST_ASSERT_EQUAL_INT64(13, llm_compaction_row_id(json_object_array_get_idx(in, 0)));
+   json_object_put(in);
+   json_object_put(h);
+}
+
+/* A stored node's rows found in a reloaded history, by id. */
+static void test_rows_span_finds_a_nodes_rows(void) {
+   struct json_object *h = json_object_new_array();
+   json_object_array_add(h, make_msg("system", "s"));
+   json_object_array_add(h, with_id(make_msg("user", "q1"), 10));
+   json_object_array_add(h, with_id(make_msg("assistant", "a1"), 11));
+   json_object_array_add(h, with_id(make_msg("user", "q2"), 13));
+   json_object_array_add(h, with_id(make_msg("assistant", "a2"), 14));
+   int start = 0;
+   int end = 0;
+   TEST_ASSERT_TRUE(llm_compaction_rows_span(h, 10, 11, &start, &end));
+   TEST_ASSERT_EQUAL_INT(1, start);
+   TEST_ASSERT_EQUAL_INT(3, end);
+   /* A range whose ends were folded away still finds what is in it. */
+   TEST_ASSERT_TRUE(llm_compaction_rows_span(h, 12, 20, &start, &end));
+   TEST_ASSERT_EQUAL_INT(3, start);
+   TEST_ASSERT_EQUAL_INT(5, end);
+   TEST_ASSERT_FALSE(llm_compaction_rows_span(h, 20, 30, &start, &end));
+   json_object_put(h);
+}
+
 int main(void) {
    UNITY_BEGIN();
+   RUN_TEST(test_compaction_input_gives_the_earlier_summary_first);
+   RUN_TEST(test_rows_span_finds_a_nodes_rows);
    RUN_TEST(test_compact_deterministic_basic);
    RUN_TEST(test_reply_room_holds_the_ceiling_to_the_window);
    RUN_TEST(test_reply_input_counts_the_question_once);
@@ -635,6 +814,10 @@ int main(void) {
    RUN_TEST(test_compaction_range_cuts_at_an_envelope_question);
    RUN_TEST(test_the_density_is_learned_from_growth);
    RUN_TEST(test_a_request_is_fixed_part_plus_density);
+   RUN_TEST(test_a_density_above_average_still_meets_the_measured_count);
+   RUN_TEST(test_summary_words_follow_the_input);
+   RUN_TEST(test_a_summary_input_fits_a_window);
+   RUN_TEST(test_a_summary_input_reads_at_the_average_density);
    RUN_TEST(test_drop_leading_results);
    RUN_TEST(test_summarize_uses_a_fitting_l1);
    RUN_TEST(test_summarize_falls_through_to_l3);

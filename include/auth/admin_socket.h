@@ -310,8 +310,13 @@ typedef enum {
    ADMIN_MSG_YOUTUBE_AUTH_URL = 0xE8,      /**< generate the read-only Google authorize URL */
    ADMIN_MSG_YOUTUBE_AUTH_COMPLETE = 0xE9, /**< link from the pasted redirect URL */
    ADMIN_MSG_YOUTUBE_STATUS = 0xEA,        /**< linked state + what the grant can read */
-   ADMIN_MSG_YOUTUBE_UNLINK = 0xEB,        /**< delete the stored channel tokens */
-   /* Next free operator opcode: 0xEC.  (Range ends 0xEF.) */
+   /** Rebuild a compacted conversation's summaries from its rows with its own model;
+    *  admin_auth_prefix + [conv_id i64].  Admin auth required: it sends a user's
+    *  conversation to a model and rewrites what the model is given.  Runs for
+    *  minutes (one model call per summary); the reply comes when it ends. */
+   ADMIN_MSG_CONV_RESUMMARIZE = 0xEB,
+   ADMIN_MSG_YOUTUBE_UNLINK = 0xEC, /**< delete the stored channel tokens */
+   /* Next free operator opcode: 0xED.  (Range ends 0xEF.) */
 } admin_msg_type_t;
 
 /**

@@ -1295,9 +1295,19 @@ static bool build_compaction_config(llm_resolved_config_t *cfg) {
    return true;
 }
 
+/* Who summarizes: @p config's model, or the dedicated compaction provider when
+ * one is set and @p own_model is false. */
+typedef struct {
+   const session_llm_config_t *config;
+   bool own_model;
+   const llm_compaction_calibration_t *cal; /* the conversation's, or NULL */
+} summarizer_t;
+
 static char *compact_with_llm(struct json_object *to_summarize,
                               llm_compaction_level_t level,
-                              const session_llm_config_t *config) {
+                              int words,
+                              const summarizer_t *who) {
+   const session_llm_config_t *config = who->config;
    /* The summarizer never sees reasoning a vendor issued for itself: with no
     * stripped copy there is no summary. */
    struct json_object *clean = llm_history_strip_internal(to_summarize);
@@ -1332,8 +1342,14 @@ static char *compact_with_llm(struct json_object *to_summarize,
    for (size_t i = 0; i < sizeof(nonce_bytes); i++) {
       snprintf(nonce + 2 * i, 3, "%02x", nonce_bytes[i]);
    }
-   const char *prefix = (level == LLM_COMPACT_AGGRESSIVE) ? COMPACTION_PROMPT_L2
-                                                          : COMPACTION_PROMPT_L1;
+   /* A normal summary in the words the core gave it; an aggressive one is five
+    * bullets whatever the input. */
+   char prefix[sizeof(COMPACTION_PROMPT_L1) + 16];
+   if (level == LLM_COMPACT_AGGRESSIVE) {
+      safe_strscpy(prefix, COMPACTION_PROMPT_L2);
+   } else {
+      snprintf(prefix, sizeof(prefix), COMPACTION_PROMPT_L1, words);
+   }
    const size_t prompt_len = strlen(prefix) + json_len + 2 * (sizeof(nonce) + 40) + 1;
    char *prompt = malloc(prompt_len);
    if (!prompt) {
@@ -1357,7 +1373,25 @@ static char *compact_with_llm(struct json_object *to_summarize,
     * own model (the session's, or the one it switched from); tools off, no
     * thinking, the summary timeout. */
    llm_resolved_config_t compact_cfg;
-   bool dedicated = build_compaction_config(&compact_cfg);
+   bool dedicated = !who->own_model && build_compaction_config(&compact_cfg);
+   if (dedicated && compact_cfg.type == LLM_CLOUD) {
+      /* A range the compaction model can't hold would fail every LLM level and
+       * fall to the mechanical summary: the conversation's model holds it.  A
+       * cloud model's window is a table lookup; a local one's would ask its
+       * server and replace the window the local chat model is planned by. */
+      const int window = llm_context_get_size(compact_cfg.type, compact_cfg.cloud_provider,
+                                              compact_cfg.model);
+      /* The request at the conversation's measured density (no system prompt
+       * or tools around it); unmeasured, as after a restart, at the densest. */
+      const float read = (float)prompt_len / 4.0f * llm_compaction_density(who->cal);
+      const int need = read >= (float)INT_MAX ? INT_MAX : (int)read;
+      if (!llm_compaction_fits_window(need, window)) {
+         OLOG_INFO("llm_context: the summary input (~%d tokens) doesn't fit the compaction "
+                   "model's window (%d); summarizing with the conversation's model",
+                   need, window);
+         dedicated = false;
+      }
+   }
    if (!dedicated) {
       if (!config || llm_resolve_config(config, &compact_cfg) != 0) {
          OLOG_ERROR("llm_context: no model to summarize with");
@@ -1389,11 +1423,33 @@ static char *compact_with_llm(struct json_object *to_summarize,
    return summary;
 }
 
-/* The summarizer's call (llm_compaction_summarize_fn); @p ctx is its config. */
+/* The summarizer's call (llm_compaction_summarize_fn); @p ctx is a summarizer_t. */
 static char *compact_with_llm_cb(struct json_object *to_summarize,
                                  llm_compaction_level_t level,
+                                 int words,
                                  void *ctx) {
-   return compact_with_llm(to_summarize, level, ctx);
+   return compact_with_llm(to_summarize, level, words, ctx);
+}
+
+static char *summarize_with(struct json_object *to_summarize,
+                            int kept_tokens,
+                            int window_tokens,
+                            const llm_compaction_calibration_t *cal,
+                            const char *tag,
+                            const summarizer_t *who,
+                            const atomic_bool *cancel,
+                            llm_compaction_level_t *level_out) {
+   int window = window_tokens;
+   llm_resolved_config_t resolved;
+   if (window <= 0 && who->config && llm_resolve_config(who->config, &resolved) == 0) {
+      window = llm_context_get_size(resolved.type, resolved.cloud_provider, resolved.model);
+   }
+   /* The target in the history estimate's units: what the model's window has
+    * room for once the fixed part is in, at its density. */
+   const int target_tokens = llm_compaction_estimate_budget(
+       cal, llm_compaction_target_tokens(window, llm_context_hard_threshold()));
+   return llm_compaction_summarize(to_summarize, kept_tokens, target_tokens, tag,
+                                   compact_with_llm_cb, (void *)who, cancel, level_out);
 }
 
 char *llm_context_summarize(struct json_object *to_summarize,
@@ -1404,17 +1460,20 @@ char *llm_context_summarize(struct json_object *to_summarize,
                             const session_llm_config_t *config,
                             const atomic_bool *cancel,
                             llm_compaction_level_t *level_out) {
-   int window = window_tokens;
-   llm_resolved_config_t resolved;
-   if (window <= 0 && config && llm_resolve_config(config, &resolved) == 0) {
-      window = llm_context_get_size(resolved.type, resolved.cloud_provider, resolved.model);
-   }
-   /* The target in the history estimate's units: what the model's window has
-    * room for once the fixed part is in, at its density. */
-   const int target_tokens = llm_compaction_estimate_budget(
-       cal, llm_compaction_target_tokens(window, llm_context_hard_threshold()));
-   return llm_compaction_summarize(to_summarize, kept_tokens, target_tokens, tag,
-                                   compact_with_llm_cb, (void *)config, cancel, level_out);
+   /* The conversation's calibration: whether the compaction model's window
+    * holds the range (llm_compaction.h). */
+   const summarizer_t who = { .config = config, .own_model = false, .cal = cal };
+   return summarize_with(to_summarize, kept_tokens, window_tokens, cal, tag, &who, cancel,
+                         level_out);
+}
+
+char *llm_context_resummarize(struct json_object *to_summarize,
+                              const char *tag,
+                              const session_llm_config_t *config,
+                              const atomic_bool *cancel,
+                              llm_compaction_level_t *level_out) {
+   const summarizer_t who = { .config = config, .own_model = true, .cal = NULL };
+   return summarize_with(to_summarize, 0, 0, NULL, tag, &who, cancel, level_out);
 }
 
 /* =============================================================================

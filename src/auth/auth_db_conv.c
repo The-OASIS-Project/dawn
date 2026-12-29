@@ -1548,6 +1548,16 @@ static int conversation_owner_locked(int64_t conv_id, int user_id) {
    return (user_id > 0 && owner != user_id) ? 0 : owner;
 }
 
+int conv_db_owner(int64_t conv_id, int *user_id_out) {
+   if (conv_id <= 0 || !user_id_out) {
+      return AUTH_DB_INVALID;
+   }
+   AUTH_DB_LOCK_OR_FAIL();
+   *user_id_out = conversation_owner_locked(conv_id, 0);
+   AUTH_DB_UNLOCK();
+   return *user_id_out > 0 ? AUTH_DB_SUCCESS : AUTH_DB_NOT_FOUND;
+}
+
 int conv_db_delete_ex(int64_t conv_id,
                       int user_id,
                       bool admin,

@@ -124,6 +124,21 @@ static void turn_free_one(struct session_prefix_turn *turn) {
    free(turn);
 }
 
+int64_t session_prefix_compacted_through(struct session *session, int64_t conv_id) {
+   int64_t last = 0;
+   if (!session || conv_id <= 0) {
+      return 0;
+   }
+   pthread_mutex_lock(&session->history_mutex);
+   for (const struct session_prefix_turn *t = session->prefix_turn; t; t = t->next) {
+      if (t->conv_id == conv_id && t->compaction.summary && t->compaction.last_id > last) {
+         last = t->compaction.last_id;
+      }
+   }
+   pthread_mutex_unlock(&session->history_mutex);
+   return last;
+}
+
 void session_prefix_turn_free(struct session_prefix_turn *turn) {
    while (turn) {
       struct session_prefix_turn *next = turn->next;

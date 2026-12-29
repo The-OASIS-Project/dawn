@@ -490,6 +490,79 @@ int conv_db_save_turn(int64_t conv_id,
    return result;
 }
 
+/* One statement of conv_db_resummarize(): AUTH_DB_NOT_FOUND when it changed
+ * no row.  Caller holds the lock and the transaction. */
+static int rewrite_step_locked(sqlite3_stmt *st) {
+   const int rc = sqlite3_step(st);
+   const int changed = sqlite3_changes(s_db.db);
+   sqlite3_finalize(st);
+   if (rc != SQLITE_DONE) {
+      OLOG_ERROR("conv_prefix: summary rewrite failed: %s", sqlite3_errmsg(s_db.db));
+      return AUTH_DB_FAILURE;
+   }
+   return changed == 1 ? AUTH_DB_SUCCESS : AUTH_DB_NOT_FOUND;
+}
+
+int conv_db_resummarize(int64_t conv_id,
+                        int user_id,
+                        int64_t watermark,
+                        const conv_summary_rewrite_t *nodes,
+                        int n) {
+   if (conv_id <= 0 || watermark <= 0 || !nodes || n <= 0) {
+      return AUTH_DB_INVALID;
+   }
+   for (int i = 0; i < n; i++) {
+      if (!nodes[i].text || !nodes[i].text[0]) {
+         return AUTH_DB_INVALID;
+      }
+   }
+   AUTH_DB_LOCK_OR_FAIL();
+   if (auth_db_txn_begin_locked("conv_prefix") != AUTH_DB_SUCCESS) {
+      AUTH_DB_UNLOCK();
+      return AUTH_DB_FAILURE;
+   }
+   sqlite3_stmt *st = NULL;
+   int result = sqlite3_prepare_v2(s_db.db,
+                                   "UPDATE conversations SET compaction_summary = ? WHERE id = ? "
+                                   "AND user_id = ? AND context_watermark_msg_id = ?",
+                                   -1, &st, NULL) == SQLITE_OK
+                    ? AUTH_DB_SUCCESS
+                    : AUTH_DB_FAILURE;
+   if (result == AUTH_DB_SUCCESS) {
+      sqlite3_bind_text(st, 1, nodes[n - 1].text, -1, SQLITE_STATIC);
+      sqlite3_bind_int64(st, 2, conv_id);
+      sqlite3_bind_int(st, 3, user_id);
+      sqlite3_bind_int64(st, 4, watermark);
+      result = rewrite_step_locked(st);
+   }
+   for (int i = 0; result == AUTH_DB_SUCCESS && i < n; i++) {
+      st = NULL;
+      if (sqlite3_prepare_v2(s_db.db,
+                             "UPDATE summary_nodes SET summary_text = ?, level = ?, "
+                             "token_count = ? WHERE id = ? AND conversation_id = ?",
+                             -1, &st, NULL) != SQLITE_OK) {
+         result = AUTH_DB_FAILURE;
+         break;
+      }
+      sqlite3_bind_text(st, 1, nodes[i].text, -1, SQLITE_STATIC);
+      sqlite3_bind_int(st, 2, nodes[i].level);
+      /* As a compaction counts it (compaction_locked). */
+      sqlite3_bind_int(st, 3, (int)((strlen(nodes[i].text) + 20) / 4));
+      sqlite3_bind_int64(st, 4, nodes[i].node_id);
+      sqlite3_bind_int64(st, 5, conv_id);
+      result = rewrite_step_locked(st);
+   }
+   /* The summary every request opens with changed: reasoning replayed after it
+    * was bound to the old one, so it is left behind, as at a compaction's
+    * boundary (no turn runs meanwhile: the caller holds the lease). */
+   if (result == AUTH_DB_SUCCESS) {
+      result = floor_at_rows_locked(conv_id, 0);
+   }
+   result = auth_db_txn_end_locked(result, "conv_prefix: resummarize");
+   AUTH_DB_UNLOCK();
+   return result;
+}
+
 int conv_db_retract_envelope(int64_t conv_id, int user_id, int64_t envelope_id) {
    if (conv_id <= 0 || envelope_id <= 0) {
       return AUTH_DB_NOT_FOUND;

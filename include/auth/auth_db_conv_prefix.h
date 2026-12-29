@@ -141,6 +141,30 @@ int conv_db_save_turn(int64_t conv_id, int user_id, const conv_turn_save_t *save
  */
 int conv_db_retract_envelope(int64_t conv_id, int user_id, int64_t envelope_id);
 
+/** One summary node made again (conv_db_resummarize). */
+typedef struct {
+   int64_t node_id;
+   const char *text; /**< Neutralized when it was made (llm_compaction), stored as given */
+   int level;
+} conv_summary_rewrite_t;
+
+/**
+ * Replace a compacted conversation's summaries in one transaction: each
+ * node's text and level, and the conversation's summary (the last node's
+ * text).  Ranges and the watermark stay.  All of it, or none: the
+ * conversation must be @p user_id's with its watermark still at
+ * @p watermark (no compaction since the nodes were read), and each node must
+ * be one of its own.
+ *
+ * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND (not the user's, compacted since,
+ *         or a node not its own), AUTH_DB_INVALID or AUTH_DB_FAILURE
+ */
+int conv_db_resummarize(int64_t conv_id,
+                        int user_id,
+                        int64_t watermark,
+                        const conv_summary_rewrite_t *nodes,
+                        int n);
+
 /**
  * Delete stored prefixes and tool sets no conversation refers to any more.
  * Called from maintenance; takes the lock itself.
