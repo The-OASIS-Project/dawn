@@ -134,11 +134,12 @@ static void assert_labelled(const char *text, int64_t start, int64_t end, const 
 }
 
 static void test_each_compacted_conversation_gets_its_stack(void) {
-   int64_t chained = 0, missing = 0, never = 0;
+   int64_t chained = 0, missing = 0, never = 0, bare = 0;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(s_user, "chained", &chained));
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(s_user, "missing", &missing));
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(s_user, "never", &never));
-   int64_t c[6], m[3], n[2];
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(s_user, "bare", &bare));
+   int64_t c[6], m[3], n[2], b[3];
    for (int i = 0; i < 6; i++) {
       c[i] = add_msg(chained);
    }
@@ -147,6 +148,9 @@ static void test_each_compacted_conversation_gets_its_stack(void) {
    }
    for (int i = 0; i < 2; i++) {
       n[i] = add_msg(never);
+   }
+   for (int i = 0; i < 3; i++) {
+      b[i] = add_msg(bare);
    }
    back_to_v120();
    /* Cumulative older nodes, ranges repeating; two end at the watermark. */
@@ -158,6 +162,7 @@ static void test_each_compacted_conversation_gets_its_stack(void) {
    node(5, missing, m[0], m[0], "an end the watermark passed");
    compacted(missing, m[1], "sent without a node");
    node(6, never, n[0], n[0], "never sent");
+   compacted(bare, b[1], "compacted before it had nodes");
 
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_migrations_v121(s_db.db));
 
@@ -201,6 +206,15 @@ static void test_each_compacted_conversation_gets_its_stack(void) {
    snprintf(sql, sizeof(sql), "SELECT superseded_by FROM summary_nodes WHERE id = 5");
    TEST_ASSERT_EQUAL_INT64(made, int_of(sql));
 
+   /* Compacted before it had any node: its summary covers it from its first
+    * message. */
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(bare, &stack, &count));
+   TEST_ASSERT_EQUAL_INT(1, count);
+   assert_labelled(stack[0].summary_text, b[0], b[1], "compacted before it had nodes");
+   TEST_ASSERT_EQUAL_INT64(b[0], stack[0].msg_id_start);
+   TEST_ASSERT_EQUAL_INT64(b[1], stack[0].msg_id_end);
+   summary_nodes_free(stack, count);
+
    /* Never compacted: as it was. */
    t = node_text(6);
    TEST_ASSERT_EQUAL_STRING("never sent", t);
@@ -216,7 +230,9 @@ static void test_each_compacted_conversation_gets_its_stack(void) {
    t = node_text(3);
    assert_labelled(t, c[0], c[4], "what was sent");
    free(t);
-   TEST_ASSERT_EQUAL_INT64(made, int_of("SELECT MAX(id) FROM summary_nodes"));
+   const int64_t nodes = int_of("SELECT COUNT(*) FROM summary_nodes");
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_migrations_v121(s_db.db));
+   TEST_ASSERT_EQUAL_INT64(nodes, int_of("SELECT COUNT(*) FROM summary_nodes"));
 }
 
 int main(void) {

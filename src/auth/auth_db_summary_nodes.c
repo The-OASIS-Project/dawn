@@ -351,7 +351,8 @@ int auth_db_summary_span(sqlite3 *db,
    if (cumulative) {
       if (sqlite3_prepare_v2(db,
                              "SELECT MIN(?2, COALESCE((SELECT MIN(msg_id_start) FROM "
-                             "summary_nodes WHERE conversation_id = ?1), ?2))",
+                             "summary_nodes WHERE conversation_id = ?1), (SELECT MIN(id) FROM "
+                             "messages WHERE conversation_id = ?1), ?2))",
                              -1, &s, NULL) != SQLITE_OK) {
          return AUTH_DB_FAILURE;
       }

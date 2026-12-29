@@ -34,9 +34,10 @@
 #include <string.h>
 #include <time.h>
 
+#include "auth/auth_db_summary_nodes.h"
+
 #ifdef ENABLE_AUTH
 #include "auth/auth_crypto.h"
-#include "auth/auth_db_summary_nodes.h"
 #else
 /* When auth is disabled, define constants directly so structs compile
  * without libsodium. Values match auth_crypto.h definitions. */
