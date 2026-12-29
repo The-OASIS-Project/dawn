@@ -689,6 +689,40 @@ static void test_reply_text_skips_thinking(void) {
    json_object_put(reply);
 }
 
+/* A summary's reply is usable only as text alone: one that called a tool,
+ * was refused, stopped short or said nothing is none. */
+static void test_a_text_reply_is_text_alone(void) {
+   static const struct {
+      const char *reply;
+      const char *text; /* NULL: none */
+   } k_cases[] = {
+      { "{\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"t\"},"
+        "{\"type\":\"text\",\"text\":\"S\"}]}",
+        "S" },
+      { "{\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"text\",\"text\":\"S\"},"
+        "{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"memory\",\"input\":{}}]}",
+        NULL },
+      { "{\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"server_tool_use\",\"id\":\"s1\","
+        "\"name\":\"web_search\",\"input\":{}},{\"type\":\"text\",\"text\":\"S\"}]}",
+        NULL },
+      { "{\"stop_reason\":\"refusal\",\"content\":[]}", NULL },
+      { "{\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"\"}]}", NULL },
+      { "{\"stop_reason\":\"max_tokens\",\"content\":[{\"type\":\"text\",\"text\":\"S\"}]}", NULL },
+   };
+   for (size_t i = 0; i < sizeof(k_cases) / sizeof(k_cases[0]); i++) {
+      json_object *reply = json_tokener_parse(k_cases[i].reply);
+      TEST_ASSERT_NOT_NULL(reply);
+      char *text = llm_claude_text_reply(reply);
+      if (k_cases[i].text) {
+         TEST_ASSERT_EQUAL_STRING(k_cases[i].text, text);
+      } else {
+         TEST_ASSERT_NULL_MESSAGE(text, k_cases[i].reply);
+      }
+      free(text);
+      json_object_put(reply);
+   }
+}
+
 int main(void) {
    char err[256];
    FILE *f = fopen(MODELS_TOML_PATH, "r");
@@ -716,5 +750,6 @@ int main(void) {
    RUN_TEST(test_calls_and_results_are_paired);
    RUN_TEST(test_reasoning_only_turn_and_user_text);
    RUN_TEST(test_reply_text_skips_thinking);
+   RUN_TEST(test_a_text_reply_is_text_alone);
    return UNITY_END();
 }

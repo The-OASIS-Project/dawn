@@ -464,9 +464,8 @@ typedef int (*admin_conversation_callback_t)(const admin_conversation_entry_t *c
  * @brief Conversation query filter.
  */
 typedef struct {
-   int user_id;           /**< Filter by user (0 = all, requires admin) */
-   int limit;             /**< Max entries to return (0 = default 20) */
-   bool include_archived; /**< Include archived conversations */
+   int user_id; /**< Filter by user (0 = all, requires admin) */
+   int limit;   /**< Max entries to return (0 = default 20) */
 } admin_conversation_filter_t;
 
 /**

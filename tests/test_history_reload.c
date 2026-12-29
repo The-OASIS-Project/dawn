@@ -64,6 +64,7 @@
 #include "image_store.h"
 #include "llm/llm_claude_format.h"
 #include "llm/llm_compaction.h"
+#include "llm/llm_compaction_cached.h"
 #include "llm/llm_context.h"
 #include "llm/llm_history_kind.h"
 #include "llm/llm_history_rows.h"
@@ -211,6 +212,11 @@ static void run_tool_exchange(struct json_object *history, const script_t *sc) {
    free(results);
 }
 
+/* No compaction at a turn's end here (llm_interface.c). */
+void llm_turn_compaction_run(struct json_object *conversation_history,
+                             const llm_resolved_config_t *config) {
+   (void)conversation_history, (void)config;
+}
 char *llm_chat_completion_streaming_with_config(struct json_object *conversation_history,
                                                 const char *input_text,
                                                 llm_text_chunk_callback chunk_callback,
@@ -642,6 +648,7 @@ void llm_context_note_compacted(uint32_t session_id, int tokens) {
    (void)session_id, (void)tokens;
 }
 char *llm_context_summarize(struct json_object *to_summarize,
+                            const char *context,
                             int kept_tokens,
                             int window_tokens,
                             const llm_compaction_calibration_t *cal,
@@ -649,10 +656,48 @@ char *llm_context_summarize(struct json_object *to_summarize,
                             const session_llm_config_t *config,
                             const atomic_bool *cancel,
                             llm_compaction_level_t *level_out) {
-   (void)to_summarize, (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag;
+   (void)to_summarize, (void)context, (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag;
    (void)config, (void)cancel;
    *level_out = LLM_COMPACT_NORMAL;
    return s_summary ? strdup(s_summary) : NULL;
+}
+/* No leaf on a cached prompt here (llm_compaction_cached.c). */
+bool llm_compaction_cached_applies(const session_llm_config_t *config) {
+   (void)config;
+   return false;
+}
+bool llm_compaction_cached_request(session_t *session,
+                                   struct json_object *hist,
+                                   int kept_at,
+                                   struct json_object *range,
+                                   const session_llm_config_t *config,
+                                   bool on_turn,
+                                   llm_claude_prebuilt_t *out) {
+   (void)session, (void)hist, (void)kept_at, (void)range, (void)config, (void)on_turn;
+   memset(out, 0, sizeof(*out));
+   return false;
+}
+char *llm_compaction_cached_summary(const llm_claude_prebuilt_t *request,
+                                    int kept_tokens,
+                                    int window_tokens,
+                                    const llm_compaction_calibration_t *cal,
+                                    const char *tag,
+                                    const session_llm_config_t *config,
+                                    bool *over) {
+   (void)request, (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag, (void)config;
+   *over = false;
+   return NULL;
+}
+/* What condensing writes (NULL: it fails). */
+static const char *s_condensed;
+char *llm_context_condense(struct json_object *texts,
+                           const char *context,
+                           const char *tag,
+                           const session_llm_config_t *config,
+                           const llm_compaction_calibration_t *cal,
+                           bool own_model) {
+   (void)texts, (void)context, (void)tag, (void)config, (void)cal, (void)own_model;
+   return s_condensed ? strdup(s_condensed) : NULL;
 }
 uint32_t llm_context_set_usage_session(uint32_t session_id) {
    (void)session_id;
@@ -864,8 +909,7 @@ static struct json_object *reload(int64_t conv) {
    conversation_t c = { 0 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
    struct json_object *h = memory_history_request_context(conv, s_user, c.context_watermark_msg_id,
-                                                          c.compaction_summary, NULL, NULL);
-   conv_free(&c);
+                                                          NULL, NULL);
    TEST_ASSERT_NOT_NULL(h);
    return h;
 }
@@ -936,10 +980,8 @@ static struct json_object *reload_loader(int user_id,
    conversation_t c = { 0 };
    struct json_object *h = NULL;
    if (conv_db_get(conv_id, user_id, &c) == AUTH_DB_SUCCESS) {
-      h = memory_history_request_context(conv_id, user_id, c.context_watermark_msg_id,
-                                         c.compaction_summary, NULL, NULL);
+      h = memory_history_request_context(conv_id, user_id, c.context_watermark_msg_id, NULL, NULL);
    }
-   conv_free(&c);
    return h;
 }
 
@@ -980,6 +1022,7 @@ static void free_session(session_t *x) {
 void setUp(void) {
    s_over = false;
    s_summary = NULL;
+   s_condensed = NULL;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_init(":memory:"));
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_create_user("alice", "h", true));
    auth_user_t u;
@@ -1241,6 +1284,80 @@ static void test_a_compaction_at_the_seam(void) {
    assert_live_is_reload(s_conv, "They talked about Q1 and Q2.");
    run_turn(s_conv, "Q7", (script_t){ .reply = "A7" });
    assert_live_is_reload(s_conv, "A7");
+}
+
+/* Three compactions, each a leaf beside the ones before: with one, two and
+ * three, the history is the request a reload builds. */
+static void test_compactions_add_leaves(void) {
+   static const char *const summaries[] = { "First leaf.", "Second leaf.", "Third leaf." };
+   char q[8], a[8];
+   int turn = 1;
+   for (int k = 0; k < 3; k++) {
+      for (int i = 0; i < 5; i++, turn++) {
+         snprintf(q, sizeof(q), "Q%d", turn);
+         snprintf(a, sizeof(a), "A%d", turn);
+         run_turn(s_conv, q, (script_t){ .reply = a });
+      }
+      s_over = true;
+      s_summary = summaries[k];
+      snprintf(q, sizeof(q), "Q%d", turn);
+      snprintf(a, sizeof(a), "A%d", turn);
+      turn++;
+      run_turn(s_conv, q, (script_t){ .reply = a });
+      s_over = false;
+      s_summary = NULL;
+      for (int j = 0; j <= k; j++) {
+         TEST_ASSERT_NOT_NULL(
+             strstr(json_object_to_json_string(s->conversation_history), summaries[j]));
+      }
+      assert_live_is_reload(s_conv, summaries[k]);
+   }
+}
+
+/* Leaves past the stack's budget (the floor of a 200K window: eight full
+ * ones), the oldest four condensed by the compaction ahead at a turn's end and
+ * applied at the next seam: before and after, every provider is sent the same
+ * request from the live history as from a reload, and the stack is two. */
+static void test_a_condensed_stack_reloads_as_sent(void) {
+   static char bufs[5][15100];
+   char q[8], a[8];
+   int turn = 1;
+   s_condensed = "Condensed.";
+   g_config.llm.compact_soft_threshold = 0.6f;
+   for (int k = 0; k < 5; k++) {
+      for (int i = 0; i < 5; i++, turn++) {
+         snprintf(q, sizeof(q), "Q%d", turn);
+         snprintf(a, sizeof(a), "A%d", turn);
+         run_turn(s_conv, q, (script_t){ .reply = a });
+      }
+      const int n = snprintf(bufs[k], sizeof(bufs[k]), "Leaf%d. ", k + 1);
+      memset(bufs[k] + n, 'x', 15000);
+      bufs[k][n + 15000] = '\0';
+      s_over = true;
+      s_summary = bufs[k];
+      s->compaction.last_at = 0; /* no cooldown between the test's compactions */
+      session_compaction_trigger(s, s->conversation_history, LLM_CLOUD, CLOUD_PROVIDER_CLAUDE,
+                                 MODEL);
+      if (atomic_exchange(&s->compaction.thread_active, false)) {
+         pthread_join(s->compaction.thread_id, NULL);
+      }
+      TEST_ASSERT_EQUAL_INT(COMPACTION_READY, atomic_load(&s->compaction.state));
+      TEST_ASSERT_EQUAL_INT(k == 4 ? 1 : 0, s->compaction.n_condensed);
+      s_over = false;
+      snprintf(q, sizeof(q), "Q%d", turn);
+      snprintf(a, sizeof(a), "A%d", turn++);
+      run_turn(s_conv, q, (script_t){ .reply = a });
+      s_summary = NULL;
+      assert_live_is_reload(s_conv, k == 4 ? "Condensed." : "Leaf");
+   }
+   summary_node_t *stack = NULL;
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(s_conv, &stack, &n));
+   TEST_ASSERT_EQUAL_INT(2, n);
+   TEST_ASSERT_EQUAL_INT(1, stack[0].depth);
+   summary_nodes_free(stack, n);
+   run_turn(s_conv, "Qlast", (script_t){ .reply = "Alast" });
+   assert_live_is_reload(s_conv, "Alast");
 }
 
 /* ---- two sessions on one conversation ---- */
@@ -1864,6 +1981,8 @@ int main(void) {
    RUN_TEST(test_a_tool_result_with_an_image);
    RUN_TEST(test_a_reply_with_a_rendered_visual);
    RUN_TEST(test_a_compaction_at_the_seam);
+   RUN_TEST(test_compactions_add_leaves);
+   RUN_TEST(test_a_condensed_stack_reloads_as_sent);
    RUN_TEST(test_two_sessions_alternate_turns_of_every_kind);
    RUN_TEST(test_two_sessions_share_a_tool_result_image);
    RUN_TEST(test_a_post_deferred_while_a_turn_runs);

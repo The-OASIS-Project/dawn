@@ -121,8 +121,8 @@ int64_t llm_compaction_row_id(struct json_object *msg) {
    return id > 0 ? id : 0;
 }
 
-/* @p msg for the summarizer: its earlier summary left out (the summary is
- * given once, first).  NULL when out of memory. */
+/* @p msg for the summarizer: its summary part left out (the summaries go to
+ * the summarizer on their own, as context).  NULL when out of memory. */
 static struct json_object *input_copy(struct json_object *msg) {
    struct json_object *copy = NULL;
    if (json_object_deep_copy(msg, &copy, NULL) != 0 || !copy) {
@@ -140,23 +140,10 @@ static struct json_object *input_copy(struct json_object *msg) {
    return copy;
 }
 
-struct json_object *llm_compaction_input(struct json_object *history,
-                                         int start_idx,
-                                         int end_idx,
-                                         const char *earlier) {
+struct json_object *llm_compaction_input(struct json_object *history, int start_idx, int end_idx) {
    struct json_object *input = json_object_new_array();
    if (!input) {
       return NULL;
-   }
-   if (earlier) {
-      struct json_object *m = json_object_new_object();
-      if (!m) {
-         json_object_put(input);
-         return NULL;
-      }
-      json_object_object_add(m, "role", json_object_new_string("user"));
-      json_object_object_add(m, "content", json_object_new_string(earlier));
-      json_object_array_add(input, m);
    }
    for (int i = start_idx; i < end_idx; i++) {
       struct json_object *msg = json_object_array_get_idx(history, i);
@@ -169,6 +156,14 @@ struct json_object *llm_compaction_input(struct json_object *history,
       if (!copy) {
          json_object_put(input);
          return NULL;
+      }
+      /* Nothing left once its summary part is out (the summary's own message,
+       * with no question after it): no message to summarize. */
+      struct json_object *content = NULL;
+      if (json_object_object_get_ex(copy, "content", &content) &&
+          json_object_is_type(content, json_type_array) && json_object_array_length(content) == 0) {
+         json_object_put(copy);
+         continue;
       }
       json_object_array_add(input, copy);
    }

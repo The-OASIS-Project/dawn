@@ -124,6 +124,22 @@ void llm_capabilities_load_inline_tools(struct toml_table_t *root);
  */
 bool llm_model_inline_tools(const char *model);
 
+/**
+ * @brief Load models.toml [effort_per_message]: the Anthropic models that take
+ *        an effort-only `role: "system"` message (beta
+ *        mid-conversation-output-config-2026-07-01)
+ *
+ * Called once at startup.  Read-only afterwards.
+ */
+void llm_capabilities_load_effort_per_message(struct toml_table_t *root);
+
+/**
+ * @brief Whether Anthropic @p model takes an effort change partway through a
+ *        conversation (a later reply at another effort, the cached prefix
+ *        kept): its id starts with a models.toml [effort_per_message] prefix
+ */
+bool llm_model_effort_per_message(const char *model);
+
 /** A vendor's per-request image limit (models.toml [max_request_images]). */
 typedef struct {
    int count;     /**< Images one request may carry */
@@ -147,7 +163,8 @@ void llm_capabilities_load_image_limits(struct toml_table_t *root);
 bool llm_capabilities_image_limit(const char *key, llm_image_limit_t *out);
 
 /** Free what llm_capabilities_load_registry(), _load_mid_system(),
- *  _load_inline_tools() and _load_image_limits() loaded. */
+ *  _load_inline_tools(), _load_effort_per_message() and _load_image_limits()
+ *  loaded. */
 void llm_capabilities_free_registry(void);
 
 /**

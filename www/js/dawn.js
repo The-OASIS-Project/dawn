@@ -968,9 +968,6 @@
             case 'save_message_response':
                DawnHistory.handleSaveResponse(msg.payload);
                break;
-            case 'continue_conversation_response':
-               DawnHistory.handleContinueResponse(msg.payload);
-               break;
             case 'set_private_response':
                DawnSettings.handleSetPrivateResponse(msg.payload);
                break;
@@ -2654,35 +2651,6 @@
                }
             });
          }
-      }
-
-      // Event delegation for transcript (handles dynamically added elements)
-      if (DawnElements.transcript) {
-         DawnElements.transcript.addEventListener('click', function (e) {
-            // Handle continuation banner toggle
-            const bannerHeader = e.target.closest('.continuation-header');
-            if (bannerHeader) {
-               e.preventDefault();
-               const content = bannerHeader.parentElement.querySelector('.continuation-content');
-               const toggle = bannerHeader.querySelector('.continuation-toggle');
-               if (content && toggle) {
-                  content.classList.toggle('collapsed');
-                  toggle.textContent = content.classList.contains('collapsed') ? '▼' : '▲';
-               }
-               return;
-            }
-
-            // Handle continuation link (View Continuation button)
-            const continuationLink = e.target.closest('.continuation-link');
-            if (continuationLink) {
-               e.preventDefault();
-               const convId = continuationLink.dataset.convId;
-               if (convId) {
-                  requestLoadConversation(parseInt(convId, 10));
-               }
-               return;
-            }
-         });
       }
 
       // Initialize audio capture module

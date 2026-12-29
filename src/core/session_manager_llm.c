@@ -398,6 +398,11 @@ static char *llm_call_finalize(session_t *session, char *response, llm_call_ctx_
    }
 #endif
 
+   /* The reply is out (the last sentence flushed, the stream ended): the
+    * compaction the turn's end called for, on this thread in the turn's state
+    * (the command context is still the session). */
+   llm_turn_compaction_run(ctx->history, &ctx->resolved_config);
+
    // Clean up context
    llm_call_cleanup(ctx);
 

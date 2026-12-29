@@ -114,7 +114,6 @@ static void test_create_job_ex_records_origin(void) {
    TEST_ASSERT_EQUAL_STRING("claude-haiku-5-5", conv.model);
    TEST_ASSERT_EQUAL_STRING("auto", conv.thinking_mode);
    TEST_ASSERT_EQUAL_STRING("medium", conv.reasoning_effort);
-   conv_free(&conv);
 
    /* The plain wrapper preserves the pre-repurpose value. */
    int64_t plain_job = 0;
@@ -134,7 +133,6 @@ static void test_create_job_ex_records_origin(void) {
    /* No LLM given: none stored (the job follows the default). */
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(null_origin_job, alice_id, &conv));
    TEST_ASSERT_EQUAL_STRING("", conv.llm_type);
-   conv_free(&conv);
 }
 
 /* ── follow-up scan: terminal + unfired only, disappears after fired ───────── */

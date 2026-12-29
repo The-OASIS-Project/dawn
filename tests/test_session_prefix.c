@@ -21,322 +21,10 @@
  * the turn's context goes in front of it, and nothing already there changes.
  */
 
-#define AUTH_DB_INTERNAL_ALLOWED /* the v100 test writes rows as an earlier build stored them */
 
-#include <json-c/json.h>
-#include <pthread.h>
-#include <sqlite3.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#include <unistd.h>
+#include "test_session_fixture.h"
 
-#include "auth/auth_db.h"
-#include "auth/auth_db_conv_prefix.h"
-#include "auth/auth_db_focus_handles.h"
-#include "auth/auth_db_internal.h"
-#include "auth/auth_db_messages.h"
-#include "auth/auth_db_withdraw.h"
-#include "config/dawn_config.h"
-#include "core/focus/focus_handles.h"
-#include "core/prefix_in_force.h"
-#include "core/prefix_tools.h"
-#include "core/session_compaction.h"
-#include "core/session_focus.h"
-#include "core/session_manager.h"
-#include "core/session_prefix.h"
-#include "dawn_error.h"
-#include "llm/llm_compaction.h"
-#include "llm/llm_context.h"
-#include "llm/llm_context_text.h"
-#include "llm/llm_history_kind.h"
-#include "llm/llm_tool_defs.h"
-#include "llm/llm_tool_images.h"
-#include "llm/llm_tool_images_render.h"
-#include "llm/llm_turn_blocks.h"
-#include "memory/memory_history_loader.h"
-#include "test_tmp.h"
-#include "unity.h"
-
-dawn_config_t g_config;
-
-/* ---- stubs for the compaction's runtime (session_compaction.c) ---- */
-static bool s_over;                                     /* the history reaches its threshold */
-static const char *s_summary;                           /* what the summarizer writes */
-static char s_summarized[4096];                         /* what it was given */
-static uint32_t s_usage_session = LLM_USAGE_NO_SESSION; /* whose tokens the call books */
-static uint32_t s_summary_usage_session;                /* ... while summarizing */
-static int s_noted_tokens = -1;                         /* the tracked count after a compaction */
-int llm_context_estimate_tokens(struct json_object *history) {
-   return llm_compaction_estimate_range(history, 0, (int)json_object_array_length(history));
-}
-bool llm_context_over_threshold(uint32_t session_id,
-                                struct json_object *history,
-                                int extra_tokens,
-                                llm_type_t type,
-                                cloud_provider_t provider,
-                                const char *model,
-                                float threshold) {
-   (void)session_id, (void)history, (void)extra_tokens, (void)type, (void)provider;
-   (void)model, (void)threshold;
-   return s_over;
-}
-static int s_rewritten = 0; /* llm_cache_monitor_history_rewritten calls */
-void llm_cache_monitor_history_rewritten(uint32_t session_id) {
-   (void)session_id;
-   s_rewritten++;
-}
-void llm_context_note_compacted(uint32_t session_id, int tokens) {
-   (void)session_id;
-   s_noted_tokens = tokens;
-}
-char *llm_context_summarize(struct json_object *to_summarize,
-                            int kept_tokens,
-                            int window_tokens,
-                            const llm_compaction_calibration_t *cal,
-                            const char *tag,
-                            const session_llm_config_t *config,
-                            const atomic_bool *cancel,
-                            llm_compaction_level_t *level_out) {
-   (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag, (void)config, (void)cancel;
-   snprintf(s_summarized, sizeof(s_summarized), "%s",
-            json_object_to_json_string_ext(to_summarize, JSON_C_TO_STRING_PLAIN));
-   s_summary_usage_session = s_usage_session;
-   *level_out = LLM_COMPACT_NORMAL;
-   /* Neutralized as it is made, as llm_compaction_summarize does. */
-   return s_summary ? llm_context_neutralize(s_summary) : NULL;
-}
-uint32_t llm_context_set_usage_session(uint32_t session_id) {
-   const uint32_t previous = s_usage_session;
-   s_usage_session = session_id;
-   return previous;
-}
-int llm_resolve_config(const session_llm_config_t *session_config,
-                       llm_resolved_config_t *resolved) {
-   (void)session_config;
-   memset(resolved, 0, sizeof(*resolved));
-   resolved->type = LLM_CLOUD;
-   resolved->cloud_provider = CLOUD_PROVIDER_CLAUDE;
-   resolved->model = "m";
-   return 0;
-}
-void session_get_llm_config(session_t *session, session_llm_config_t *config) {
-   (void)session;
-   memset(config, 0, sizeof(*config));
-}
-void session_set_command_context(session_t *session) {
-   (void)session;
-}
-int llm_is_interrupt_requested(void) {
-   return 0;
-}
-void *llm_get_cancel_flag(void) {
-   return NULL;
-}
-int llm_context_get_size(llm_type_t type, cloud_provider_t provider, const char *model) {
-   (void)type, (void)provider, (void)model;
-   return 200000;
-}
-void llm_context_calibration(uint32_t session_id,
-                             llm_type_t type,
-                             cloud_provider_t provider,
-                             const char *model,
-                             llm_compaction_calibration_t *out) {
-   (void)session_id, (void)type, (void)provider, (void)model;
-   memset(out, 0, sizeof(*out));
-}
-/* The images one request may carry (llm_tool_images.c reads models.toml). */
-static llm_image_limit_t s_image_limit = { 600, 24000000 };
-bool llm_tool_images_request_limit(llm_type_t type,
-                                   cloud_provider_t provider,
-                                   const char *model,
-                                   llm_image_limit_t *out) {
-   (void)type, (void)provider, (void)model;
-   *out = s_image_limit;
-   return true;
-}
-float llm_context_hard_threshold(void) {
-   return 0.85f;
-}
-void llm_set_cancel_flag(void *flag) {
-   (void)flag;
-}
-void llm_set_cancel_flag_ex(void *flag, bool honor_global) {
-   (void)flag, (void)honor_global;
-}
-void session_retain(session_t *session) {
-   (void)session;
-}
-void session_release(session_t *session) {
-   (void)session;
-}
-void session_release_ref(session_t *session, struct json_object *obj) {
-   (void)session;
-   json_object_put(obj);
-}
-static int s_compaction_notices;
-void session_compaction_client_notice(session_t *session,
-                                      int64_t conversation_id,
-                                      int tokens_before,
-                                      int tokens_after,
-                                      int messages_summarized,
-                                      const char *summary,
-                                      int level) {
-   (void)session, (void)conversation_id, (void)tokens_before, (void)tokens_after;
-   (void)messages_summarized, (void)summary, (void)level;
-   s_compaction_notices++;
-}
-int text_to_speech(char *text) {
-   (void)text;
-   return 0;
-}
-
-/* ---- stubs for the session runtime ---- */
-static const char *s_notice;
-int session_effective_user_id(session_t *session) {
-   (void)session;
-   return 1;
-}
-char *session_take_new_notices_locked(session_t *session, int viewer_user_id, const tz_t *zone) {
-   (void)session;
-   (void)viewer_user_id;
-   (void)zone;
-   char *out = s_notice ? strdup(s_notice) : NULL;
-   s_notice = NULL; /* told once */
-   return out;
-}
-
-#define FLAGS (JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE)
-
-/* A tool definition (llm_tool_defs.h), as the registry projects one. */
-#define TDEF(name, desc)                                                 \
-   "{\"name\":\"" name "\",\"description\":\"" desc "\",\"parameters\":" \
-   "{\"type\":\"object\",\"properties\":{}}}"
-#define WEATHER_DEFS "[" TDEF("weather", "Weather") "]"
-
-static session_t *s;
-
-/* No turn runs on another thread here: a reference is let go at once. */
-void session_release_ref_locked(session_t *session, struct json_object *obj) {
-   (void)session;
-   json_object_put(obj);
-}
-
-/* No turn reads the test's history on another thread unless a test says so. */
-static bool s_turn_elsewhere;
-bool session_turn_reads_elsewhere_locked(const session_t *session) {
-   (void)session;
-   return s_turn_elsewhere;
-}
-
-/* The session's own handle table (core/focus/focus_handles.c): one item a
- * test may give a handle in a history no conversation stored yet. */
-static const char *s_table_item;
 static char s_table_ids_storage[32];
-static int s_table_handle;
-int focus_handles_withdrawn_locked(const session_t *session,
-                                   int64_t conv_id,
-                                   const char *const *item_ids,
-                                   int n_ids,
-                                   int *out,
-                                   int cap) {
-   (void)session;
-   for (int i = 0; s_table_item && conv_id == 0 && cap > 0 && i < n_ids; i++) {
-      if (strcmp(item_ids[i], s_table_item) == 0) {
-         out[0] = s_table_handle;
-         return 1;
-      }
-   }
-   return 0;
-}
-
-/* The one session, the user's; no jobs. */
-void session_manager_for_each_session_any(void (*fn)(session_t *session, void *ctx), void *ctx) {
-   fn(s, ctx);
-}
-void job_manager_for_each_session(void (*fn)(session_t *session, void *ctx), void *ctx) {
-   (void)fn;
-   (void)ctx;
-}
-
-/* What the panel was told at the last seam (session_focus_client_notice). */
-#define PANEL_STATES_MAX 8
-static int s_panel_states[PANEL_STATES_MAX];
-/* The session's handle table: its conversation's (none saved yet). */
-static focus_handles_t s_table;
-static int s_panel_n = -1;
-/* The item ids the history shows, as the panel and the push were last told. */
-static char s_panel_items[256];
-static char s_pushed_items[256];
-static int64_t s_pushed_conv;
-static int s_pushed;
-/* Whether the session has a client connected to tell. */
-static bool s_client_live;
-
-bool session_focus_items_client_notice(session_t *session,
-                                       int64_t conv_id,
-                                       struct json_object *context_items) {
-   (void)session;
-   if (!s_client_live) {
-      return false;
-   }
-   s_pushed++;
-   s_pushed_conv = conv_id;
-   snprintf(s_pushed_items, sizeof(s_pushed_items), "%s",
-            json_object_to_json_string_ext(context_items, JSON_C_TO_STRING_PLAIN));
-   return true;
-}
-
-void setUp(void) {
-   s = calloc(1, sizeof(*s));
-   s->type = SESSION_TYPE_WEBUI; /* saves turn by turn (a voice surface saves whole) */
-   pthread_mutex_init(&s->history_mutex, NULL);
-   s->conversation_history = json_object_new_array();
-   s_notice = NULL;
-   s_turn_elsewhere = false;
-   s_table_item = NULL;
-   s_over = false;
-   s_summary = NULL;
-   s_summarized[0] = '\0';
-   s_noted_tokens = -1;
-   s_rewritten = 0;
-   s_compaction_notices = 0;
-   s_panel_n = -1;
-   s_panel_items[0] = '\0';
-   s_pushed_items[0] = '\0';
-   s_pushed_conv = 0;
-   s_pushed = 0;
-   s_client_live = true;
-   memset(s_panel_states, 0, sizeof(s_panel_states));
-   memset(&s_table, 0, sizeof(s_table));
-   s->focus_handles = &s_table;
-}
-
-void tearDown(void) {
-   s->focus_handles = NULL;
-   free(s->citation.prior);
-   session_compaction_teardown(s);
-   session_prefix_turn_free(s->prefix_turn);
-   json_object_put(s->withdraw_pending);
-   json_object_put(s->conversation_history);
-   pthread_mutex_destroy(&s->history_mutex);
-   free(s);
-}
-
-static void add(const char *role, const char *content) {
-   struct json_object *m = json_object_new_object();
-   json_object_object_add(m, "role", json_object_new_string(role));
-   json_object_object_add(m, "content", json_object_new_string(content));
-   json_object_array_add(s->conversation_history, m);
-}
-
-static struct json_object *at(int i) {
-   return json_object_array_get_idx(s->conversation_history, i);
-}
-
-static int count(void) {
-   return (int)json_object_array_length(s->conversation_history);
-}
 
 static char *copy_of(const char *text) {
    return text ? strdup(text) : NULL;
@@ -354,16 +42,6 @@ static composed_prompt_t prompt(const char *stable,
       TEST_ASSERT_EQUAL_INT(0, prompt_sections_add(&cp, "rules", "your operating rules", stable));
       cp.stable_prefix = prompt_sections_join(&cp);
    }
-   return cp;
-}
-
-/* A prompt of three sections. */
-static composed_prompt_t sectioned(const char *persona, const char *rules, const char *user) {
-   composed_prompt_t cp = { .directives = strdup("") };
-   TEST_ASSERT_EQUAL_INT(0, prompt_sections_add(&cp, "persona", "your persona", persona));
-   TEST_ASSERT_EQUAL_INT(0, prompt_sections_add(&cp, "rules", "your operating rules", rules));
-   TEST_ASSERT_EQUAL_INT(0, prompt_sections_add(&cp, "user_context", "the user's context", user));
-   cp.stable_prefix = prompt_sections_join(&cp);
    return cp;
 }
 
@@ -582,7 +260,6 @@ static void test_an_envelope_gets_its_context_apart(void) {
 
 /* ---- saving a turn with its conversation (real auth_db) ---- */
 
-static char TEST_DB[TEST_TMP_PATH_MAX];
 
 typedef struct {
    int count;
@@ -602,35 +279,6 @@ static int collect_saved(const conversation_llm_row_t *row, void *ctx) {
    return 0;
 }
 
-static int s_user;
-
-static int64_t db_open_conv(void) {
-   unlink(TEST_DB);
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_init(TEST_DB));
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_create_user("alice", "h", true));
-   auth_user_t u;
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_get_user("alice", &u));
-   s_user = u.id;
-   int64_t conv = 0;
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create(s_user, "c", &conv));
-   return conv;
-}
-
-static void db_close(void) {
-   auth_db_shutdown();
-   unlink(TEST_DB);
-}
-
-/* Save the history message at @p index as a question row, as a surface does
- * (write, stamp, tell the seam). */
-static int64_t save_question(int64_t conv, int index) {
-   int64_t qid = 0;
-   const conv_message_row_t q = { .role = "user", .content = llm_history_question_text(at(index)) };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_add_row(conv, s_user, &q, &qid));
-   json_object_object_add(at(index), "id", json_object_new_int64(qid));
-   session_prefix_question_saved(s, conv, s_user, qid);
-   return qid;
-}
 
 static void check_saved_turn(int64_t conv, int64_t qid) {
    saved_t rows = { 0 };
@@ -925,35 +573,6 @@ static void test_an_unsaved_history_withdraws_by_its_table(void) {
 
 /* ---- compaction at the seam (session_compaction.h) ---- */
 
-/* One turn as a surface runs it: the question saved, the prompt applied, the
- * answer saved. */
-static void run_turn(int64_t conv, const char *q, const char *a, const char *persona) {
-   add("user", q);
-   save_question(conv, count() - 1);
-   composed_prompt_t cp = sectioned(persona, "R", "U");
-   session_prefix_apply_turn(s, &cp, NULL);
-   composed_prompt_free(&cp);
-   add("assistant", a);
-   int64_t id = 0;
-   const conv_message_row_t row = { .role = "assistant", .content = a };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_add_row(conv, s_user, &row, &id));
-   json_object_object_add(at(count() - 1), "id", json_object_new_int64(id));
-}
-
-/* What a provider is sent: the history without DAWN's keys or row ids. */
-static char *wire_of(struct json_object *hist) {
-   struct json_object *copy = llm_history_wire_copy(hist);
-   TEST_ASSERT_NOT_NULL(copy);
-   struct json_object *deep = NULL;
-   TEST_ASSERT_EQUAL_INT(0, json_object_deep_copy(copy, &deep, NULL));
-   json_object_put(copy);
-   for (size_t i = 0; i < json_object_array_length(deep); i++) {
-      json_object_object_del(json_object_array_get_idx(deep, i), "id");
-   }
-   char *out = strdup(json_object_to_json_string_ext(deep, FLAGS));
-   json_object_put(deep);
-   return out;
-}
 
 static int kind_count(message_kind_t kind) {
    int n = 0;
@@ -1010,21 +629,28 @@ static void test_a_compaction_applies_at_the_seam_and_reloads_the_same(void) {
    TEST_ASSERT_EQUAL_INT(1, s_rewritten);          /* the next call's cache state: rewritten */
    TEST_ASSERT_EQUAL_INT(1, s_compaction_notices); /* the client's marker */
 
-   /* Saved with the turn: the summary, its node, the watermark. */
+   /* Saved with the turn: the summary as its node, labelled as it was sent
+    * (the rows it covers), and the watermark. */
    conversation_t c = { 0 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
-   TEST_ASSERT_EQUAL_STRING("They talked about Q1 and Q2.", c.compaction_summary);
    const int64_t watermark = c.context_watermark_msg_id;
    TEST_ASSERT_TRUE(watermark > 0);
    summary_node_t node = { 0 };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &node));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &node));
    TEST_ASSERT_EQUAL_INT64(watermark, node.msg_id_end);
+   TEST_ASSERT_EQUAL_INT64(0, node.superseded_by);
+   char label[64];
+   snprintf(label, sizeof(label), "[Summary \xC2\xB7 messages %lld-", (long long)node.msg_id_start);
+   TEST_ASSERT_EQUAL_INT(0, strncmp(node.summary_text, label, strlen(label)));
+   TEST_ASSERT_NOT_NULL(strstr(node.summary_text, "]\nThey talked about Q1 and Q2."));
+   const char *sent = json_object_get_string(
+       json_object_object_get(json_object_array_get_idx(parts, 0), "text"));
+   TEST_ASSERT_NOT_NULL(strstr(sent, node.summary_text)); /* what was sent */
    summary_node_free(&node);
 
    /* A reload is what was sent. */
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, watermark,
-                                                                 c.compaction_summary, NULL, NULL);
-   conv_free(&c);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, watermark, NULL,
+                                                                 NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    char *live = wire_of(s->conversation_history);
    char *again = wire_of(reloaded);
@@ -1060,20 +686,21 @@ static void test_a_summary_is_stored_as_sent(void) {
 
    conversation_t c = { 0 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
-   TEST_ASSERT_NOT_NULL(c.compaction_summary);
-   TEST_ASSERT_NULL(strstr(c.compaction_summary, "[M3 "));
+   summary_node_t node = { 0 };
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &node));
+   TEST_ASSERT_NULL(strstr(node.summary_text, "[M3 "));
+   summary_node_free(&node);
    char *live = wire_of(s->conversation_history);
    TEST_ASSERT_NOT_NULL(strstr(json_object_to_json_string(s->conversation_history),
                                "(quoted M3 memory_fact] The dog is Fred."));
    struct json_object *reloaded = memory_history_request_context(conv, s_user,
-                                                                 c.context_watermark_msg_id,
-                                                                 c.compaction_summary, NULL, NULL);
+                                                                 c.context_watermark_msg_id, NULL,
+                                                                 NULL);
    char *again = wire_of(reloaded);
    TEST_ASSERT_EQUAL_STRING(live, again);
    free(live);
    free(again);
    json_object_put(reloaded);
-   conv_free(&c);
    db_close();
 
    /* Rendered verbatim: text stored under other rules is sent as it was
@@ -1087,6 +714,21 @@ static void test_a_summary_is_stored_as_sent(void) {
  * leave alone renders as it did, untouched; one they change is stored as it
  * will now be sent, with a declared boundary (the reasoning floor raised to
  * the conversation's newest row), never a silent re-render. */
+/* Conversation @p id's stored compaction_summary column (caller frees). */
+static char *stored_summary(int64_t id) {
+   sqlite3_stmt *st = NULL;
+   TEST_ASSERT_EQUAL_INT(
+       SQLITE_OK,
+       sqlite3_prepare_v2(s_db.db, "SELECT compaction_summary FROM conversations WHERE id = ?", -1,
+                          &st, NULL));
+   sqlite3_bind_int64(st, 1, id);
+   TEST_ASSERT_EQUAL_INT(SQLITE_ROW, sqlite3_step(st));
+   const char *text = (const char *)sqlite3_column_text(st, 0);
+   char *copy = strdup(text ? text : "");
+   sqlite3_finalize(st);
+   return copy;
+}
+
 static void test_older_summaries_are_restored_once(void) {
    const int64_t conv = db_open_conv();
    int64_t plain = 0;
@@ -1115,27 +757,26 @@ static void test_older_summaries_are_restored_once(void) {
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_migrations_v100(s_db.db));
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_migrations_v100(s_db.db)); /* once */
 
-   conversation_t c = { 0 };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
-   TEST_ASSERT_NOT_NULL(strstr(c.compaction_summary, "(quoted M3 memory_fact]"));
-   conv_free(&c);
+   char *stored = stored_summary(conv);
+   TEST_ASSERT_NOT_NULL(strstr(stored, "(quoted M3 memory_fact]"));
+   free(stored);
    conv_prefix_t p;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_prefix_get(conv, s_user, &p));
    TEST_ASSERT_EQUAL_INT64_MESSAGE(last, p.reasoning_floor_msg_id, "a declared boundary");
    conv_prefix_free(&p);
 
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(plain, s_user, &c));
-   char *after_plain = llm_history_summary_text(c.compaction_summary, NULL);
+   stored = stored_summary(plain);
+   char *after_plain = llm_history_summary_text(stored, NULL);
+   free(stored);
    TEST_ASSERT_EQUAL_STRING_MESSAGE(before_plain, after_plain, "renders exactly as it did");
-   conv_free(&c);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_prefix_get(plain, s_user, &p));
    TEST_ASSERT_EQUAL_INT64(0, p.reasoning_floor_msg_id);
    conv_prefix_free(&p);
 
    /* Never sent (no watermark): stored as it would be, no boundary. */
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(unsent, s_user, &c));
-   TEST_ASSERT_EQUAL_STRING("(quoted M4 document_chunk] shown nowhere", c.compaction_summary);
-   conv_free(&c);
+   stored = stored_summary(unsent);
+   TEST_ASSERT_EQUAL_STRING("(quoted M4 document_chunk] shown nowhere", stored);
+   free(stored);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_prefix_get(unsent, s_user, &p));
    TEST_ASSERT_EQUAL_INT64(0, p.reasoning_floor_msg_id);
    conv_prefix_free(&p);
@@ -1204,14 +845,6 @@ static void test_a_stale_summary_is_dropped(void) {
    db_close();
 }
 
-/* A message saved as its own row, as a history stored before prefixes were. */
-static void add_saved(int64_t conv, const char *role, const char *content) {
-   add(role, content);
-   int64_t id = 0;
-   const conv_message_row_t row = { .role = role, .content = content };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_add_row(conv, s_user, &row, &id));
-   json_object_object_add(at(count() - 1), "id", json_object_new_int64(id));
-}
 
 /* A summary made before the seam that freezes the history (a conversation
  * stored before prefixes, reopened past its window) is applied at that seam:
@@ -1262,14 +895,17 @@ static void test_a_closed_or_reset_session_keeps_no_summary(void) {
    session_compaction_prepare(s, 0);
    TEST_ASSERT_EQUAL_INT(COMPACTION_READY, atomic_load(&s->compaction.state));
    s->compaction.voice_removed = json_object_new_array();
-   s->compaction.voice_summary = strdup("S");
+   s->compaction.voice_nodes = calloc(1, sizeof(*s->compaction.voice_nodes));
+   s->compaction.voice_nodes[0].summary = strdup("S");
+   s->compaction.voice_node_count = 1;
    pthread_mutex_lock(&s->history_mutex);
    session_compaction_reset_locked(s);
    pthread_mutex_unlock(&s->history_mutex);
    TEST_ASSERT_EQUAL_INT(COMPACTION_IDLE, atomic_load(&s->compaction.state));
    TEST_ASSERT_NULL(s->compaction.hist);
    TEST_ASSERT_NULL(s->compaction.voice_removed);
-   TEST_ASSERT_NULL(s->compaction.voice_summary);
+   TEST_ASSERT_NULL(s->compaction.voice_nodes);
+   TEST_ASSERT_EQUAL_INT(0, s->compaction.voice_node_count);
 
    session_compaction_teardown(s);
    s_summarized[0] = '\0';
@@ -1476,7 +1112,7 @@ static void test_a_reload_sends_no_duplicates(void) {
    item_turn(conv, "Q1", "The dog is Ash.");
    item_turn(conv, "Q2", "The dog is Ash.");
    TEST_ASSERT_NULL(s->prefix_turn); /* both saved */
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    char *live = wire_of(s->conversation_history);
    char *again = wire_of(reloaded);
@@ -1836,14 +1472,14 @@ static void test_a_switch_summarizes_again(void) {
    s_over = true;
    s_summary = "For the old model.";
    session_compaction_prepare(s, 0);
-   TEST_ASSERT_EQUAL_STRING("For the old model.", s->compaction.summary);
+   TEST_ASSERT_NOT_NULL(strstr(s->compaction.summary, "]\nFor the old model."));
 
    session_llm_config_t from = { 0 };
    session_compaction_note_switch(s, &from);
    s_summary = "For the new model.";
    session_compaction_prepare(s, 0);
    TEST_ASSERT_EQUAL_INT(COMPACTION_READY, atomic_load(&s->compaction.state));
-   TEST_ASSERT_EQUAL_STRING("For the new model.", s->compaction.summary);
+   TEST_ASSERT_NOT_NULL(strstr(s->compaction.summary, "]\nFor the new model."));
    TEST_ASSERT_FALSE(atomic_load(&s->compaction.switched));
    db_close();
 }
@@ -2027,7 +1663,7 @@ static void test_tool_changes_reload_as_sent(void) {
    run_tool_turn(conv, "Q2", "A2", big, true);
    TEST_ASSERT_EQUAL_INT(1, kind_count(MESSAGE_KIND_TOOL_CHANGE));
 
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    char *live = wire_of(s->conversation_history);
    char *again = wire_of(reloaded);
@@ -2088,7 +1724,7 @@ static void test_a_rejected_beta_folds_after_a_restart(void) {
    session_prefix_inline_tools_rejected(s);
    TEST_ASSERT_EQUAL_STRING("a,b", request_names(s->conversation_history, true));
 
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    TEST_ASSERT_TRUE(llm_tool_defs_inline_rejected(reloaded));
    TEST_ASSERT_EQUAL_STRING("a,b", request_names(reloaded, true));
@@ -2199,7 +1835,7 @@ static void test_a_target_that_stops_taking_inline_folds_once(void) {
    TEST_ASSERT_TRUE(reasoning_kept());
 
    /* Reloaded (a restart), it renders as the live one does. */
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    TEST_ASSERT_TRUE(llm_tool_defs_inline_rejected(reloaded));
    TEST_ASSERT_EQUAL_STRING("a,b", request_names(reloaded, true));
@@ -2214,7 +1850,7 @@ static void test_stored_inline_changes_render_the_same_after_a_restart(void) {
    atomic_store(&s->history_conversation_id, conv);
    run_tool_turn(conv, "Q1", "A1", "[" TDEF("a", "A") "]", true);
    run_tool_turn(conv, "Q2", "A2", "[" TDEF("a", "A") "," TDEF("b", "B") "]", true);
-   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL, NULL);
+   struct json_object *reloaded = memory_history_request_context(conv, s_user, 0, NULL, NULL);
    TEST_ASSERT_NOT_NULL(reloaded);
    TEST_ASSERT_FALSE(llm_tool_defs_inline_rejected(reloaded));
    TEST_ASSERT_EQUAL_STRING(request_names(s->conversation_history, true),

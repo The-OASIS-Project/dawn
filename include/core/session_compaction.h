@@ -22,15 +22,32 @@
  * - When a turn ends and the history nears its window, the range to summarize
  *   is copied under the lock and summarized in the background.  The worker
  *   never touches the history or the database.
+ * - Each summary is a leaf of its own range: the conversation's summaries so
+ *   far are its context, never restated, and it is added beside them (the
+ *   stack a summary part keeps, LLM_HISTORY_SUMMARY_ENTRIES_KEY).  When that
+ *   puts the stack over its budget, the background runner condenses it
+ *   (llm_compaction_condense); a condensing that fails leaves the stack over
+ *   budget until the next compaction, and the leaf applies all the same.
  * - When the next turn begins (session_prefix_apply_turn), a ready summary is
- *   applied if its range is still where it was: the range goes, the summary
- *   rides in front of the first kept question, every turn's reasoning is left
- *   behind (a declared boundary), and what is in force is worked out again
- *   from what the history still shows.  The turn's record saves the summary,
- *   its node and the watermark with its rows, in one transaction.
+ *   applied if its range is still where it was: the range goes, the stack with
+ *   the new leaf rides in front of the first kept question, every turn's
+ *   reasoning is left behind (a declared boundary), and what is in force is
+ *   worked out again from what the history still shows; the nodes it
+ *   condensed take their children's place.  The turn's record saves the
+ *   summary (labelled when it was made) as its node, the condensed nodes with
+ *   their children's links, and the watermark, with its rows, in one
+ *   transaction.
+ * - An entry's last row is its node's msg_id_end: the watermark (its last
+ *   row, raised over the rows of the tool exchanges it summarized), worked
+ *   out when the summary is made, so live and reloaded stacks condense and
+ *   label alike.
  * - A turn that would reach the hard threshold with none ready summarizes
  *   first (session_compaction_prepare), on the turn's own thread, the lock not
- *   held during the call.
+ *   held during the call: its leaf alone, no condensing (the user waits on
+ *   it; the next compaction in the background condenses the stack).  One
+ *   already running in the background is waited for, its condensing included
+ *   (leaf and condensed nodes are ready together).  A background job, which
+ *   never compacts ahead, condenses there too.
  *
  * What a summary reads is its runner's own copy; the session holds only the
  * range's refs and the result, so a teardown never frees what is being read.
@@ -56,24 +73,40 @@ extern "C" {
 struct json_object;
 
 /** What an applied compaction leaves the turn's record to save. */
-typedef struct {
-   char *summary;                  /**< heap */
-   int level;                      /**< llm_compaction_level_t */
-   int64_t first_id;               /**< first summarized row */
-   int64_t last_id;                /**< last summarized row (before tail rows) */
-   int64_t kept_first_id;          /**< first kept row, 0 when unsaved */
-   struct json_object *tail_calls; /**< summarized tool calls' ids, for rows past last_id */
+typedef struct session_compaction_commit {
+   char *summary;      /**< heap */
+   int level;          /**< llm_compaction_level_t */
+   int64_t first_id;   /**< first summarized row */
+   int64_t span_start; /**< first row its text covers (its label's start); 0: none */
+   int64_t last_id;    /**< last summarized row (before tail rows) */
+   int64_t watermark;  /**< its node's last row: last_id, over tail rows */
    /** The definitions the summarized tool changes held, merged by name in
     *  order (prefix_tools_apply appends again what is no longer in force);
     *  NULL when it summarized none */
    struct json_object *removed_tools;
+   /** The nodes the stack was condensed into, oldest first, each over the
+    *  stack's nodes in its range (heap; freed with it) */
+   struct llm_condensed *condensed;
+   int n_condensed;
    int count;         /**< messages summarized */
    int tokens_before; /**< the history's estimate before and after */
    int tokens_after;
+   /** Earlier compactions the same record saves (their questions weren't
+    *  saved), each a node of its own (heap; freed with it); NULL: none */
+   struct session_compaction_commit *older;
 } session_compaction_commit_t;
 
 /** Free what @p c holds and zero it. */
 void session_compaction_commit_free(session_compaction_commit_t *c);
+
+/**
+ * @brief An unsaved compaction @p older and the newer @p into, saved by one
+ *        turn record: @p older joins @p into's list (session_compaction_commit_t
+ *        .older), so each leaf is saved as a node of its own, as the live stack
+ *        holds it.  @p older is zeroed.
+ */
+void session_compaction_commit_merge(session_compaction_commit_t *into,
+                                     session_compaction_commit_t *older);
 
 /**
  * @brief A turn ended: summarize ahead, in the background, when @p hist (the
@@ -91,9 +124,12 @@ void session_compaction_trigger(session_t *session,
 /**
  * @brief A turn is about to be applied: when the history it will run on, with
  *        @p extra_tokens the turn adds, reaches the hard threshold and no
- *        summary is ready, make one now (a running one is waited for)
+ *        summary is ready, make one now (a running one is waited for,
+ *        with its condensing)
  *
- * The lock is not held during the summarizer's call.  A failure falls to the
+ * Made now, it is the leaf alone, except for a session that never compacts
+ * ahead (a background job), which condenses its stack here.  The lock is not
+ * held during the summarizer's call.  A failure falls to the
  * mechanical summary; only a cancel leaves the history as it is.
  */
 void session_compaction_prepare(session_t *session, int extra_tokens);
@@ -155,13 +191,12 @@ void session_compaction_drop_locked(session_t *session);
 void session_compaction_reset_locked(session_t *session);
 
 /**
- * @brief The watermark of @p c in conversation @p conv_id: its last row,
- *        raised over the rows of the tool exchanges it summarized (matched by
- *        call id, never by position).  Not under history_mutex.
+ * @brief Session @p session runs a model of @p window tokens: below
+ *        LLM_COMPACTION_MIN_WINDOW it warns, once per session (nothing is
+ *        refused)
+ * @return true when it warned
  */
-int64_t session_compaction_watermark(int64_t conv_id,
-                                     int user_id,
-                                     const session_compaction_commit_t *c);
+bool session_compaction_note_window(session_t *session, int window);
 
 /**
  * @brief A turn switched the session's model from @p from: the next turn's

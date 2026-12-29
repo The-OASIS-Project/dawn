@@ -80,6 +80,7 @@ static const char *const s_kind_names[LLM_CALL_KIND_COUNT] = {
    [LLM_CALL_RESEARCH] = "research",
    [LLM_CALL_EXTRACTION] = "extraction",
    [LLM_CALL_COMPACTION] = "compaction",
+   [LLM_CALL_COMPACTION_CACHED] = "compact_cached",
    [LLM_CALL_BRIEFING] = "briefing",
    [LLM_CALL_OBSERVE] = "observe",
    [LLM_CALL_SUMMARIZER] = "summarizer",
@@ -111,14 +112,7 @@ static __thread bool t_local_mic = false;
 /* What the calling thread's calls used since llm_cache_monitor_take_usage. */
 static __thread int t_used_prompt;
 static __thread int t_used_output;
-static __thread struct {
-   bool valid;
-   llm_cache_prefix_t prefix;
-   char model[LLM_CACHE_MODEL_MAX];
-   char thinking[LLM_CACHE_THINKING_MAX];
-   bool images;
-   uint64_t sent_ms; /* when it was sent: a cache's life runs from the request */
-} t_note;
+static __thread llm_cache_note_t t_note;
 
 /* The previous conversation call per cache key, for the expected read. */
 typedef struct {
@@ -212,7 +206,10 @@ session_t *llm_cache_monitor_conversation_session(void) {
 
 bool llm_cache_monitor_one_off_call(void) {
    /* A compaction's summary; memory extraction and its backfilled summaries:
-    * each request is built for one conversation or batch and sent once. */
+    * each request is built for one conversation or batch and sent once.  A
+    * leaf made on the conversation's own request (LLM_CALL_COMPACTION_CACHED)
+    * is the next request, breakpoint and all, built untagged on the turn's
+    * thread. */
    return t_kind == LLM_CALL_COMPACTION || t_kind == LLM_CALL_EXTRACTION;
 }
 
@@ -368,35 +365,43 @@ static uint64_t now_ms(void) {
    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-void llm_cache_monitor_note_request(struct json_object *request) {
-   t_note.valid = false;
-   if (!request) {
-      return;
-   }
+void llm_cache_monitor_note_of(struct json_object *request, llm_cache_note_t *note) {
    struct json_object *v = NULL;
-   t_note.model[0] = '\0';
+   note->model[0] = '\0';
    if (json_object_object_get_ex(request, "model", &v)) {
-      safe_strscpy(t_note.model, json_object_get_string(v));
+      safe_strscpy(note->model, json_object_get_string(v));
    }
    /* The tools and the tool_choice: a changed tool_choice (the tool loop's forced
     * final answer) invalidates Anthropic's message cache too. */
-   t_note.prefix.tools = 0;
+   note->prefix.tools = 0;
    if (json_object_object_get_ex(request, "tools", &v)) {
-      t_note.prefix.tools = fnv1a(FNV_OFFSET,
-                                  json_object_to_json_string_ext(v, JSON_C_TO_STRING_PLAIN));
+      note->prefix.tools = fnv1a(FNV_OFFSET,
+                                 json_object_to_json_string_ext(v, JSON_C_TO_STRING_PLAIN));
    }
    if (json_object_object_get_ex(request, "tool_choice", &v)) {
-      t_note.prefix.tools = fnv1a(t_note.prefix.tools ? t_note.prefix.tools : FNV_OFFSET,
-                                  json_object_to_json_string_ext(v, JSON_C_TO_STRING_PLAIN));
+      note->prefix.tools = fnv1a(note->prefix.tools ? note->prefix.tools : FNV_OFFSET,
+                                 json_object_to_json_string_ext(v, JSON_C_TO_STRING_PLAIN));
    }
-   t_note.prefix.system = fnv1a(FNV_OFFSET, stable_system_text(request));
-   t_note.prefix.model = fnv1a(FNV_OFFSET, t_note.model);
-   thinking_text(request, t_note.thinking, sizeof(t_note.thinking));
-   t_note.prefix.thinking = fnv1a(FNV_OFFSET, t_note.thinking);
-   t_note.images = newest_message_has_image(request);
-   t_note.prefix.has_images = any_message_has_image(request);
+   note->prefix.system = fnv1a(FNV_OFFSET, stable_system_text(request));
+   note->prefix.model = fnv1a(FNV_OFFSET, note->model);
+   thinking_text(request, note->thinking, sizeof(note->thinking));
+   note->prefix.thinking = fnv1a(FNV_OFFSET, note->thinking);
+   note->images = newest_message_has_image(request);
+   note->prefix.has_images = any_message_has_image(request);
+   note->sent_ms = now_ms();
+   note->valid = true;
+}
+
+void llm_cache_monitor_note_request(struct json_object *request) {
+   t_note.valid = false;
+   if (request) {
+      llm_cache_monitor_note_of(request, &t_note);
+   }
+}
+
+void llm_cache_monitor_note_set(const llm_cache_note_t *note) {
+   t_note = *note;
    t_note.sent_ms = now_ms();
-   t_note.valid = true;
 }
 
 bool llm_cache_monitor_noted(llm_cache_prefix_t *prefix, const char **model) {
@@ -517,6 +522,35 @@ int llm_cache_monitor_expected_read_at(uint32_t session_id,
    snprintf(slot->message_id, sizeof(slot->message_id), "%s", message_id ? message_id : "");
    pthread_mutex_unlock(&s_keys_mutex);
    return expected;
+}
+
+bool llm_cache_monitor_warm_at(uint32_t session_id,
+                               int64_t conversation_id,
+                               const llm_cache_prefix_t *prefix,
+                               int ttl_ms,
+                               uint64_t now) {
+   bool warm = false;
+   pthread_mutex_lock(&s_keys_mutex);
+   for (int i = 0; i < CACHE_KEYS_MAX; i++) {
+      const cache_key_state_t *k = &s_keys[i];
+      if (k->in_use && k->session_id == session_id && k->conversation_id == conversation_id) {
+         warm = !k->rewritten && k->cached_after > 0 && now >= k->last_ms &&
+                now - k->last_ms < (uint64_t)ttl_ms &&
+                (!prefix || prefix_change(&k->prefix, prefix) == LLM_CACHE_WARM);
+         break;
+      }
+   }
+   pthread_mutex_unlock(&s_keys_mutex);
+   return warm;
+}
+
+bool llm_cache_monitor_warm(uint32_t session_id,
+                            int64_t conversation_id,
+                            const llm_cache_note_t *note) {
+   /* A conversation's calls are tracked on a cloud cache (classify): Anthropic's. */
+   return llm_cache_monitor_warm_at(session_id, conversation_id, note ? &note->prefix : NULL,
+                                    llm_cache_monitor_ttl_ms(LLM_CLOUD, CLOUD_PROVIDER_CLAUDE),
+                                    now_ms());
 }
 
 void llm_cache_monitor_history_rewritten(uint32_t session_id) {
@@ -827,6 +861,17 @@ void llm_cache_monitor_record(uint32_t session_id,
                       (long long)rec.conversation_id, rec.read, rec.expected, rec.prompt,
                       (double)rec.gap_ms / 1000.0, rec.miss_reason[0] ? rec.miss_reason : "-");
       }
+   }
+   /* A leaf on the conversation's own request is sent only while its cache is
+    * warm, and reads all of it but the instruction: reading less is a byte
+    * the warm check couldn't see (a message rendered differently). */
+   if (rec.kind == LLM_CALL_COMPACTION_CACHED &&
+       llm_cache_monitor_warm_miss(rec.prompt, rec.read, rec.write, rec.prompt)) {
+      OLOG_WARNING("LLM cache: a summary on the conversation's request read %d of its %d prompt "
+                   "tokens from the cache, model=%s miss=%s: its request differs from what the "
+                   "conversation sent",
+                   rec.read, rec.prompt, rec.model[0] ? rec.model : "?",
+                   rec.miss_reason[0] ? rec.miss_reason : "-");
    }
    const int coverage = rec.prompt > 0 ? (int)((int64_t)rec.read * 100 / rec.prompt) : 0;
    char expected_str[24] = "n/a";

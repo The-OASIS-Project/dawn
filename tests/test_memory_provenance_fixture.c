@@ -57,6 +57,7 @@ static const char *DDL =
    "  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),"
    "  message_count INTEGER DEFAULT 0,"
    "  is_archived INTEGER DEFAULT 0,"
+   "  continued_from INTEGER DEFAULT NULL," /* v7: a forget walks it */
    "  last_extracted_msg_count INTEGER DEFAULT 0,"
    "  last_extracted_msg_id    INTEGER NOT NULL DEFAULT 0,"
    "  extraction_attempts INTEGER DEFAULT 0,"

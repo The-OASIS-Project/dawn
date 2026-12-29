@@ -529,7 +529,7 @@
          // Update history list if visible
          if (typeof DawnHistory !== 'undefined' && DawnHistory.updateConversationPrivacy) {
             DawnHistory.updateConversationPrivacy(payload.conversation_id, payload.is_private);
-            // Conversations continuing this one went private with it.
+            // Conversations split from this one before June 2026 went private with it.
             (payload.also_private || []).forEach((id) =>
                DawnHistory.updateConversationPrivacy(id, true)
             );

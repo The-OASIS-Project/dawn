@@ -114,9 +114,9 @@ static void test_drops(void) {
    e = entry(1, 12);
    extraction_queue_push(&e);
 
-   /* Another user's id in the list drops nothing of theirs. */
-   const int64_t ids[] = { 11, 110 };
-   extraction_queue_drop_conversations(1, ids, 2);
+   /* Only that user's entries for it: another user's conversation stays. */
+   extraction_queue_drop_conversation(1, 11);
+   extraction_queue_drop_conversation(1, 110);
    TEST_ASSERT_EQUAL_INT(3, extraction_queue_count());
 
    extraction_queue_drop_user(1);

@@ -705,17 +705,17 @@ int memory_db_consolidation_scrub_facts_locked(int user_id,
    return rc == SQLITE_DONE ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
 }
 
-int memory_db_consolidation_drop_conversations_locked(int user_id,
-                                                      const char *ids_json,
-                                                      memory_consolidation_touched_t *touched) {
-   if (user_id <= 0 || !ids_json) {
+int memory_db_consolidation_drop_conversation_locked(int user_id,
+                                                     int64_t conv_id,
+                                                     memory_consolidation_touched_t *touched) {
+   if (user_id <= 0 || conv_id <= 0) {
       return MEMORY_DB_FAILURE;
    }
    /* Its batches, and the rows other batches made quoting what it set aside.
     * A preference's value before a batch is quoted in its pref_set pre-image
     * with where it was learned: the row goes when it was learned only from
-    * the set (as MEMORY_FORGET_ONLY_FROM decides for the preference itself),
-    * else it loses the set's conversations, so an undo never puts back a
+    * the conversation (as MEMORY_FORGET_ONLY_FROM decides for the preference
+    * itself), else it loses that source, so an undo never puts back a
     * forgotten value or source.  A pre-image recorded without its sources
     * can't be told apart: it goes on any forget of the user's (an undo lost,
     * visible in the Learned tab; never a forgotten value kept). */
@@ -725,41 +725,41 @@ int memory_db_consolidation_drop_conversations_locked(int user_id,
 /* The batches that go and the others whose rows change, for their tabs. */
 #define RET " RETURNING batch_id"
    static const char *const k_sql[] = {
-      "DELETE FROM memory_consolidation_batches WHERE user_id = ?1 AND conversation_id IN "
-      "(SELECT value FROM json_each(?2)) RETURNING id",
-      "DELETE FROM memory_consolidation_ops WHERE user_id = ?1 AND source_conversation_id IN "
-      "(SELECT value FROM json_each(?2))" RET,
+      "DELETE FROM memory_consolidation_batches WHERE user_id = ?1 AND conversation_id "
+      "IN " MEMORY_FORGET_CONV " RETURNING id",
+      "DELETE FROM memory_consolidation_ops WHERE user_id = ?1 AND source_conversation_id "
+      "IN " MEMORY_FORGET_CONV RET,
       /* The DELETE runs before the two trims: a pre-image whose only source
        * is forgotten would otherwise be trimmed to empty and escape it. */
       "DELETE FROM memory_consolidation_ops WHERE " PREF_OPS "json_extract(pre_image, "
       "'$.absent') IS NULL AND (json_type(pre_image, '$.sources') IS NULL OR "
       "(COALESCE(json_extract(pre_image, '$.origin_unsourced'), 0) = 0 AND (" PRE_CONV
-      " IN " MEMORY_FORGET_IN_SET " OR EXISTS (SELECT 1 FROM " PRE_SOURCES
-      " WHERE value IN " MEMORY_FORGET_IN_SET ")) AND (COALESCE(" PRE_CONV ", 0) = 0 OR " PRE_CONV
-      " IN " MEMORY_FORGET_IN_SET ") AND NOT EXISTS (SELECT 1 FROM " PRE_SOURCES
-      " WHERE value NOT IN " MEMORY_FORGET_IN_SET ")))" RET,
+      " IN " MEMORY_FORGET_CONV " OR EXISTS (SELECT 1 FROM " PRE_SOURCES
+      " WHERE value IN " MEMORY_FORGET_CONV ")) AND (COALESCE(" PRE_CONV ", 0) = 0 OR " PRE_CONV
+      " IN " MEMORY_FORGET_CONV ") AND NOT EXISTS (SELECT 1 FROM " PRE_SOURCES
+      " WHERE value NOT IN " MEMORY_FORGET_CONV ")))" RET,
       "UPDATE memory_consolidation_ops SET pre_image = json_set(pre_image, '$.sources', "
       "json((SELECT json_group_array(value) FROM " PRE_SOURCES
-      " WHERE value NOT IN " MEMORY_FORGET_IN_SET "))) WHERE " PREF_OPS
-      "EXISTS (SELECT 1 FROM " PRE_SOURCES " WHERE value IN " MEMORY_FORGET_IN_SET ")" RET,
+      " WHERE value NOT IN " MEMORY_FORGET_CONV "))) WHERE " PREF_OPS
+      "EXISTS (SELECT 1 FROM " PRE_SOURCES " WHERE value IN " MEMORY_FORGET_CONV ")" RET,
       /* A fact's reinforce quotes where it was learned before too: the row
-       * goes when its undo would leave the fact taught by the set alone (the
-       * set its source then, or a source an earlier forget cleared; this
+       * goes when its undo would leave the fact taught by the conversation
+       * alone (it its source then, or a source an earlier forget cleared; this
        * conversation not one, and none other now), else that source is
        * cleared and marked forgotten (the undo then takes another). */
       "DELETE FROM memory_consolidation_ops AS o WHERE o.user_id = ?1 AND o.op = 'reinforced' AND "
-      "(json_extract(o.pre_image, '$.source_conversation_id') IN " MEMORY_FORGET_IN_SET
+      "(json_extract(o.pre_image, '$.source_conversation_id') IN " MEMORY_FORGET_CONV
       " OR json_extract(o.pre_image, '$.source_forgotten')) AND json_extract(o.pre_image, "
       "'$.had_source') = 0 AND o.fact_id IN (SELECT f.id FROM "
       "memory_facts f WHERE f.user_id = ?1 AND f.origin_unsourced = 0 AND NOT EXISTS (SELECT 1 "
       "FROM memory_fact_sources s WHERE s.fact_id = f.id AND s.conversation_id NOT "
-      "IN " MEMORY_FORGET_IN_SET " AND s.conversation_id != COALESCE(o.source_conversation_id, "
+      "IN " MEMORY_FORGET_CONV " AND s.conversation_id != COALESCE(o.source_conversation_id, "
       "(SELECT b.conversation_id FROM memory_consolidation_batches b WHERE b.id = "
       "o.batch_id))))" RET,
       "UPDATE memory_consolidation_ops SET pre_image = json_set(pre_image, "
       "'$.source_conversation_id', 0, '$.msg_id_start', 0, '$.msg_id_end', 0, "
       "'$.source_forgotten', json('true')) WHERE user_id = ?1 "
-      "AND op IN ('pref_set', 'reinforced') AND " PRE_CONV " IN " MEMORY_FORGET_IN_SET RET,
+      "AND op IN ('pref_set', 'reinforced') AND " PRE_CONV " IN " MEMORY_FORGET_CONV RET,
    };
 #undef PRE_SOURCES
 #undef PRE_CONV
@@ -771,7 +771,7 @@ int memory_db_consolidation_drop_conversations_locked(int user_id,
       rc = sqlite3_prepare_v2(s_db.db, k_sql[i], -1, &st, NULL);
       if (rc == SQLITE_OK) {
          sqlite3_bind_int(st, 1, user_id);
-         sqlite3_bind_text(st, 2, ids_json, -1, SQLITE_STATIC);
+         sqlite3_bind_int64(st, 2, conv_id);
          rc = step_returning(st, touched);
       }
       sqlite3_finalize(st);

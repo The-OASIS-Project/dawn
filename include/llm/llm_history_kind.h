@@ -33,6 +33,8 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <time.h>
 
 #include "core/message_kind.h"
 #include "llm/llm_context_text.h"
@@ -268,31 +270,88 @@ void llm_history_drop_context(struct json_object *history);
  *        and on reload, from values known when the history is compacted
  *
  * Framed as the conversation's CONVERSATION SUMMARY block, with @p tag when the
- * history has one.  No database ids: a conversation-less history has none, and
- * the same bytes must come back on reload.  @p summary is rendered verbatim
- * (its tag masked): it must be what was stored, neutralized once when it was
- * made, so a change of the neutralizer's rules never re-renders it.
+ * history has one.  No database ids of its own (its label names the rows it
+ * covers when they had ids): the same bytes must come back on reload.
+ * @p summary is rendered verbatim (its tag masked): it must be what was stored,
+ * neutralized once when it was made, so a change of the neutralizer's rules
+ * never re-renders it.
  *
  * @return Heap text (caller frees), or NULL on allocation failure
  */
 char *llm_history_summary_text(const char *summary, const char *tag);
 
 /**
- * @brief Put @p summary in front of the first question at or after @p from,
- *        as a summary part (MESSAGE_KIND_SUMMARY), in place
+ * @brief A conversation's summary stack as the one summary a request carries:
+ *        its @p n entries (each as stored, its label first), oldest first, a
+ *        blank line between
  *
- * The question keeps its identity (a turn tracks its question by it); its text
- * becomes parts when it was a string.  With no question after @p from, the
- * summary is a user message of its own there, after the leading system
- * messages.  Live compaction and both loaders call this, so a reload renders
- * the request byte for byte as it was sent.
+ * The one join, live (session_compaction) and on reload
+ * (memory_history_request_context), so both send the same bytes.
+ *
+ * @param entries The stack's texts, oldest first
+ * @param n       How many
+ * @return Heap text (caller frees), or NULL on allocation failure
+ */
+char *llm_history_summary_stack(const char *const *entries, int n);
+
+/** On a summary part: its stack's entries, oldest first (an array of
+ *  objects, llm_summary_entry_t's fields), which a compaction adds its leaf to
+ *  and condensing picks from, without the database. */
+#define LLM_HISTORY_SUMMARY_ENTRIES_KEY "_entries"
+
+/** One entry of a summary stack: a summary node as the request carries it. */
+typedef struct {
+   const char *text; /**< as stored and sent, its label first */
+   int depth;        /**< its height: 0 a leaf */
+   /** The first and last rows it covers, its node's msg_id_start and
+    *  msg_id_end: the last is the watermark it was saved with (past its last
+    *  row with an id, over a summarized tool exchange's rows).  0 when not
+    *  known (a voice surface's, before its save). */
+   int64_t first;
+   int64_t last;
+   /** Without rows (a voice surface's): when its range began and was
+    *  planned, the dates its label names; 0 otherwise */
+   time_t from;
+   time_t until;
+} llm_summary_entry_t;
+
+/**
+ * @brief Put the summary stack @p entries (@p n, oldest first, their texts
+ *        joined by llm_history_summary_stack) in front of the first question
+ *        at or after @p from, as a summary part (MESSAGE_KIND_SUMMARY), in
+ *        place
+ *
+ * The part keeps the entries (LLM_HISTORY_SUMMARY_ENTRIES_KEY).  The question
+ * keeps its identity (a turn tracks its question by it); its text becomes
+ * parts when it was a string.  With no question after @p from, the summary is
+ * a user message of its own there, after the leading system messages.  Live
+ * compaction and the loader call this, so a reload renders the request byte
+ * for byte as it was sent.
  *
  * @return The index of the message holding it, or -1 on failure (unchanged)
  */
 int llm_history_attach_summary(struct json_object *history,
                                int from,
-                               const char *summary,
+                               const llm_summary_entry_t *entries,
+                               int n,
                                const char *tag);
+
+/**
+ * @brief The summary stack @p msg's summary part holds, oldest first, into
+ *        *@p out (heap, caller frees; the texts are @p msg's, borrowed), its
+ *        length into *@p n_out (0 when it holds none, *@p out NULL)
+ * @return SUCCESS, or FAILURE when out of memory (*@p n_out 0)
+ */
+int llm_history_summary_entries(struct json_object *msg, llm_summary_entry_t **out, int *n_out);
+
+/**
+ * @brief Whether a message in [@p from, @p end) of @p history has the summary
+ *        part that holds the summary stack, and which, into *@p at_out
+ *        (llm_history_attach_summary puts it on the first question at or after
+ *        where the messages start, which a context message may precede)
+ * @return true when one does (*@p at_out set), false when none does
+ */
+bool llm_history_summary_holder(struct json_object *history, int from, int end, int *at_out);
 
 #ifdef __cplusplus
 }

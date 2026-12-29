@@ -470,31 +470,38 @@ void memory_db_internal_source_add_locked(memory_source_kind_t kind,
                                           int64_t row_id,
                                           int64_t conv_id);
 
-/* Forgetting a set of conversations: SQL fragments bound as ?1 = user_id,
- * ?2 = the conversation ids as a JSON array (auth_db_internal_ids_json_into).
- * Shared by the count shown before a forget and the forget itself, so the two
- * always agree.
+/* Forgetting a conversation: SQL fragments bound as ?1 = user_id, ?2 = the
+ * conversation id.  Shared by the count shown before a forget and the forget
+ * itself, so the two always agree.
  *
- * A row goes only if every conversation it was learned from is in the set (one
- * other conversations also taught stays; it just loses these sources).  The
- * sources are the kind's *_sources table plus the row's own
- * source_conversation_id (either one naming a conversation outside the set keeps
- * the row, so the two can't disagree into a loss), and a row also learned outside
- * any conversation (origin_unsourced: "remember", an import) always stays; the
- * set's rows are found
- * through the source indexes,
- * so the cost follows the conversations' size, not the user's whole memory. */
-#define MEMORY_FORGET_IN_SET "(SELECT value FROM json_each(?2))"
-#define MEMORY_FORGET_ONLY_FROM(alias, table, src_table, src_col)                                 \
-   "(" alias ".user_id = ?1 AND " alias ".origin_unsourced = 0 AND " alias                        \
-   ".id IN (SELECT " src_col " FROM " src_table " WHERE conversation_id IN " MEMORY_FORGET_IN_SET \
-   " UNION ALL SELECT id FROM " table                                                             \
-   " WHERE user_id = ?1 AND source_conversation_id IN " MEMORY_FORGET_IN_SET                      \
-   ") AND " MEMORY_ROW_TAUGHT_ONLY_BY(alias, src_table, src_col, MEMORY_FORGET_IN_SET) ")"
-/* memory_facts aliased "f": learned only from the set. */
+ * What is forgotten is the conversation's set: it, and every conversation of
+ * the user's split from it before v67 (continued_from, historical: nothing
+ * writes it now, so for any later conversation the set is the conversation
+ * alone), transitively.  A continuation opens with a summary of its parent, so
+ * what it taught came from the parent too.  UNION ends a cycle.
+ *
+ * A row goes only if it was learned from the set alone (one another
+ * conversation also taught stays; it just loses these sources).  The sources
+ * are the kind's *_sources table plus the row's own source_conversation_id
+ * (either one naming a conversation outside the set keeps the row, so the two
+ * can't disagree into a loss), and a row also learned outside any conversation
+ * (origin_unsourced: "remember", an import) always stays; the set's rows are
+ * found through the source indexes, so the cost follows the conversations'
+ * size, not the user's whole memory. */
+#define MEMORY_FORGET_CONV                                                                     \
+   "(WITH RECURSIVE forget_set(id) AS (SELECT ?2 UNION SELECT c.id FROM conversations c JOIN " \
+   "forget_set ON c.continued_from = forget_set.id WHERE c.user_id = ?1) SELECT id FROM "      \
+   "forget_set)"
+#define MEMORY_FORGET_ONLY_FROM(alias, table, src_table, src_col)                               \
+   "(" alias ".user_id = ?1 AND " alias ".origin_unsourced = 0 AND " alias                      \
+   ".id IN (SELECT " src_col " FROM " src_table " WHERE conversation_id IN " MEMORY_FORGET_CONV \
+   " UNION ALL SELECT id FROM " table                                                           \
+   " WHERE user_id = ?1 AND source_conversation_id IN " MEMORY_FORGET_CONV                      \
+   ") AND " MEMORY_ROW_TAUGHT_ONLY_BY(alias, src_table, src_col, MEMORY_FORGET_CONV) ")"
+/* memory_facts aliased "f": learned only from the conversation. */
 #define MEMORY_FORGET_FACT_WHERE \
    MEMORY_FORGET_ONLY_FROM("f", "memory_facts", "memory_fact_sources", "fact_id")
-/* Ids of the facts that go: learned only from the set, plus the duplicates
+/* Ids of the facts that go: learned only from the conversation, plus the duplicates
  * merged into them, down the chain (a merged fact is the fact it went into).
  * The values they replaced are history, not the facts themselves: they stay,
  * and memory_db_settle_going_locked() brings them back or hands them on.  The
@@ -510,8 +517,8 @@ void memory_db_internal_source_add_locked(memory_source_kind_t kind,
    "p.superseded_by = g.id WHERE +p.user_id = ?1 AND p.origin_unsourced = 0 AND " \
    "p.superseded_kind = " MEMORY_MERGED_SQL ") SELECT id FROM forget_gone"
 /* Ids of the relations that go (@p facts: SQL selecting the fact ids that go):
- * learned only from the set, or tied to a fact that goes and learned from no
- * conversation outside the set.  One tied to a fact but also taught elsewhere
+ * learned only from the conversation, or tied to a fact that goes and learned
+ * from no other conversation.  One tied to a fact but also taught elsewhere
  * stays (its fact_id is cleared).  A UNION so each arm uses its own index
  * ("+r.user_id": the fact arm seeks idx_memory_relations_fact). */
 #define MEMORY_FORGET_RELATION_IDS_IN(facts)                                                  \
@@ -520,7 +527,7 @@ void memory_db_internal_source_add_locked(memory_source_kind_t kind,
        "relation_id") " UNION SELECT r.id FROM memory_relations r WHERE +r.user_id = ?1 AND " \
                       "r.fact_id IN (" facts                                                  \
                       ") AND r.origin_unsourced = 0 AND " MEMORY_ROW_TAUGHT_ONLY_BY(          \
-                          "r", "memory_relation_sources", "relation_id", MEMORY_FORGET_IN_SET)
+                          "r", "memory_relation_sources", "relation_id", MEMORY_FORGET_CONV)
 #define MEMORY_FORGET_RELATION_IDS MEMORY_FORGET_RELATION_IDS_IN(MEMORY_FORGET_FACT_IDS)
 /* A memory_entities row nothing else names any more (?1: the user): not the
  * user's own (is_user_self; a generic "user" entity is recreated on its next

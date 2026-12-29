@@ -104,8 +104,9 @@ struct json_object *memory_history_load_from_db(int64_t conv_id, int user_id, si
  * The one builder every load that continues a conversation goes through
  * (a WebUI restore, a resumed job, a reinvoke, a messaging channel), so each
  * rebuilds the bytes its turns were sent:
- *  - the rows after @p watermark, with the compaction summary's marker after
- *    any system message the conversation was saved with;
+ *  - the rows after @p watermark, with the conversation's summary stack (its
+ *    active summary nodes, llm_history_summary_stack) after any system
+ *    message the conversation was saved with;
  *  - an image turn's question with its images again (owner-checked,
  *    image_rehydrate_message), request context as the text it was sent, tool
  *    fields and each assistant turn's stored blocks as they were; legacy
@@ -116,7 +117,6 @@ struct json_object *memory_history_load_from_db(int64_t conv_id, int user_id, si
  *
  * Reads image files: never call it holding a lock.
  *
- * @param compaction_summary The conversation's summary, or NULL
  * @param text_len_out Receives the loaded rows' text length (may be NULL)
  * @param rows_out     Receives the number of rows loaded (may be NULL)
  * @return owned array, or NULL on a read or allocation failure
@@ -124,7 +124,6 @@ struct json_object *memory_history_load_from_db(int64_t conv_id, int user_id, si
 struct json_object *memory_history_request_context(int64_t conv_id,
                                                    int user_id,
                                                    int64_t watermark,
-                                                   const char *compaction_summary,
                                                    size_t *text_len_out,
                                                    int *rows_out);
 

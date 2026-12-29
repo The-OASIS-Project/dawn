@@ -68,16 +68,10 @@ bool extraction_queue_take(bool (*ready)(int user_id, void *ctx),
    return false;
 }
 
-void extraction_queue_drop_conversations(int user_id, const int64_t *ids, int n) {
+void extraction_queue_drop_conversation(int user_id, int64_t conv_id) {
    for (int i = s_count - 1; i >= 0; i--) {
-      if (s_queue[i].user_id != user_id) {
-         continue;
-      }
-      for (int j = 0; ids && j < n; j++) {
-         if (s_queue[i].conversation_id == ids[j]) {
-            remove_at(i);
-            break;
-         }
+      if (s_queue[i].user_id == user_id && s_queue[i].conversation_id == conv_id) {
+         remove_at(i);
       }
    }
 }

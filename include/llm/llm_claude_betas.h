@@ -40,6 +40,7 @@ typedef struct {
    bool diagnostics;  /**< cache-diagnosis: diagnostics object + beta */
    bool binding;      /**< thinking-binding-controls: block_binding + beta */
    bool inline_tools; /**< inline-tools: the body defines a tool in a message */
+   bool effort;       /**< mid-conversation-output-config: an effort change in a message */
    /** Set by claude_betas_rejected: the API rejected tools defined in a
     *  message (the turn folds them; claude_betas_take_inline_rejected) */
    bool inline_rejected;

@@ -314,22 +314,123 @@ static int floor_settled_locked(int64_t conv_id, const conv_turn_save_t *save) {
    return rc == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
 }
 
-/* A compaction the turn applied: the summary and the watermark reloads start
- * after (never moved back), then a summary node after the conversation's
- * latest (or the latest of the one it continues).  A watermark already past
- * this one (a later compaction saved first) leaves both as they are.  Caller
- * holds the lock and the transaction.  The summary must be the one the turn
- * sent, already neutralized when it was made (llm_compaction): it is stored
- * as given and replayed verbatim. */
-static int compaction_locked(int64_t conv_id, int user_id, const conv_turn_save_t *save) {
-   sqlite3_stmt *st = s_db.stmt_conv_set_watermark;
+/* Node @p save as a row of conversation @p conv_id, its id into *@p id_out.
+ * Caller holds the lock and the transaction. */
+static int node_insert_locked(int64_t conv_id,
+                              const conv_compaction_save_t *save,
+                              int64_t *id_out) {
+   sqlite3_stmt *st = NULL;
+   if (sqlite3_prepare_v2(s_db.db,
+                          "INSERT INTO summary_nodes (conversation_id, depth, msg_id_start, "
+                          "msg_id_end, level, summary_text, token_count, created_at) "
+                          "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                          -1, &st, NULL) != SQLITE_OK) {
+      OLOG_ERROR("conv_prefix: prepare summary node failed: %s", sqlite3_errmsg(s_db.db));
+      return AUTH_DB_FAILURE;
+   }
+   sqlite3_bind_int64(st, 1, conv_id);
+   sqlite3_bind_int(st, 2, save->depth);
+   sqlite3_bind_int64(st, 3, save->first_id > 0 ? save->first_id : save->last_id);
+   sqlite3_bind_int64(st, 4, save->last_id);
+   sqlite3_bind_int(st, 5, save->level);
+   sqlite3_bind_text(st, 6, save->summary, -1, SQLITE_STATIC);
+   sqlite3_bind_int(st, 7, SUMMARY_NODE_TOKENS(save->summary));
+   sqlite3_bind_int64(st, 8, (int64_t)time(NULL));
+   const int rc = sqlite3_step(st);
+   sqlite3_finalize(st);
+   if (rc != SQLITE_DONE) {
+      OLOG_ERROR("conv_prefix: summary node failed: %s", sqlite3_errmsg(s_db.db));
+      return AUTH_DB_FAILURE;
+   }
+   *id_out = sqlite3_last_insert_rowid(s_db.db);
+   return AUTH_DB_SUCCESS;
+}
+
+/* A condensed node @p save: in the stack in place of the nodes inside its
+ * range (its children, saved before it).  Caller holds the lock and the
+ * transaction. */
+static int condensed_locked(int64_t conv_id, const conv_compaction_save_t *save) {
+   int64_t id = 0;
+   int rc = node_insert_locked(conv_id, save, &id);
+   sqlite3_stmt *st = NULL;
+   if (rc == AUTH_DB_SUCCESS &&
+       sqlite3_prepare_v2(s_db.db,
+                          "UPDATE summary_nodes SET superseded_by = ?1 WHERE conversation_id = ?2 "
+                          "AND superseded_by IS NULL AND id != ?1 AND msg_id_start >= ?3 "
+                          "AND msg_id_end <= ?4",
+                          -1, &st, NULL) != SQLITE_OK) {
+      rc = AUTH_DB_FAILURE;
+   }
+   if (rc == AUTH_DB_SUCCESS) {
+      sqlite3_bind_int64(st, 1, id);
+      sqlite3_bind_int64(st, 2, conv_id);
+      sqlite3_bind_int64(st, 3, save->first_id > 0 ? save->first_id : save->last_id);
+      sqlite3_bind_int64(st, 4, save->last_id);
+      rc = sqlite3_step(st) == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
+      if (rc != AUTH_DB_SUCCESS) {
+         OLOG_ERROR("conv_prefix: condensed node failed: %s", sqlite3_errmsg(s_db.db));
+      }
+   }
+   sqlite3_finalize(st);
+   return rc;
+}
+
+/* The conversation's first leaf @p leaf_id (it had no watermark before):
+ * every other node then active was never in its requests (one v121 left, its
+ * requests carrying no summary), so the leaf replaces them in the stack; they
+ * stay readable.  Caller holds the lock and the transaction. */
+static int first_leaf_locked(int64_t conv_id, int64_t leaf_id) {
+   sqlite3_stmt *st = NULL;
+   if (sqlite3_prepare_v2(s_db.db,
+                          "UPDATE summary_nodes SET superseded_by = ?1 WHERE conversation_id = ?2 "
+                          "AND superseded_by IS NULL AND id != ?1",
+                          -1, &st, NULL) != SQLITE_OK) {
+      OLOG_ERROR("conv_prefix: prepare first leaf failed: %s", sqlite3_errmsg(s_db.db));
+      return AUTH_DB_FAILURE;
+   }
+   sqlite3_bind_int64(st, 1, leaf_id);
+   sqlite3_bind_int64(st, 2, conv_id);
+   const int rc = sqlite3_step(st);
+   sqlite3_finalize(st);
+   return rc == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
+}
+
+/* A compaction the turn applied: the watermark reloads start after (never
+ * moved back), then its summary as a leaf node of its own range, added to the
+ * conversation's active stack (the first leaf: first_leaf_locked).  A watermark already past this
+ * one (a later compaction saved first) leaves both as they are, and *@p recorded false.  A
+ * condensed node moves no watermark (condensed_locked).  Caller holds the lock
+ * and the transaction.  The summary must be the one the turn sent, labelled
+ * and neutralized when it was made: it is stored as given and replayed
+ * verbatim. */
+static int compaction_locked(int64_t conv_id,
+                             int user_id,
+                             const conv_compaction_save_t *save,
+                             bool *recorded) {
+   if (save->depth > 0) {
+      return condensed_locked(conv_id, save);
+   }
+   *recorded = false;
+   /* Read before it moves: 0 makes this the conversation's first leaf. */
+   sqlite3_stmt *st = NULL;
+   int64_t had = -1;
+   if (sqlite3_prepare_v2(s_db.db,
+                          "SELECT context_watermark_msg_id FROM conversations WHERE id = ?", -1,
+                          &st, NULL) == SQLITE_OK) {
+      sqlite3_bind_int64(st, 1, conv_id);
+      had = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int64(st, 0) : -1;
+   }
+   sqlite3_finalize(st);
+   if (had < 0) {
+      OLOG_ERROR("conv_prefix: compaction watermark read failed: %s", sqlite3_errmsg(s_db.db));
+      return AUTH_DB_FAILURE;
+   }
+   st = s_db.stmt_conv_set_watermark;
    sqlite3_reset(st);
-   sqlite3_bind_text(st, 1, save->compaction_summary, -1, SQLITE_STATIC);
-   sqlite3_bind_int64(st, 2, save->compaction_last_id);
-   sqlite3_bind_int64(st, 3, conv_id);
-   sqlite3_bind_int(st, 4, user_id);
-   sqlite3_bind_int64(st, 5, save->compaction_last_id);
-   int rc = sqlite3_step(st);
+   sqlite3_bind_int64(st, 1, save->last_id);
+   sqlite3_bind_int64(st, 2, conv_id);
+   sqlite3_bind_int(st, 3, user_id);
+   const int rc = sqlite3_step(st);
    const int moved = sqlite3_changes(s_db.db);
    sqlite3_reset(st);
    sqlite3_clear_bindings(st);
@@ -340,55 +441,16 @@ static int compaction_locked(int64_t conv_id, int user_id, const conv_turn_save_
    if (moved == 0) {
       OLOG_WARNING("conv_prefix: conv %lld's watermark is past %lld already; compaction not "
                    "recorded",
-                   (long long)conv_id, (long long)save->compaction_last_id);
+                   (long long)conv_id, (long long)save->last_id);
       return AUTH_DB_SUCCESS;
    }
-
-   int64_t prior = 0;
-   int depth = 0;
-   st = NULL;
-   if (sqlite3_prepare_v2(s_db.db,
-                          "SELECT id, depth FROM summary_nodes WHERE conversation_id IN (?1, "
-                          "(SELECT continued_from FROM conversations WHERE id = ?1)) "
-                          "ORDER BY conversation_id = ?1 DESC, id DESC LIMIT 1",
-                          -1, &st, NULL) != SQLITE_OK) {
-      return AUTH_DB_FAILURE;
+   *recorded = true;
+   int64_t id = 0;
+   int result = node_insert_locked(conv_id, save, &id);
+   if (result == AUTH_DB_SUCCESS && had == 0) {
+      result = first_leaf_locked(conv_id, id);
    }
-   sqlite3_bind_int64(st, 1, conv_id);
-   if (sqlite3_step(st) == SQLITE_ROW) {
-      prior = sqlite3_column_int64(st, 0);
-      depth = sqlite3_column_int(st, 1) + 1;
-   }
-   sqlite3_finalize(st);
-   st = NULL;
-   if (sqlite3_prepare_v2(s_db.db,
-                          "INSERT INTO summary_nodes (conversation_id, prior_node_id, depth, "
-                          "msg_id_start, msg_id_end, level, summary_text, token_count, "
-                          "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                          -1, &st, NULL) != SQLITE_OK) {
-      return AUTH_DB_FAILURE;
-   }
-   sqlite3_bind_int64(st, 1, conv_id);
-   if (prior > 0) {
-      sqlite3_bind_int64(st, 2, prior);
-   } else {
-      sqlite3_bind_null(st, 2);
-   }
-   sqlite3_bind_int(st, 3, depth);
-   sqlite3_bind_int64(
-       st, 4, save->compaction_first_id > 0 ? save->compaction_first_id : save->compaction_last_id);
-   sqlite3_bind_int64(st, 5, save->compaction_last_id);
-   sqlite3_bind_int(st, 6, save->compaction_level);
-   sqlite3_bind_text(st, 7, save->compaction_summary, -1, SQLITE_STATIC);
-   sqlite3_bind_int(st, 8, (int)((strlen(save->compaction_summary) + 20) / 4));
-   sqlite3_bind_int64(st, 9, (int64_t)time(NULL));
-   rc = sqlite3_step(st);
-   sqlite3_finalize(st);
-   if (rc != SQLITE_DONE) {
-      OLOG_ERROR("conv_prefix: summary node failed: %s", sqlite3_errmsg(s_db.db));
-      return AUTH_DB_FAILURE;
-   }
-   return AUTH_DB_SUCCESS;
+   return result;
 }
 
 /* A failed turn's tool changes no model answered: those saved with
@@ -417,7 +479,8 @@ int conv_db_save_turn(int64_t conv_id,
                       int user_id,
                       const conv_turn_save_t *save,
                       int64_t *ids_out) {
-   if (!save || (save->n_rows > 0 && !save->rows) || save->floor_msg_id < 0 ||
+   if (!save || (save->n_rows > 0 && !save->rows) ||
+       (save->n_compactions > 0 && !save->compactions) || save->floor_msg_id < 0 ||
        (save->prefix && !blob_input_ok(save->prefix, save->tools)) ||
        (save->in_force && !blob_input_ok(save->in_force, NULL))) {
       return AUTH_DB_INVALID;
@@ -468,10 +531,22 @@ int conv_db_save_turn(int64_t conv_id,
    if (result == AUTH_DB_SUCCESS && save->floor_at_rows) {
       result = floor_at_rows_locked(conv_id, first_id);
    }
-   const bool compacted = save->compaction_summary && save->compaction_summary[0] &&
-                          save->compaction_last_id > 0;
-   if (result == AUTH_DB_SUCCESS && compacted) {
-      result = compaction_locked(conv_id, user_id, save);
+   /* Each compaction a node of its own, oldest first: the watermark moves on
+    * with each leaf.  A leaf left unrecorded takes the nodes condensed with it
+    * (those after it): they would replace nodes they never summarized. */
+   int64_t compacted_to = 0;
+   bool leaf_recorded = true;
+   for (size_t i = 0; result == AUTH_DB_SUCCESS && i < save->n_compactions; i++) {
+      const conv_compaction_save_t *cp = &save->compactions[i];
+      if (cp->depth > 0 && !leaf_recorded) {
+         continue;
+      }
+      if (cp->summary && cp->summary[0] && cp->last_id > 0) {
+         result = compaction_locked(conv_id, user_id, cp, &leaf_recorded);
+         if (cp->depth == 0) {
+            compacted_to = cp->last_id > compacted_to ? cp->last_id : compacted_to;
+         }
+      }
    }
    if (result == AUTH_DB_SUCCESS && !withdrawn) {
       result = floor_settled_locked(conv_id, save);
@@ -479,8 +554,8 @@ int conv_db_save_turn(int64_t conv_id,
    result = auth_db_txn_end_locked(result, "conv_prefix: turn");
    AUTH_DB_UNLOCK();
    /* What the watermark passed has no reader left: its blocks go, in batches. */
-   if (result == AUTH_DB_SUCCESS && compacted) {
-      conv_db_clear_compacted_blocks(conv_id, save->compaction_last_id);
+   if (result == AUTH_DB_SUCCESS && compacted_to > 0) {
+      conv_db_clear_compacted_blocks(conv_id, compacted_to);
    }
    if (result != AUTH_DB_SUCCESS && ids_out) {
       for (size_t i = 0; i < save->n_rows; i++) {
@@ -490,29 +565,64 @@ int conv_db_save_turn(int64_t conv_id,
    return result;
 }
 
-/* One statement of conv_db_resummarize(): AUTH_DB_NOT_FOUND when it changed
- * no row.  Caller holds the lock and the transaction. */
-static int rewrite_step_locked(sqlite3_stmt *st) {
-   const int rc = sqlite3_step(st);
-   const int changed = sqlite3_changes(s_db.db);
-   sqlite3_finalize(st);
-   if (rc != SQLITE_DONE) {
-      OLOG_ERROR("conv_prefix: summary rewrite failed: %s", sqlite3_errmsg(s_db.db));
-      return AUTH_DB_FAILURE;
+/* The stack the rebuild's new nodes (ids from @p first_new on) replace: each
+ * node in it superseded by the new leaf holding its last row, as condensing
+ * links a node to the one over it.  AUTH_DB_NOT_FOUND when one of them ends
+ * where no new leaf does (not the stack the leaves were planned from).
+ * Caller holds the lock and the transaction. */
+static int supersede_stack_locked(int64_t conv_id, int64_t first_new) {
+   static const char *const k_sql[] = {
+      "SELECT COUNT(*) FROM summary_nodes o WHERE conversation_id = ?1 AND id < ?2 AND "
+      "superseded_by IS NULL AND NOT EXISTS (SELECT 1 FROM summary_nodes n WHERE "
+      "n.conversation_id = ?1 AND n.id >= ?2 AND n.msg_id_end = o.msg_id_end)",
+      "UPDATE summary_nodes SET superseded_by = (SELECT n.id FROM summary_nodes n WHERE "
+      "n.conversation_id = ?1 AND n.id >= ?2 AND n.msg_id_end = summary_nodes.msg_id_end) "
+      "WHERE conversation_id = ?1 AND id < ?2 AND superseded_by IS NULL",
+   };
+   int rc = AUTH_DB_SUCCESS;
+   for (size_t i = 0; rc == AUTH_DB_SUCCESS && i < sizeof(k_sql) / sizeof(k_sql[0]); i++) {
+      sqlite3_stmt *st = NULL;
+      if (sqlite3_prepare_v2(s_db.db, k_sql[i], -1, &st, NULL) != SQLITE_OK) {
+         rc = AUTH_DB_FAILURE;
+         break;
+      }
+      sqlite3_bind_int64(st, 1, conv_id);
+      sqlite3_bind_int64(st, 2, first_new);
+      const int step = sqlite3_step(st);
+      if (i == 0) {
+         rc = step != SQLITE_ROW               ? AUTH_DB_FAILURE
+              : sqlite3_column_int(st, 0) != 0 ? AUTH_DB_NOT_FOUND
+                                               : AUTH_DB_SUCCESS;
+      } else {
+         rc = step == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
+      }
+      sqlite3_finalize(st);
    }
-   return changed == 1 ? AUTH_DB_SUCCESS : AUTH_DB_NOT_FOUND;
+   if (rc == AUTH_DB_FAILURE) {
+      OLOG_ERROR("conv_prefix: superseding the old summaries failed: %s", sqlite3_errmsg(s_db.db));
+   }
+   return rc;
 }
 
 int conv_db_resummarize(int64_t conv_id,
                         int user_id,
                         int64_t watermark,
-                        const conv_summary_rewrite_t *nodes,
-                        int n) {
-   if (conv_id <= 0 || watermark <= 0 || !nodes || n <= 0) {
+                        const conv_compaction_save_t *leaves,
+                        int n,
+                        const conv_compaction_save_t *condensed,
+                        int n_condensed) {
+   if (conv_id <= 0 || watermark <= 0 || !leaves || n <= 0 || n_condensed < 0 ||
+       (n_condensed > 0 && !condensed)) {
       return AUTH_DB_INVALID;
    }
    for (int i = 0; i < n; i++) {
-      if (!nodes[i].text || !nodes[i].text[0]) {
+      if (!leaves[i].summary || !leaves[i].summary[0] || leaves[i].last_id <= 0 ||
+          leaves[i].depth < 0) {
+         return AUTH_DB_INVALID;
+      }
+   }
+   for (int i = 0; i < n_condensed; i++) {
+      if (!condensed[i].summary || !condensed[i].summary[0] || condensed[i].depth <= 0) {
          return AUTH_DB_INVALID;
       }
    }
@@ -521,36 +631,39 @@ int conv_db_resummarize(int64_t conv_id,
       AUTH_DB_UNLOCK();
       return AUTH_DB_FAILURE;
    }
+   /* Still the user's, and not compacted since the nodes were read. */
    sqlite3_stmt *st = NULL;
    int result = sqlite3_prepare_v2(s_db.db,
-                                   "UPDATE conversations SET compaction_summary = ? WHERE id = ? "
-                                   "AND user_id = ? AND context_watermark_msg_id = ?",
+                                   "SELECT 1 FROM conversations WHERE id = ? AND user_id = ? "
+                                   "AND context_watermark_msg_id = ?",
                                    -1, &st, NULL) == SQLITE_OK
                     ? AUTH_DB_SUCCESS
                     : AUTH_DB_FAILURE;
    if (result == AUTH_DB_SUCCESS) {
-      sqlite3_bind_text(st, 1, nodes[n - 1].text, -1, SQLITE_STATIC);
-      sqlite3_bind_int64(st, 2, conv_id);
-      sqlite3_bind_int(st, 3, user_id);
-      sqlite3_bind_int64(st, 4, watermark);
-      result = rewrite_step_locked(st);
+      sqlite3_bind_int64(st, 1, conv_id);
+      sqlite3_bind_int(st, 2, user_id);
+      sqlite3_bind_int64(st, 3, watermark);
+      const int step = sqlite3_step(st);
+      sqlite3_finalize(st);
+      result = step == SQLITE_ROW    ? AUTH_DB_SUCCESS
+               : step == SQLITE_DONE ? AUTH_DB_NOT_FOUND
+                                     : AUTH_DB_FAILURE;
    }
+   /* New nodes, never the old ones rewritten: an id a model was shown keeps
+    * naming what it named, and reads as replaced. */
+   int64_t first_new = 0;
    for (int i = 0; result == AUTH_DB_SUCCESS && i < n; i++) {
-      st = NULL;
-      if (sqlite3_prepare_v2(s_db.db,
-                             "UPDATE summary_nodes SET summary_text = ?, level = ?, "
-                             "token_count = ? WHERE id = ? AND conversation_id = ?",
-                             -1, &st, NULL) != SQLITE_OK) {
-         result = AUTH_DB_FAILURE;
-         break;
-      }
-      sqlite3_bind_text(st, 1, nodes[i].text, -1, SQLITE_STATIC);
-      sqlite3_bind_int(st, 2, nodes[i].level);
-      /* As a compaction counts it (compaction_locked). */
-      sqlite3_bind_int(st, 3, (int)((strlen(nodes[i].text) + 20) / 4));
-      sqlite3_bind_int64(st, 4, nodes[i].node_id);
-      sqlite3_bind_int64(st, 5, conv_id);
-      result = rewrite_step_locked(st);
+      int64_t id = 0;
+      result = node_insert_locked(conv_id, &leaves[i], &id);
+      first_new = i == 0 ? id : first_new;
+   }
+   if (result == AUTH_DB_SUCCESS) {
+      result = supersede_stack_locked(conv_id, first_new);
+   }
+   /* The stack condensed again where it is over its budget: over the new
+    * leaves, the only nodes left in it. */
+   for (int i = 0; result == AUTH_DB_SUCCESS && i < n_condensed; i++) {
+      result = condensed_locked(conv_id, &condensed[i]);
    }
    /* The summary every request opens with changed: reasoning replayed after it
     * was bound to the old one, so it is left behind, as at a compaction's

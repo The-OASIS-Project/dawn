@@ -295,10 +295,9 @@ void test_conversation_forget_restores_and_preview_agrees(void) {
 
    memory_conv_learned_t preview = { 0 };
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_conversations_learned_count(s_user, &c_new, 1, &preview));
+                         memory_db_conversation_learned_count(s_user, c_new, &preview));
    memory_conv_learned_t done = { 0 };
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_conversations_forget(s_user, &c_new, 1, &done));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, c_new, &done));
    TEST_ASSERT_EQUAL_INT(1, preview.restored);
    TEST_ASSERT_EQUAL_INT(preview.restored, done.restored);
    TEST_ASSERT_EQUAL_INT(preview.facts, done.facts);

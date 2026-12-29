@@ -36,10 +36,6 @@ extern "C" {
  *  when the wait ran out; nothing was deleted, retry later. */
 #define MEMORY_FORGET_BUSY 2
 
-/** The conversation has more than CONV_CHAIN_MAX continuations; nothing was
- *  counted or deleted. */
-#define MEMORY_FORGET_TOO_LONG 3
-
 /** memory_forget_fact(): no such fact of the user. */
 #define MEMORY_FORGET_NOT_FOUND 4
 
@@ -47,28 +43,29 @@ extern "C" {
 #define MEMORY_FORGET_WAIT_SEC 120
 
 /**
- * @brief Count what memory learned from a conversation and its continuations
+ * @brief Count what memory learned from a conversation and any conversation
+ *        split from it before v67 (MEMORY_FORGET_CONV)
  *
  * Waits (up to MEMORY_FORGET_WAIT_SEC) for an extraction already running for the
  * user, so rows it is still writing are counted.  Blocking: call off the WebUI
  * service thread.
  *
- * @return SUCCESS, MEMORY_FORGET_TOO_LONG, or FAILURE
+ * @return SUCCESS, or FAILURE (also when the conversation isn't the user's)
  */
 int memory_conversation_learned(int user_id, int64_t conv_id, memory_conv_learned_t *out);
 
 /**
- * @brief Delete every memory learned from a conversation and its continuations
+ * @brief Delete every memory learned from a conversation and any conversation
+ *        split from it before v67 (they share its context)
  *
- * Covers the conversation and every conversation continuing it (they share its
- * context).  Waits for an extraction already running for the user and keeps a
+ * Waits for an extraction already running for the user and keeps a
  * new one from starting until done, then deletes in one transaction (see
- * memory_db_conversations_forget).  The caller must already have verified that
+ * memory_db_conversation_forget).  The caller must already have verified that
  * @p user_id owns the conversation.  Blocking: call off the WebUI service thread.
  *
  * @param deleted_out Counts actually deleted (may be NULL)
  * @return SUCCESS; MEMORY_FORGET_BUSY (extraction still running, nothing
- *         deleted); MEMORY_FORGET_TOO_LONG; or FAILURE (nothing deleted)
+ *         deleted); or FAILURE (nothing deleted)
  */
 int memory_forget_conversation(int user_id, int64_t conv_id, memory_conv_learned_t *deleted_out);
 

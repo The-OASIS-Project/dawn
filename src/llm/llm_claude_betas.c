@@ -38,6 +38,12 @@
  * system message, so `tools` stays what the conversation started with.  The
  * header goes on every request whose body carries one (llm_claude_tools.c
  * decides where they go).
+ *
+ * Per-message effort: an effort-only system message (empty content,
+ * output_config.effort) changes the effort from the next user turn on, the
+ * top-level effort and the cached prefix kept.  The header goes on a request
+ * whose body carries one (a compaction's summary on the conversation's own
+ * request, llm_compaction_cached.c).
  */
 
 #include "llm/llm_claude_betas.h"
@@ -57,6 +63,7 @@
 #define BETA_CACHE_DIAGNOSIS "cache-diagnosis-2026-04-07"
 #define BETA_BINDING_CONTROLS "thinking-binding-controls-2026-08-01"
 #define BETA_INLINE_TOOLS "inline-tools-2026-09-15"
+#define BETA_MESSAGE_EFFORT "mid-conversation-output-config-2026-07-01"
 #define PREFIX_MISMATCH_BEHAVIOR "drop_block"
 
 /* The models Anthropic rejected a beta for: the rest of this process sends that
@@ -196,12 +203,12 @@ bool claude_betas_take_inline_rejected(void) {
    return rejected;
 }
 
-/* Whether @p request defines a tool in a message (a tool_addition block in a
- * mid-conversation system message). */
-static bool carries_inline_tools(struct json_object *request) {
+/* What @p request's mid-conversation system messages carry: a tool defined
+ * in one (a tool_addition block), an effort change (output_config). */
+static void scan_system_messages(struct json_object *request, claude_betas_t *sent) {
    struct json_object *messages = NULL;
    if (!json_object_object_get_ex(request, "messages", &messages)) {
-      return false;
+      return;
    }
    const size_t n = json_object_array_length(messages);
    for (size_t i = 0; i < n; i++) {
@@ -209,8 +216,11 @@ static bool carries_inline_tools(struct json_object *request) {
       struct json_object *role = NULL;
       struct json_object *content = NULL;
       if (!json_object_object_get_ex(msg, "role", &role) ||
-          strcmp(json_object_get_string(role), "system") != 0 ||
-          !json_object_object_get_ex(msg, "content", &content) ||
+          strcmp(json_object_get_string(role), "system") != 0) {
+         continue;
+      }
+      sent->effort = sent->effort || json_object_object_get_ex(msg, "output_config", NULL);
+      if (!json_object_object_get_ex(msg, "content", &content) ||
           !json_object_is_type(content, json_type_array)) {
          continue;
       }
@@ -219,17 +229,17 @@ static bool carries_inline_tools(struct json_object *request) {
          struct json_object *type = NULL;
          if (json_object_object_get_ex(json_object_array_get_idx(content, b), "type", &type) &&
              strcmp(json_object_get_string(type), "tool_addition") == 0) {
-            return true;
+            sent->inline_tools = true;
          }
       }
    }
-   return false;
 }
 
 void claude_betas_add(struct json_object *request, const char *base_url, claude_betas_t *sent) {
    sent->diagnostics = false;
    sent->binding = false;
    sent->inline_tools = false;
+   sent->effort = false;
    sent->inline_rejected = false;
    sent->model[0] = '\0';
    /* The Anthropic API takes every beta; OpenRouter's Messages endpoint passes
@@ -252,12 +262,13 @@ void claude_betas_add(struct json_object *request, const char *base_url, claude_
       add_binding_controls(request); /* the header goes on every request, thinking or not */
       sent->binding = true;
    }
-   /* The body decided (claude_betas_inline_tools_ok when it was built). */
-   sent->inline_tools = carries_inline_tools(request);
+   /* The body decided (claude_betas_inline_tools_ok when it was built, an
+    * effort change only on the Claude API, llm_compaction_cached_applies). */
+   scan_system_messages(request, sent);
 }
 
 struct curl_slist *claude_betas_header(struct curl_slist *headers, const claude_betas_t *sent) {
-   const char *on[3];
+   const char *on[4];
    int n = 0;
    if (sent->diagnostics) {
       on[n++] = BETA_CACHE_DIAGNOSIS;
@@ -267,6 +278,9 @@ struct curl_slist *claude_betas_header(struct curl_slist *headers, const claude_
    }
    if (sent->inline_tools) {
       on[n++] = BETA_INLINE_TOOLS;
+   }
+   if (sent->effort) {
+      on[n++] = BETA_MESSAGE_EFFORT;
    }
    if (n == 0) {
       return headers;

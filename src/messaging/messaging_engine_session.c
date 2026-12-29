@@ -387,7 +387,6 @@ session_t *get_or_create_messaging_session(const channel_ref_t *ref,
          llm_selection_from_row(conv.llm_type, conv.cloud_provider, conv.model, conv.thinking_mode,
                                 conv.reasoning_effort, &mcfg);
          session_set_llm_config(s, &mcfg);
-         conv_free(&conv);
       }
    }
 

@@ -166,6 +166,8 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v118.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v119.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v120.c
+    ${SRC_ROOT}/src/auth/auth_db_migrations_v121.c
+    ${SRC_ROOT}/src/auth/auth_db_migrations_v122.c
     ${SRC_ROOT}/src/core/tz.c
     ${SRC_ROOT}/src/core/user_tz.c
     ${SRC_ROOT}/src/core/iso8601.c
@@ -185,6 +187,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_user.c
     ${SRC_ROOT}/src/auth/auth_db_session.c
     ${SRC_ROOT}/src/auth/auth_db_conv.c
+    ${SRC_ROOT}/src/auth/auth_db_summary_nodes.c
     ${SRC_ROOT}/src/auth/auth_db_jobs.c
     ${SRC_ROOT}/src/auth/auth_db_research.c
     ${SRC_ROOT}/src/auth/auth_db_events.c
@@ -978,6 +981,16 @@ dawn_add_unit_test(test_session_prefix
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# A session's compaction at the turn seam: leaves, labels, condensing, the
+# summary on the cached prompt, and the reload of what was sent (the fixture
+# is test_session_fixture.h, shared with test_session_prefix).
+dawn_add_unit_test(test_session_compaction
+   SOURCES test_session_compaction.c
+           ${SRC_ROOT}/src/core/session_voice_save.c
+           ${SESSION_UNIT_TEST_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
 # A session's history after each kind of turn is the request a reload of its
 # conversation builds, as the Claude and Responses builders render them.
 dawn_add_unit_test(test_history_reload
@@ -1597,6 +1610,7 @@ dawn_add_unit_test(test_conv_refs_check
 dawn_add_unit_test(test_context_expand
    SOURCES test_context_expand.c
            ${SRC_ROOT}/src/tools/context_expand_tool.c
+           ${SRC_ROOT}/src/llm/llm_context_text.c
            ${AUTH_DB_SOURCES}
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
@@ -2426,6 +2440,20 @@ dawn_add_unit_test(test_auth_db_migrations_v113
 # new one.
 dawn_add_unit_test(test_auth_db_migrations_v114
    SOURCES test_auth_db_migrations_v114.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# v121: each compacted conversation's summary stack, labelled, from its nodes.
+dawn_add_unit_test(test_auth_db_migrations_v121
+   SOURCES test_auth_db_migrations_v121.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# v122: a pre-v67 continuation takes the first tainted outside kind up its chain.
+dawn_add_unit_test(test_auth_db_migrations_v122
+   SOURCES test_auth_db_migrations_v122.c
            ${AUTH_DB_SOURCES}
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
@@ -3810,6 +3838,7 @@ dawn_add_unit_test(test_memory_extraction_run
            ${SRC_ROOT}/src/llm/llm_tool_history.c
            ${SRC_ROOT}/src/llm/llm_tools_results.c
            ${SRC_ROOT}/src/llm/llm_tool_images.c
+           ${SRC_ROOT}/src/llm/llm_compaction_cached.c
            ${SESSION_UNIT_TEST_SOURCES}
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}

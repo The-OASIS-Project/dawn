@@ -366,6 +366,27 @@ static void test_inline_tools_beta(void) {
 /* A rejection reaches the session through the provider-neutral turn result
  * (the Claude provider notes it from the request's betas), taken once; the
  * next turn starts clean, the betas' own mark too. */
+/* An effort change in a message (an effort-only system message) carries its
+ * beta, on the Claude API. */
+static void test_message_effort_beta(void) {
+   json_object *req = request_for("claude-opus-5-5");
+   claude_betas_t b;
+   claude_betas_add(req, FIRST_PARTY, &b);
+   TEST_ASSERT_FALSE(b.effort);
+   TEST_ASSERT_NULL(strstr(header_of(&b), "mid-conversation-output-config-2026-07-01"));
+   json_object_object_add(req, "messages",
+                          json_tokener_parse("[{\"role\":\"user\",\"content\":\"Q\"},"
+                                             "{\"role\":\"system\",\"content\":[],"
+                                             "\"output_config\":{\"effort\":\"low\"}},"
+                                             "{\"role\":\"user\",\"content\":\"S\"}]"));
+   claude_betas_add(req, FIRST_PARTY, &b);
+   TEST_ASSERT_TRUE(b.effort);
+   TEST_ASSERT_FALSE(b.inline_tools);
+   TEST_ASSERT_NOT_NULL(strstr(header_of(&b), "mid-conversation-output-config-2026-07-01"));
+   TEST_ASSERT_NOT_NULL(strstr(header_of(&b), "cache-diagnosis-2026-04-07"));
+   json_object_put(req);
+}
+
 static void test_rejection_reaches_the_turn_result(void) {
    const char *model = "claude-opus-5-3";
    claude_betas_t b = { .inline_tools = true };
@@ -434,6 +455,7 @@ int main(void) {
    RUN_TEST(test_rejected_diagnostics_turn_off_alone);
    RUN_TEST(test_rejected_binding_field_turns_them_off);
    RUN_TEST(test_inline_tools_beta);
+   RUN_TEST(test_message_effort_beta);
    RUN_TEST(test_another_conversations_rejection_doesnt_change_this_render);
    RUN_TEST(test_rejection_reaches_the_turn_result);
    return UNITY_END();

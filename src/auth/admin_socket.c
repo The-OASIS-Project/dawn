@@ -1946,9 +1946,8 @@ static int conv_list_all_callback(const conversation_t *conv, const char *userna
 }
 
 static int handle_list_conversations(int client_fd, const char *payload, uint16_t payload_len) {
-   /* Parse filter: 4 bytes user_id, 4 bytes limit, 1 byte include_archived */
+   /* Parse filter: 4 bytes user_id, 4 bytes limit */
    int user_id = 0;
-   bool include_archived = false;
    conv_pagination_t pagination = { .limit = 20, .offset = 0 };
 
    if (payload_len >= 8) {
@@ -1957,9 +1956,6 @@ static int handle_list_conversations(int client_fd, const char *payload, uint16_
       user_id = val;
       memcpy(&val, payload + 4, 4);
       pagination.limit = (val > 0) ? val : 20;
-   }
-   if (payload_len >= 9) {
-      include_archived = (payload[8] != 0);
    }
 
    /* Allocate buffer for response */
@@ -1973,10 +1969,10 @@ static int handle_list_conversations(int client_fd, const char *payload, uint16_
    int rc;
    if (user_id > 0) {
       /* Filter by specific user */
-      rc = conv_db_list(user_id, include_archived, &pagination, conv_list_callback, &ctx);
+      rc = conv_db_list(user_id, &pagination, conv_list_callback, &ctx);
    } else {
       /* Admin: list all users' conversations */
-      rc = conv_db_list_all(include_archived, &pagination, conv_list_all_callback, &ctx);
+      rc = conv_db_list_all(&pagination, conv_list_all_callback, &ctx);
    }
 
    if (rc != AUTH_DB_SUCCESS) {

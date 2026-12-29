@@ -357,14 +357,14 @@ void webui_send_error_ex(struct session *session,
 /**
  * @brief Send context compaction notification to WebSocket client
  *
- * Sent after auto-compaction completes. The client can use this to trigger
- * conversation continuation in the database (archive old, create new with summary).
+ * Sent after auto-compaction completes; the conversation stays whole (the
+ * summary and watermark are stored in it).
  *
  * @param session Session to send to (must be SESSION_TYPE_WEBUI)
  * @param tokens_before Token count before compaction
  * @param tokens_after Token count after compaction
  * @param messages_summarized Number of messages that were summarized
- * @param summary The generated summary text (for continuation)
+ * @param summary The generated summary text
  * @param level Compaction escalation level used (0=normal, 1=aggressive, 2=deterministic)
  * @param conversation_id Conversation that was compacted (0 = unknown)
  *

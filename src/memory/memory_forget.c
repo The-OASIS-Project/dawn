@@ -30,19 +30,10 @@
 #include "memory/memory_export.h"
 #include "memory/memory_extraction.h"
 
-/* The conversation plus its continuations.  MEMORY_FORGET_TOO_LONG past
- * CONV_CHAIN_MAX; FAILURE when none is the user's. */
-static int load_chain(int user_id, int64_t conv_id, int64_t *ids, int *n) {
-   const int rc = conv_db_continuation_chain(conv_id, user_id, ids, CONV_CHAIN_MAX, n);
-   if (rc == AUTH_DB_LIMIT_EXCEEDED) {
-      OLOG_WARNING("memory_forget: conversation %lld has more than %d continuations",
-                   (long long)conv_id, CONV_CHAIN_MAX);
-      return MEMORY_FORGET_TOO_LONG;
-   }
-   if (rc != AUTH_DB_SUCCESS || *n <= 0) {
-      return FAILURE;
-   }
-   return SUCCESS;
+/* FAILURE unless conversation @p conv_id is the user's. */
+static int check_owner(int user_id, int64_t conv_id) {
+   bool is_private = false;
+   return conv_db_is_private(conv_id, user_id, &is_private) == AUTH_DB_SUCCESS ? SUCCESS : FAILURE;
 }
 
 int memory_conversation_learned(int user_id, int64_t conv_id, memory_conv_learned_t *out) {
@@ -50,18 +41,15 @@ int memory_conversation_learned(int user_id, int64_t conv_id, memory_conv_learne
       return FAILURE;
    }
    memset(out, 0, sizeof(*out));
-   int64_t ids[CONV_CHAIN_MAX];
-   int n = 0;
-   const int chain_rc = load_chain(user_id, conv_id, ids, &n);
-   if (chain_rc != SUCCESS) {
-      return chain_rc;
+   if (check_owner(user_id, conv_id) != SUCCESS) {
+      return FAILURE;
    }
    /* A count that misses rows still being written would undersell what a forget
     * removes, so let an in-flight extraction finish first (no hold: counting
     * needn't keep a new one from starting).  If the wait runs out, count what
     * is there. */
    (void)memory_extraction_wait_idle(user_id, MEMORY_FORGET_WAIT_SEC);
-   return memory_db_conversations_learned_count(user_id, ids, n, out) == MEMORY_DB_SUCCESS
+   return memory_db_conversation_learned_count(user_id, conv_id, out) == MEMORY_DB_SUCCESS
               ? SUCCESS
               : FAILURE;
 }
@@ -72,11 +60,8 @@ int memory_forget_conversation(int user_id, int64_t conv_id, memory_conv_learned
    if (deleted_out) {
       *deleted_out = d;
    }
-   int64_t ids[CONV_CHAIN_MAX];
-   int n = 0;
-   const int chain_rc = load_chain(user_id, conv_id, ids, &n);
-   if (chain_rc != SUCCESS) {
-      return chain_rc;
+   if (check_owner(user_id, conv_id) != SUCCESS) {
+      return FAILURE;
    }
    if (!memory_extraction_hold_user(user_id, MEMORY_FORGET_WAIT_SEC)) {
       OLOG_WARNING("memory_forget: user %d conversation %lld: extraction still running; not "
@@ -84,17 +69,18 @@ int memory_forget_conversation(int user_id, int64_t conv_id, memory_conv_learned
                    user_id, (long long)conv_id);
       return MEMORY_FORGET_BUSY;
    }
-   /* A queued extraction of these would learn them again once the hold lets go. */
-   memory_extraction_unqueue_conversations(user_id, ids, n);
-   int rc = memory_db_conversations_forget(user_id, ids, n, &d);
+   /* A queued extraction of it would learn them again once the hold lets go (one
+    * of a conversation split from it finds it marked extracted by the forget). */
+   memory_extraction_unqueue_conversation(user_id, conv_id);
+   int rc = memory_db_conversation_forget(user_id, conv_id, &d);
    memory_extraction_release_user(user_id);
    if (rc != MEMORY_DB_SUCCESS) {
       return FAILURE;
    }
 
-   OLOG_INFO("memory_forget: user %d conversation %lld (+%d continuation(s)): removed %d facts, "
+   OLOG_INFO("memory_forget: user %d conversation %lld: removed %d facts, "
              "%d summaries, %d relations, %d preferences, %d entities; %d earlier value(s) back",
-             user_id, (long long)conv_id, n - 1, d.facts, d.summaries, d.relations, d.preferences,
+             user_id, (long long)conv_id, d.facts, d.summaries, d.relations, d.preferences,
              d.entities, d.restored);
    if (deleted_out) {
       *deleted_out = d;

@@ -27,14 +27,16 @@
 
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+#include "llm/llm_history_kind.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 struct json_object;
-
-#define LLM_CONTEXT_SUMMARY_TARGET_L3 150 /* Hard budget for L3 mechanical truncation */
 
 /* A normal summary's word budget: one word per this many estimated tokens of
  * what it replaces (the estimate reads ~2x under a large model's real count,
@@ -43,6 +45,22 @@ struct json_object;
 #define LLM_COMPACTION_TOKENS_PER_WORD 40
 #define LLM_COMPACTION_SUMMARY_WORDS_MIN 100
 #define LLM_COMPACTION_SUMMARY_WORDS_MAX 1500
+
+/* A summary word in characters (a word and the space after it): the mechanical
+ * summary's size from its word budget. */
+#define LLM_COMPACTION_CHARS_PER_WORD 6
+
+/* The size estimate's characters per token (a heuristic: real tokenizers read
+ * English at 3.5-4.5; llm_context's calibration corrects for the model). */
+#define LLM_COMPACTION_CHARS_PER_TOKEN 4
+
+/* What a message adds to the estimate beside its text (role, separators), in
+ * characters. */
+#define LLM_COMPACTION_MESSAGE_CHARS 20
+
+/* The CONVERSATION SUMMARY framing around a summary in the history
+ * (llm_history_summary_text, with the tag), in characters. */
+#define LLM_COMPACTION_SUMMARY_FRAME_CHARS 120
 
 /* An image's share of the estimate: vision providers bill an image by its
  * pixel tiles, not its encoded size, so a flat, generous charge per image
@@ -56,7 +74,7 @@ struct json_object;
  */
 typedef enum {
    LLM_COMPACT_NORMAL = 0,       /* An LLM summary in sections, sized to what it replaces */
-   LLM_COMPACT_AGGRESSIVE = 1,   /* An LLM summary, at most five bullets */
+   LLM_COMPACT_AGGRESSIVE = 1,   /* An LLM summary in bullets, in half the words */
    LLM_COMPACT_DETERMINISTIC = 2 /* Mechanical: one short line per message, no LLM call */
 } llm_compaction_level_t;
 
@@ -67,6 +85,20 @@ typedef enum {
  *        @p input_tokens (LLM_COMPACTION_TOKENS_PER_WORD, within the bounds)
  */
 int llm_compaction_summary_words(int input_tokens);
+
+/**
+ * @brief A condensed summary's word budget for summaries estimated at
+ *        @p input_tokens: 1/LLM_SUMMARY_CONDENSE_DIVISOR of their words, within
+ *        the L1 bounds
+ */
+int llm_compaction_condensed_words(int input_tokens);
+
+/**
+ * @brief The word budget of a summary at @p level of a range estimated at
+ *        @p input_tokens: a normal one's (llm_compaction_summary_words), half
+ *        that for an aggressive or a mechanical one (the LCM paper's T/2)
+ */
+int llm_compaction_level_words(llm_compaction_level_t level, int input_tokens);
 
 /**
  * @brief The tokens a compaction aims for: well under the hard threshold, so
@@ -90,11 +122,13 @@ char *llm_compaction_deterministic(struct json_object *to_summarize, int token_b
 
 /**
  * @brief An LLM summary of @p to_summarize at @p level (normal or aggressive),
- *        a normal one in at most @p words words (sized to the range's text,
- *        reasoning left out; 0 for aggressive); heap
- *        (caller frees), or NULL when the call fails.
+ *        in at most @p words words (llm_compaction_level_words of the range's
+ *        text, reasoning left out), with @p context (the conversation's
+ *        summaries so far, or NULL) to read and not restate; heap (caller
+ *        frees), or NULL when the call fails.
  */
 typedef char *(*llm_compaction_summarize_fn)(struct json_object *to_summarize,
+                                             const char *context,
                                              llm_compaction_level_t level,
                                              int words,
                                              void *ctx);
@@ -219,22 +253,180 @@ float llm_compaction_density(const llm_compaction_calibration_t *cal);
 /** Maximum bytes of a summary (capped when it is made, never on reload). */
 #define LLM_COMPACTION_SUMMARY_MAX 16384
 
+/*
+ * Condensing (fan-in): a conversation's summary stack stays within a budget.
+ * When it is over, LLM_SUMMARY_FANIN of its oldest entries at the lowest
+ * depth that has that many in a row become one node a depth above them, a
+ * summary of their texts (not their rows), so a span is summarized again
+ * about log_K(n) times (the LCM paper's condensed nodes).
+ */
+#define LLM_SUMMARY_FANIN 4
+/* A condensed summary keeps this share of the words it replaces (1/N), within
+ * the L1 bounds: summaries are already dense, so they are not re-sized by the
+ * tokens-per-word rule meant for raw history (four full leaves -> one full). */
+#define LLM_SUMMARY_CONDENSE_DIVISOR 2
+
+/* The stack's budget: this share of the model's window ... */
+#define LLM_SUMMARY_STACK_FRACTION 0.03f
+/* ... and never less than this many full normal summaries (the most words,
+ * in tokens): two fan-ins of leaves at their largest. */
+#define LLM_SUMMARY_STACK_MIN_LEAVES 8
+
+/* The smallest model window DAWN supports, in tokens (128K).  It is set by the
+ * tool definitions sent with every request (about 101 KB today, ~25K tokens,
+ * which alone nearly fill a 32K window), and should come down when they
+ * shrink, with the stack's floor above.  A session on a smaller window warns
+ * once; nothing is refused. */
+#define LLM_COMPACTION_MIN_WINDOW 128000
+
+/**
+ * @brief The summary stack's budget on a @p window-token model (0: unknown):
+ *        LLM_SUMMARY_STACK_FRACTION of it, never under
+ *        LLM_SUMMARY_STACK_MIN_LEAVES full normal summaries
+ */
+int llm_compaction_stack_budget(int window);
+
+/** @brief The tokens @p n entries of a stack add to a request (4 characters a
+ *         token, and 20 each for its framing) */
+int llm_compaction_stack_tokens(const llm_summary_entry_t *stack, int n);
+
+/**
+ * @brief Where the next condensing starts: the oldest run of
+ *        LLM_SUMMARY_FANIN entries of one depth, at the lowest depth that has
+ *        one; -1 when none has
+ *
+ * A stack's depths never rise from oldest to newest (a leaf is appended at 0,
+ * a condensed node takes its children's place one above them), so a depth's
+ * entries are in a row.
+ */
+int llm_compaction_fanin_at(const llm_summary_entry_t *stack, int n);
+
+/** One condensing: LLM_SUMMARY_FANIN entries from @p at made one node. */
+typedef struct llm_condensed {
+   int at;        /**< where its children started in the stack, as it stood */
+   int depth;     /**< the deepest child's, plus one */
+   char *text;    /**< labelled, as stored and sent (heap) */
+   int64_t first; /**< the first child's first row and the last child's last */
+   int64_t last;
+   time_t from; /**< without rows: the first child's from, the last's until */
+   time_t until;
+} llm_condensed_t;
+
+/** Free @p n condensed nodes' texts and the array. */
+void llm_condensed_free(llm_condensed_t *nodes, int n);
+
+/**
+ * @brief Summarize @p texts (one summary per message) with @p context (the
+ *        summaries before them, or NULL) for @p node, labelled: heap, or NULL
+ *        when it failed
+ */
+typedef char *(*llm_condense_fn)(struct json_object *texts,
+                                 const char *context,
+                                 const llm_condensed_t *node,
+                                 void *ctx);
+
+/**
+ * @brief Condense @p stack (*@p n entries, in place) while it is over the
+ *        budget of a @p window-token model and a run can be condensed
+ *
+ * Each condensing replaces its children by one entry (@p fn's text, owned by
+ * @p out) and is recorded in @p out, in order (room for *@p n).  A failed
+ * call stops it: what was condensed before stands.
+ *
+ * @return How many were made
+ */
+int llm_compaction_condense(llm_summary_entry_t *stack,
+                            int *n,
+                            int window,
+                            llm_condense_fn fn,
+                            void *ctx,
+                            llm_condensed_t *out);
+
+/**
+ * @brief A normal summary of @p texts (summaries, one per message) in the
+ *        words their size gives (llm_compaction_condensed_words), with
+ *        @p context to read, neutralized and @p tag's secret masked as
+ *        llm_compaction_summarize() does.  Only a model's summary: NULL when
+ *        @p summarize fails (no shorter or mechanical one).
+ */
+char *llm_compaction_summarize_texts(struct json_object *texts,
+                                     const char *context,
+                                     const char *tag,
+                                     llm_compaction_summarize_fn summarize,
+                                     void *ctx);
+
+/**
+ * @brief The summarizer's prompt for @p clean (the range as it reads it: no
+ *        reasoning, no images) at @p level in @p words words: the
+ *        instructions, @p context (the summaries so far, or NULL) fenced on
+ *        its own, then the range, each fence closed by a delimiter made for
+ *        this call (a fixed one is public: any tool result or page could carry
+ *        it to end the fence early)
+ *
+ * @return Heap text (caller frees), or NULL when out of memory or no random
+ *         delimiter could be made
+ */
+char *llm_compaction_prompt(struct json_object *clean,
+                            const char *context,
+                            llm_compaction_level_t level,
+                            int words);
+
+/** The word budget of a normal (L1) summary of @p range (its text, reasoning left out). */
+int llm_compaction_leaf_words(struct json_object *range);
+
+/**
+ * @brief A normal (L1) summary made elsewhere (@p reply, taken),
+ *        neutralized and @p tag masked, when llm_compaction_summarize() would
+ *        keep it at L1: with @p kept_tokens it fits @p target_tokens, or what
+ *        is kept is past the target on its own
+ * @param over Set when there was a summary and it was over the target (the
+ *        ladder goes on from L2)
+ * @return The summary (heap), or NULL (freed) when there was none or it would
+ *         escalate
+ */
+char *llm_compaction_leaf_taken(char *reply,
+                                int kept_tokens,
+                                int target_tokens,
+                                const char *tag,
+                                bool *over);
+
+/** Room for llm_compaction_kept_quote()'s quote. */
+#define LLM_COMPACTION_QUOTE_MAX 256
+
+/**
+ * @brief The opening words of @p hist's message @p kept_at, the first one a
+ *        compaction keeps, for an instruction that names where the summary
+ *        stops (white space as single spaces, "..." when cut)
+ * @param out At least LLM_COMPACTION_QUOTE_MAX bytes
+ * @return false ("" in @p out) when that message isn't the user's own question
+ *         (an envelope, a tool result, no text), or when another question in
+ *         @p hist opens with the same words: the quote wouldn't name one place
+ */
+bool llm_compaction_kept_quote(struct json_object *hist, int kept_at, char *out, size_t out_len);
+
 /**
  * @brief Summarize @p to_summarize, escalating until the history fits
  *
  * L1 (@p summarize, normal), L2 (@p summarize, aggressive), then L3
  * (mechanical, always accepted): the first whose result, with @p kept_tokens,
- * fits @p target_tokens.  An L1 longer than its input skips L2.  The text is
+ * fits @p target_tokens.  An L1 longer than its input skips L2; with
+ * @p kept_tokens alone past the target (what the history keeps, the
+ * conversation's other summaries with it), no shorter summary would fit, so
+ * the first result is taken.  The text is
  * neutralized and @p tag's secret masked: it was written from untrusted
  * history, and is replayed as DAWN's.
  *
+ * @param context The conversation's summaries so far (NULL: none): given to
+ *        @p summarize to read, never part of the range or its size
  * @param cancel Set when the summary is no longer wanted (NULL: never): a
  *        failed call then ends it, without the mechanical fallback
- * @param level_out The level used
+ * @param level_out In: the level to start at (L2 after an L1 made elsewhere
+ *        was too long; NULL: L1); out: the level used
  * @return The summary (heap, caller frees), or NULL if every level failed or
  *         it was cancelled
  */
 char *llm_compaction_summarize(struct json_object *to_summarize,
+                               const char *context,
                                int kept_tokens,
                                int target_tokens,
                                const char *tag,

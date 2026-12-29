@@ -1436,8 +1436,7 @@ An assistant row whose text links conversations its user may open carries `conve
 
 `context_items` (flag `context_items`): an array of item ids (`fact:8502`, in the
 vocabulary of `context_injection`'s `items[].item_id`), every memory item the restored
-history shows the model, each once; `[]` when it shows none (or the conversation is
-archived, so no history is restored).  Left out when it couldn't be read.
+history shows the model, each once; `[]` when it shows none.  Left out when it couldn't be read.
 
 #### `set_active_conversation`
 Re-anchor the connection's active conversation **without** replaying history — a
@@ -1502,10 +1501,11 @@ yet, it sets the privacy of the next conversation this connection creates, typed
 gets no reply. That lasts until a conversation is created or loaded or the session is cleared,
 and lives on the connection: send it again after a reconnect.
 
-When marking private, the response also carries `also_private`: the ids of the conversation's
-continuations, which went private with it. Then, once any memory extraction in flight has
-finished, a `conversation_learned` frame reports what the conversation already taught, so the
-client can offer to forget it.
+When marking private, the conversation's background jobs go private with it, and so does any
+conversation split from it before June 2026 (a continuation); the response then carries
+`also_private`, those continuations' ids. Then, once any memory extraction in flight has
+finished, a `conversation_learned` frame reports what the conversation (with its
+continuations) already taught, so the client can offer to forget it.
 
 #### `set_pinned`
 Pin or unpin a conversation.
@@ -1554,13 +1554,14 @@ Response: `conversation_learned`
   be made or started).
 
 #### `forget_conversation_memories`
-Forget what a conversation taught (private or not; the user's own conversations only).
+Forget what a conversation taught, and any conversation split from it before June 2026
+(private or not; the user's own conversations only).
 ```json
 {"type": "forget_conversation_memories", "payload": {"conversation_id": 42}}
 ```
 Response: `forget_conversation_memories_response`, with `conversation_id`, `success`, and on
 success the counts removed (the same fields as `conversation_learned`); on failure `error`
-says why (memory still being saved from the conversation, too many continuations, busy).
+says why (memory still being saved from the conversation, busy).
 
 #### `reassign_conversation`
 Reassign a conversation to a different user. **Admin only.**
@@ -1599,7 +1600,6 @@ Response:
             "id": 42, "title": "Trip planning",
             "created_at": "2026-11-20T10:00:00Z", "updated_at": "2026-11-20T10:30:00Z",
             "message_count": 12, "origin": "webui", "is_private": false,
-            "continued_from": null,
             "llm_settings": { "follows_default": true, "llm_type": "cloud", "cloud_provider": "claude",
                               "model": "…", "thinking_mode": "auto", "reasoning_effort": "medium" }
          },
@@ -1677,19 +1677,6 @@ Store a new conversation's LLM settings with its first message (only while it ha
 - Empty `llm_type`, `cloud_provider` and `model`: the conversation has no selection of
   its own and follows the default (`follows_default`); only its reasoning is stored.
 - Response: `lock_conversation_llm_response`
-
-#### `continue_conversation`
-Continue a conversation after context compaction (create new DB entry linked to old).
-```json
-{
-   "type": "continue_conversation",
-   "payload": {
-      "conversation_id": 42,
-      "summary": "Previous conversation summary..."
-   }
-}
-```
-Response: `continue_conversation_response`
 
 #### `clear_session`
 Clear the current session's conversation context (without saving).
@@ -2101,8 +2088,7 @@ messages: they never appear in `messages`, the history, or what the model is sen
 ```
 
 - `conversation_id`: the conversation whose messages hold `after_message_id`: the one the batch
-  read, never the root of a continuation chain (a continued conversation is its own and gets its
-  own batches); `null` for a batch with none.
+  read; `null` for a batch with none.
 - `conversation_title`: that conversation's title as it is when the frame is built (at most 255
   bytes; may be `""`); `null` when `conversation_id` is `null` or the conversation is gone.  A
   rename sends no `memory_batch`: update shown batches from `conversation_renamed`.  Absent on
@@ -6449,7 +6435,6 @@ Satellites also receive the same streaming messages as WebUI clients:
 | `search_conversations` | `search_conversations_response` |
 | `save_message` | `save_message_response` |
 | `lock_conversation_llm` | `lock_conversation_llm_response` |
-| `continue_conversation` | `continue_conversation_response` |
 | `clear_session` | `clear_session_response` |
 | `get_memory_stats` | `get_memory_stats_response` |
 | `list_memory_facts` | `list_memory_facts_response` |

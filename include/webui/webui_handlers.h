@@ -89,8 +89,7 @@ void handle_unlock_user(ws_connection_t *conn, struct json_object *payload);
  * thinking).
  *
  * Used by both webui_conn_create_session (session expiry recovery) and
- * handle_load_conversation (sidebar click). Caller owns the conversation_t
- * and must call conv_free() after this returns.
+ * handle_load_conversation (sidebar click).
  *
  * @param conn Connection with authenticated user
  * @param conv Conversation metadata (already fetched via conv_db_get)
@@ -121,11 +120,6 @@ void handle_new_conversation(ws_connection_t *conn, struct json_object *payload)
  * @brief Clear session history for a fresh start
  */
 void handle_clear_session(ws_connection_t *conn);
-
-/**
- * @brief Continue a conversation (after context compaction)
- */
-void handle_continue_conversation(ws_connection_t *conn, struct json_object *payload);
 
 /**
  * @brief Load a conversation and its messages
@@ -278,7 +272,7 @@ void handle_rename_conversation(ws_connection_t *conn, struct json_object *paylo
 /**
  * @brief Set private mode for a conversation (webui_conv_memory.c)
  *
- * Private conversations (and their continuations) are excluded from memory
+ * Private conversations (and their jobs) are excluded from memory
  * extraction.  Going private also sends a `conversation_learned` frame, once any
  * in-flight extraction has finished, with what was already learned.
  */
@@ -294,8 +288,8 @@ void handle_set_private(ws_connection_t *conn, struct json_object *payload);
 void handle_conversation_learned_request(ws_connection_t *conn, struct json_object *payload);
 
 /**
- * @brief Forget every memory learned from a conversation and its continuations
- *        (webui_conv_memory.c; offered after it is marked private)
+ * @brief Forget every memory learned from a conversation (webui_conv_memory.c;
+ *        offered after it is marked private)
  *
  * Runs on a worker; answers with forget_conversation_memories_response.
  */

@@ -676,6 +676,7 @@ set(DAWN_SOURCES
     src/llm/llm_reasoning_details.c
     src/llm/llm_compaction_range.c
     src/llm/llm_compaction.c
+    src/llm/llm_compaction_cached.c
     src/llm/llm_tool_view.c
     src/llm/llm_tool_view_path.c
     src/llm/llm_pricing.c
@@ -1052,6 +1053,8 @@ list(APPEND DAWN_SOURCES
     src/auth/auth_db_migrations_v118.c
     src/auth/auth_db_migrations_v119.c
     src/auth/auth_db_migrations_v120.c
+    src/auth/auth_db_migrations_v121.c
+    src/auth/auth_db_migrations_v122.c
     src/auth/auth_db_messages.c
     src/auth/auth_db_conv_prefix.c
     src/auth/auth_db_conv_search.c
@@ -1067,6 +1070,7 @@ list(APPEND DAWN_SOURCES
     # they can't live in the ENABLE_AUTH-gated block below (breaks local / ci with
     # WEBUI off).  The admin-socket transports that USE these stay AUTH-gated.
     src/auth/auth_db_conv.c
+    src/auth/auth_db_summary_nodes.c
     src/auth/auth_db_jobs.c
     src/auth/auth_db_research.c
     src/auth/auth_db_events.c

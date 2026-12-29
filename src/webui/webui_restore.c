@@ -58,8 +58,8 @@ static json_object *webui_build_conversation_context(int user_id,
                                                      const conversation_t *conv,
                                                      int64_t conv_id,
                                                      int *count_out) {
-   return memory_history_request_context(conv_id, user_id, conv->context_watermark_msg_id,
-                                         conv->compaction_summary, NULL, count_out);
+   return memory_history_request_context(conv_id, user_id, conv->context_watermark_msg_id, NULL,
+                                         count_out);
 }
 
 /* A conversation's stored LLM settings (llm_selection_from_row: none of its own
@@ -131,7 +131,6 @@ json_object *webui_turn_history_loader(int user_id,
    conversation_t conv;
    memset(&conv, 0, sizeof(conv));
    if (conv_db_get(conv_id, user_id, &conv) != AUTH_DB_SUCCESS) {
-      conv_free(&conv);
       return NULL;
    }
    int count = 0;
@@ -139,6 +138,5 @@ json_object *webui_turn_history_loader(int user_id,
    if (hist) {
       conversation_llm_config(&conv, cfg_out);
    }
-   conv_free(&conv);
    return hist;
 }

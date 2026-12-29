@@ -121,37 +121,21 @@ static void add_route_fields(json_object *request, const llm_claude_route_t *rou
    }
 }
 
-static char *claude_chat_completion_once(struct json_object *conversation_history,
-                                         const char *input_text,
-                                         const char *base_url,
-                                         const char *api_key,
-                                         const char *model) {
+/* POST @p payload (a Messages request carrying @p betas) to @p base_url and
+ * record its usage; @p timeout_ms 0: the call's effective timeout.  Returns
+ * the parsed response (caller puts), or NULL on any failure (a rejected beta
+ * marks the retry, claude_betas_rejected). */
+static json_object *claude_post(const char *payload,
+                                const char *base_url,
+                                const char *api_key,
+                                claude_betas_t *betas,
+                                int timeout_ms) {
    CURL *curl_handle = NULL;
    CURLcode res;
    struct curl_slist *headers = NULL;
    char full_url[2048];
    curl_buffer_t chunk;
-   char *response = NULL;
-
-   // Convert OpenAI format to Claude format.
-   // Always iteration 0: non-streaming does not support tool execution loops,
-   // so orphaned tool_use filtering is always needed to clean up any history artifacts.
-   char carrier[LLM_CARRIER_MAX];
-   llm_request_carrier(base_url, api_key, carrier, sizeof(carrier));
-   json_object *request = convert_to_claude_format(conversation_history, input_text, model, carrier,
-                                                   0, claude_betas_render_inline(base_url), false);
-   if (!request) {
-      OLOG_ERROR("Failed to convert conversation to Claude format");
-      return NULL;
-   }
-
    const llm_claude_route_t route = llm_claude_route(base_url);
-   add_route_fields(request, &route);
-   claude_betas_t betas;
-   claude_betas_add(request, base_url, &betas);
-   llm_cache_monitor_note_request(request); /* for this call's "LLM cache:" line */
-   const char *payload = json_object_to_json_string_ext(
-       request, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
 
    // Initialize response buffer
    curl_buffer_init(&chunk);
@@ -160,7 +144,6 @@ static char *claude_chat_completion_once(struct json_object *conversation_histor
    if (!llm_check_connection(base_url, 4)) {
       llm_set_last_error(LLM_ERR_TRANSIENT_NETWORK);
       OLOG_ERROR("Pre-flight connection check failed (cloud unreachable)");
-      json_object_put(request);
       return NULL;
    }
 
@@ -168,11 +151,10 @@ static char *claude_chat_completion_once(struct json_object *conversation_histor
    curl_handle = curl_easy_init();
    if (!curl_handle) {
       OLOG_ERROR("Failed to initialize CURL");
-      json_object_put(request);
       return NULL;
    }
 
-   headers = build_claude_headers(api_key, &route, &betas);
+   headers = build_claude_headers(api_key, &route, betas);
    snprintf(full_url, sizeof(full_url), "%s%s", base_url, CLAUDE_MESSAGES_ENDPOINT);
 
    curl_easy_setopt(curl_handle, CURLOPT_URL, full_url);
@@ -191,7 +173,7 @@ static char *claude_chat_completion_once(struct json_object *conversation_histor
    curl_easy_setopt(curl_handle, CURLOPT_CONNECTTIMEOUT_MS, LLM_CONNECT_TIMEOUT_MS);
 
    // Set overall timeout from config (default 30000ms)
-   int effective_timeout = llm_get_effective_timeout_ms();
+   const int effective_timeout = timeout_ms > 0 ? timeout_ms : llm_get_effective_timeout_ms();
    if (effective_timeout > 0) {
       curl_easy_setopt(curl_handle, CURLOPT_TIMEOUT_MS, (long)effective_timeout);
    }
@@ -216,7 +198,6 @@ static char *claude_chat_completion_once(struct json_object *conversation_histor
       curl_easy_cleanup(curl_handle);
       curl_slist_free_all(headers);
       curl_buffer_free(&chunk);
-      json_object_put(request);
       return NULL;
    }
 
@@ -225,9 +206,9 @@ static char *claude_chat_completion_once(struct json_object *conversation_histor
    curl_easy_getinfo(curl_handle, CURLINFO_RESPONSE_CODE, &http_code);
 
    if (http_code != 200) {
-      if (claude_betas_rejected(http_code, chunk.data, &betas)) {
+      if (claude_betas_rejected(http_code, chunk.data, betas)) {
          /* retried without them by llm_claude_chat_completion */
-         if (betas.inline_rejected) {
+         if (betas->inline_rejected) {
             llm_note_inline_tools_rejected();
          }
       } else if (http_code == 401) {
@@ -246,19 +227,17 @@ static char *claude_chat_completion_once(struct json_object *conversation_histor
       curl_easy_cleanup(curl_handle);
       curl_slist_free_all(headers);
       curl_buffer_free(&chunk);
-      json_object_put(request);
       return NULL;
    }
 
    curl_easy_cleanup(curl_handle);
    curl_slist_free_all(headers);
-   json_object_put(request);
 
    // Parse Claude response
    json_object *parsed = json_tokener_parse(chunk.data);
+   curl_buffer_free(&chunk);
    if (!parsed) {
       OLOG_ERROR("Failed to parse Claude response");
-      curl_buffer_free(&chunk);
       return NULL;
    }
 
@@ -340,6 +319,41 @@ static char *claude_chat_completion_once(struct json_object *conversation_histor
       llm_context_update_usage(llm_context_usage_session(session), &usage);
    }
 
+   return parsed;
+}
+
+static char *claude_chat_completion_once(struct json_object *conversation_history,
+                                         const char *input_text,
+                                         const char *base_url,
+                                         const char *api_key,
+                                         const char *model) {
+   char *response = NULL;
+
+   // Convert OpenAI format to Claude format.
+   // Always iteration 0: non-streaming does not support tool execution loops,
+   // so orphaned tool_use filtering is always needed to clean up any history artifacts.
+   char carrier[LLM_CARRIER_MAX];
+   llm_request_carrier(base_url, api_key, carrier, sizeof(carrier));
+   json_object *request = convert_to_claude_format(conversation_history, input_text, model, carrier,
+                                                   0, claude_betas_render_inline(base_url), false);
+   if (!request) {
+      OLOG_ERROR("Failed to convert conversation to Claude format");
+      return NULL;
+   }
+
+   const llm_claude_route_t route = llm_claude_route(base_url);
+   add_route_fields(request, &route);
+   claude_betas_t betas;
+   claude_betas_add(request, base_url, &betas);
+   llm_cache_monitor_note_request(request); /* for this call's "LLM cache:" line */
+   const char *payload = json_object_to_json_string_ext(
+       request, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
+   json_object *parsed = claude_post(payload, base_url, api_key, &betas, 0);
+   json_object_put(request);
+   if (!parsed) {
+      return NULL;
+   }
+
    /* The reply is its text blocks; a model that can't turn thinking off may put
     * a thinking block first. */
    json_object *content_array = NULL;
@@ -367,7 +381,6 @@ static char *claude_chat_completion_once(struct json_object *conversation_histor
    }
 
    json_object_put(parsed);
-   curl_buffer_free(&chunk);
 
    return response;
 }
@@ -797,4 +810,72 @@ int llm_claude_streaming_single_shot(struct json_object *conversation_history,
    }
    claude_betas_take_retry(); /* no mark outlives this call */
    return rc;
+}
+
+bool llm_claude_prebuild(struct json_object *history,
+                         const char *message,
+                         const char *effort,
+                         int max_tokens,
+                         const char *base_url,
+                         const char *api_key,
+                         const char *model,
+                         llm_claude_prebuilt_t *out) {
+   memset(out, 0, sizeof(*out));
+   char carrier[LLM_CARRIER_MAX];
+   llm_request_carrier(base_url, api_key, carrier, sizeof(carrier));
+   json_object *request = llm_claude_next_request(history, message, effort, model, carrier,
+                                                  claude_betas_render_inline(base_url));
+   if (!request) {
+      return false;
+   }
+   if (max_tokens > 0) {
+      json_object_object_add(request, "max_tokens", json_object_new_int(max_tokens));
+   }
+   const llm_claude_route_t route = llm_claude_route(base_url);
+   add_route_fields(request, &route);
+   claude_betas_add(request, base_url, &out->betas);
+   llm_cache_monitor_note_of(request, &out->noted);
+   out->body = strdup(json_object_to_json_string_ext(request, JSON_C_TO_STRING_PLAIN |
+                                                                  JSON_C_TO_STRING_NOSLASHESCAPE));
+   json_object_put(request);
+   return out->body != NULL;
+}
+
+char *llm_claude_send_prebuilt(const llm_claude_prebuilt_t *request,
+                               const char *base_url,
+                               const char *api_key,
+                               int timeout_ms) {
+   if (!request || !request->body) {
+      return NULL;
+   }
+   llm_cache_monitor_note_set(&request->noted); /* for this call's "LLM cache:" line */
+   claude_betas_t betas = request->betas;
+   json_object *parsed = claude_post(request->body, base_url, api_key, &betas, timeout_ms);
+   claude_betas_take_retry(); /* sent once: no mark outlives it */
+   if (!parsed) {
+      return NULL;
+   }
+   char *text = llm_claude_text_reply(parsed);
+   json_object *usage = NULL;
+   json_object *details = NULL;
+   json_object *v = NULL;
+   int output = 0;
+   int thinking = 0;
+   if (json_object_object_get_ex(parsed, "usage", &usage)) {
+      if (json_object_object_get_ex(usage, "output_tokens", &v)) {
+         output = json_object_get_int(v);
+      }
+      if (json_object_object_get_ex(usage, "output_tokens_details", &details) &&
+          json_object_object_get_ex(details, "thinking_tokens", &v)) {
+         thinking = json_object_get_int(v);
+      }
+   }
+   const char *stop = json_object_object_get_ex(parsed, "stop_reason", &v)
+                          ? json_object_get_string(v)
+                          : "?";
+   OLOG_INFO("Claude: summary on the conversation's request: %d output tokens (%d thinking), "
+             "stop=%s%s",
+             output, thinking, stop ? stop : "?", text ? "" : "; not a summary (no text alone)");
+   json_object_put(parsed);
+   return text;
 }

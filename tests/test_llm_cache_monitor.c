@@ -508,9 +508,13 @@ void test_a_failed_write_keeps_the_rows(void) {
 static void test_one_off_calls(void) {
    TEST_ASSERT_FALSE(llm_cache_monitor_one_off_call());
    static const llm_call_kind_t k_one_off[] = { LLM_CALL_COMPACTION, LLM_CALL_EXTRACTION };
-   static const llm_call_kind_t k_kept[] = { LLM_CALL_TURN,       LLM_CALL_TOOL_ITER,
-                                             LLM_CALL_JOB,        LLM_CALL_BRIEFING,
-                                             LLM_CALL_SUMMARIZER, LLM_CALL_CONSOLIDATION };
+   static const llm_call_kind_t k_kept[] = { LLM_CALL_TURN,
+                                             LLM_CALL_TOOL_ITER,
+                                             LLM_CALL_JOB,
+                                             LLM_CALL_BRIEFING,
+                                             LLM_CALL_SUMMARIZER,
+                                             LLM_CALL_CONSOLIDATION,
+                                             LLM_CALL_COMPACTION_CACHED };
    for (size_t i = 0; i < sizeof(k_one_off) / sizeof(k_one_off[0]); i++) {
       const int prev = llm_cache_monitor_push_kind(k_one_off[i]);
       TEST_ASSERT_TRUE(llm_cache_monitor_one_off_call());
@@ -523,6 +527,37 @@ static void test_one_off_calls(void) {
    }
 }
 
+
+/* A request reads the cache when the conversation's last call on its key
+ * left something within the TTL, with the same prefix, and the history
+ * wasn't rewritten since.  A leaf made on that request is a side call of its
+ * own name. */
+static void test_warm_is_the_last_call_within_its_ttl(void) {
+   llm_cache_state_t state;
+   TEST_ASSERT_FALSE(llm_cache_monitor_warm_at(7, 70, &P1, 300000, 1000)); /* no call yet */
+   (void)expect(&P1, 5000, 1000, &state);
+   TEST_ASSERT_TRUE(llm_cache_monitor_warm_at(7, 70, &P1, 300000, 2000));
+   /* By its time alone, before a request is built: any prefix. */
+   TEST_ASSERT_TRUE(llm_cache_monitor_warm_at(7, 70, NULL, 300000, 2000));
+   TEST_ASSERT_FALSE(llm_cache_monitor_warm_at(7, 70, NULL, 300000, 301000));
+   TEST_ASSERT_FALSE(llm_cache_monitor_warm_at(7, 70, &P1, 300000, 301000)); /* expired */
+   TEST_ASSERT_FALSE(
+       llm_cache_monitor_warm_at(7, 71, &P1, 300000, 2000)); /* another conversation */
+   llm_cache_prefix_t other = P1;
+   other.model = 9;
+   TEST_ASSERT_FALSE(llm_cache_monitor_warm_at(7, 70, &other, 300000, 2000));
+   other = P1;
+   other.tools = 9; /* the tools, or a forced tool_choice */
+   TEST_ASSERT_FALSE(llm_cache_monitor_warm_at(7, 70, &other, 300000, 2000));
+   llm_cache_monitor_history_rewritten(7);
+   TEST_ASSERT_FALSE(llm_cache_monitor_warm_at(7, 70, &P1, 300000, 2000));
+   TEST_ASSERT_FALSE(llm_cache_monitor_warm_at(7, 70, NULL, 300000, 2000));
+   (void)expect(&P1, 0, 3000, &state); /* a call that cached nothing */
+   TEST_ASSERT_FALSE(llm_cache_monitor_warm_at(7, 70, &P1, 300000, 4000));
+
+   TEST_ASSERT_EQUAL_STRING("compact_cached", llm_call_kind_name(LLM_CALL_COMPACTION_CACHED));
+   TEST_ASSERT_FALSE(llm_call_kind_sets_context(LLM_CALL_COMPACTION_CACHED));
+}
 
 /* ---- detectors: warm misses, zero-read streaks, dropped reasoning ---- */
 
@@ -748,6 +783,7 @@ int main(void) {
    RUN_TEST(test_a_failed_write_keeps_the_rows);
    RUN_TEST(test_diagnostics_chain_follows_the_conversation);
    RUN_TEST(test_one_off_calls);
+   RUN_TEST(test_warm_is_the_last_call_within_its_ttl);
    RUN_TEST(test_warm_miss_on_a_dropped_read);
    RUN_TEST(test_nothing_read_or_written_is_a_miss);
    RUN_TEST(test_known_events_are_not_misses);

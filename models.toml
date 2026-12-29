@@ -351,6 +351,22 @@ anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mytho
 anthropic = ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5",
              "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"]
 
+# ---------------------------------------------------------------------------
+# The Anthropic models that take an effort change partway through a
+# conversation: an effort-only {"role": "system"} message (empty content,
+# output_config.effort) lowers the effort of the reply after it while the
+# request's top-level effort, and so its cached prefix, stays as it was (beta
+# mid-conversation-output-config-2026-07-01, Claude API).  DAWN makes a
+# compaction's summary on the conversation's own cached request only on these
+# (at low effort); any other model's summary is a separate request.  Prefixes,
+# matched like the tables above ("claude-opus-5" is Opus 5, 5.5 and 5.6; Fable
+# 5 and Mythos 5 don't take it).  Source: platform.claude.com (per-message
+# effort), Dec 2026.
+
+[effort_per_message]
+anthropic = ["claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5",
+             "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2"]
+
 # -----------------------------------------------------------------------------
 # The images one request may carry, per vendor: `count` images, `bytes` of them
 # as sent (base64).  A tool's image (a camera capture) past either is refused

@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "auth/auth_db_messages.h"
+#include "dawn_error.h"
 #include "llm/llm_context_text.h"
 #include "prompts.h"
 
@@ -744,11 +745,131 @@ char *llm_history_summary_text(const char *summary, const char *tag) {
    return out;
 }
 
+char *llm_history_summary_stack(const char *const *entries, int n) {
+   size_t len = 1;
+   for (int i = 0; i < n; i++) {
+      len += strlen(entries[i]) + 2;
+   }
+   char *out = malloc(len);
+   if (!out) {
+      return NULL;
+   }
+   size_t off = 0;
+   for (int i = 0; i < n; i++) {
+      const size_t l = strlen(entries[i]);
+      if (i > 0) {
+         memcpy(out + off, "\n\n", 2);
+         off += 2;
+      }
+      memcpy(out + off, entries[i], l);
+      off += l;
+   }
+   out[off] = '\0';
+   return out;
+}
+
+/* The entries @p msg's summary part keeps, or NULL. */
+static struct json_object *entries_of(struct json_object *msg) {
+   struct json_object *parts = content_array(msg);
+   const size_t n = parts ? json_object_array_length(parts) : 0;
+   for (size_t i = 0; i < n; i++) {
+      struct json_object *part = json_object_array_get_idx(parts, i);
+      struct json_object *entries = NULL;
+      if (llm_history_kind_of(part) == MESSAGE_KIND_SUMMARY &&
+          json_object_object_get_ex(part, LLM_HISTORY_SUMMARY_ENTRIES_KEY, &entries) &&
+          json_object_is_type(entries, json_type_array)) {
+         return entries;
+      }
+   }
+   return NULL;
+}
+
+int llm_history_summary_entries(struct json_object *msg, llm_summary_entry_t **out, int *n_out) {
+   struct json_object *entries = entries_of(msg);
+   const int n = entries ? (int)json_object_array_length(entries) : 0;
+   *n_out = 0;
+   *out = n > 0 ? calloc((size_t)n, sizeof(**out)) : NULL;
+   if (n > 0 && !*out) {
+      return FAILURE;
+   }
+   for (int i = 0; i < n; i++) {
+      struct json_object *entry = json_object_array_get_idx(entries, (size_t)i);
+      struct json_object *v = NULL;
+      const char *text = json_object_object_get_ex(entry, "text", &v) ? json_object_get_string(v)
+                                                                      : NULL;
+      (*out)[i] = (llm_summary_entry_t){
+         .text = text ? text : "",
+         .depth = json_object_object_get_ex(entry, "depth", &v) ? json_object_get_int(v) : 0,
+         .first = json_object_object_get_ex(entry, "first", &v) ? json_object_get_int64(v) : 0,
+         .last = json_object_object_get_ex(entry, "last", &v) ? json_object_get_int64(v) : 0,
+         .from = json_object_object_get_ex(entry, "from", &v) ? (time_t)json_object_get_int64(v)
+                                                              : 0,
+         .until = json_object_object_get_ex(entry, "until", &v) ? (time_t)json_object_get_int64(v)
+                                                                : 0,
+      };
+   }
+   *n_out = n;
+   return SUCCESS;
+}
+
+bool llm_history_summary_holder(struct json_object *history, int from, int end, int *at_out) {
+   for (int i = from < 0 ? 0 : from; i < end; i++) {
+      if (entries_of(json_object_array_get_idx(history, (size_t)i))) {
+         *at_out = i;
+         return true;
+      }
+   }
+   return false;
+}
+
+/* @p e as a summary part keeps it. */
+static struct json_object *entry_object(const llm_summary_entry_t *e) {
+   struct json_object *o = json_object_new_object();
+   if (o) {
+      json_object_object_add(o, "text", json_object_new_string(e->text));
+      json_object_object_add(o, "depth", json_object_new_int(e->depth));
+      json_object_object_add(o, "first", json_object_new_int64(e->first));
+      json_object_object_add(o, "last", json_object_new_int64(e->last));
+      json_object_object_add(o, "from", json_object_new_int64((int64_t)e->from));
+      json_object_object_add(o, "until", json_object_new_int64((int64_t)e->until));
+   }
+   return o;
+}
+
+/* The part a summary stack of @p entries renders as, keeping them. */
+static struct json_object *stack_part(const llm_summary_entry_t *entries, int n, const char *tag) {
+   struct json_object *kept = json_object_new_array();
+   const char **texts = kept ? calloc((size_t)n, sizeof(*texts)) : NULL;
+   for (int i = 0; texts && i < n; i++) {
+      struct json_object *entry = entry_object(&entries[i]);
+      if (!entry || json_object_array_add(kept, entry) != 0) {
+         json_object_put(entry);
+         free(texts);
+         texts = NULL;
+      } else {
+         texts[i] = entries[i].text;
+      }
+   }
+   char *stack = texts ? llm_history_summary_stack(texts, n) : NULL;
+   free(texts);
+   char *text = stack ? llm_history_summary_text(stack, tag) : NULL;
+   free(stack);
+   struct json_object *part = text ? llm_history_context_part(text, MESSAGE_KIND_SUMMARY) : NULL;
+   free(text);
+   if (!part) {
+      json_object_put(kept);
+      return NULL;
+   }
+   json_object_object_add(part, LLM_HISTORY_SUMMARY_ENTRIES_KEY, kept);
+   return part;
+}
+
 int llm_history_attach_summary(struct json_object *history,
                                int from,
-                               const char *summary,
+                               const llm_summary_entry_t *entries,
+                               int n,
                                const char *tag) {
-   if (!json_object_is_type(history, json_type_array) || from < 0 || !summary) {
+   if (!json_object_is_type(history, json_type_array) || from < 0 || !entries || n <= 0) {
       return -1;
    }
    const int len = (int)json_object_array_length(history);
@@ -759,9 +880,7 @@ int llm_history_attach_summary(struct json_object *history,
          at = i;
       }
    }
-   char *text = llm_history_summary_text(summary, tag);
-   struct json_object *part = text ? llm_history_context_part(text, MESSAGE_KIND_SUMMARY) : NULL;
-   free(text);
+   struct json_object *part = stack_part(entries, n, tag);
    struct json_object *parts = part ? json_object_new_array() : NULL;
    if (!parts) {
       json_object_put(part);

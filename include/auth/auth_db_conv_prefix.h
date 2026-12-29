@@ -79,6 +79,18 @@ int conv_db_prefix_get(int64_t conv_id, int user_id, conv_prefix_t *out);
  */
 int conv_db_prompt_blob_get(const char *hash, char **out);
 
+/** A summary node a turn's compaction made, saved as a node of its own: its
+ *  leaf, or a node it condensed others into. */
+typedef struct {
+   const char *summary; /**< its text as sent (labelled, neutralized) */
+   int64_t first_id;    /**< the first row it covers (its label's start; 0: @p last_id) */
+   int64_t last_id;     /**< its last: a leaf's is the conversation's new watermark */
+   int level;           /**< llm_compaction_level_t */
+   /** 0 a leaf; else a condensed node's height: it replaces the stack's
+    *  nodes inside its range, and moves no watermark */
+   int depth;
+} conv_compaction_save_t;
+
 /** What a turn's prompt added to its conversation, saved together. */
 typedef struct {
    const conv_message_row_t *rows; /**< Request-context rows (each with a kind), in order */
@@ -93,13 +105,12 @@ typedef struct {
    int64_t question_id; /**< The question the rows were sent with, or 0 */
    int64_t built_at;    /**< When the turn's prompt was built (unix time), or 0 */
    int64_t built_seq;   /**< Where withdrawals stood then (conv_db_withdraw_seq) */
-   /** A compaction the turn applied: its summary (NULL: none), the rows it
-    *  summarized (first and last id; the last is the conversation's new
-    *  watermark), and its level */
-   const char *compaction_summary;
-   int64_t compaction_first_id;
-   int64_t compaction_last_id;
-   int compaction_level;
+   /** The nodes the turn's record's compactions made (NULL: none), in the
+    *  order they are saved: each leaf, oldest range first, followed by the
+    *  nodes condensed with it in the order they were made (left out with it
+    *  when a watermark is already past it) */
+   const conv_compaction_save_t *compactions;
+   size_t n_compactions;
    /** A failed turn's question: the tool changes saved with it that no
     *  assistant row follows (no model answered them) go, or 0 */
    int64_t retract_changes_of;
@@ -108,9 +119,13 @@ typedef struct {
 /**
  * Save a turn's request context in one transaction: its rows, the prefix and
  * tool set it ran under (stored when they differ from those bound), what is in
- * force after it, a declared boundary's reasoning floor, and a compaction it
- * applied (a summary node; the summary and the watermark reloads start after).
- * All of it, or none.  What the user forgot after the turn was built (@p save->built_at,
+ * force after it, a declared boundary's reasoning floor, and the compactions
+ * it applied (each a leaf summary node added to the active stack, and the
+ * watermark reloads start after; a conversation's first leaf replaces the
+ * nodes left over from before it, which were never sent; a condensed node in
+ * place of the nodes it replaced, their superseded_by set to it).  All of it,
+ * or none.  What the user forgot after the
+ * turn was built (@p save->built_at,
  * @p save->built_seq) is withdrawn from the rows as they are saved
  * (auth_db_withdraw.h), and a floor a withdrawal left pending settles at
  * @p save->question_id when the turn was built after it.
@@ -141,29 +156,30 @@ int conv_db_save_turn(int64_t conv_id, int user_id, const conv_turn_save_t *save
  */
 int conv_db_retract_envelope(int64_t conv_id, int user_id, int64_t envelope_id);
 
-/** One summary node made again (conv_db_resummarize). */
-typedef struct {
-   int64_t node_id;
-   const char *text; /**< Neutralized when it was made (llm_compaction), stored as given */
-   int level;
-} conv_summary_rewrite_t;
-
 /**
- * Replace a compacted conversation's summaries in one transaction: each
- * node's text and level, and the conversation's summary (the last node's
- * text).  Ranges and the watermark stay.  All of it, or none: the
- * conversation must be @p user_id's with its watermark still at
- * @p watermark (no compaction since the nodes were read), and each node must
- * be one of its own.
+ * Replace a compacted conversation's summaries in one transaction with new
+ * nodes: @p leaves (@p n, oldest first, each a leaf of its rows with its text,
+ * level, first row and the depth its rebuild planned), every node in the stack
+ * superseded by the new leaf holding its last row, then @p condensed
+ * (@p n_condensed, depth > 0, in order) over the new leaves, as a compaction
+ * adds them.  No node is changed otherwise or deleted: an id a model was shown
+ * keeps naming what it named, now replaced.  The watermark stays.  All of it,
+ * or none: the conversation must be @p user_id's with its watermark still at
+ * @p watermark (no compaction since the nodes were read), and each node in its
+ * stack must end where one of @p leaves does (the stack they were planned
+ * from).
  *
  * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND (not the user's, compacted since,
- *         or a node not its own), AUTH_DB_INVALID or AUTH_DB_FAILURE
+ *         or not the stack the leaves were planned from), AUTH_DB_INVALID or
+ *         AUTH_DB_FAILURE
  */
 int conv_db_resummarize(int64_t conv_id,
                         int user_id,
                         int64_t watermark,
-                        const conv_summary_rewrite_t *nodes,
-                        int n);
+                        const conv_compaction_save_t *leaves,
+                        int n,
+                        const conv_compaction_save_t *condensed,
+                        int n_condensed);
 
 /**
  * Delete stored prefixes and tool sets no conversation refers to any more.

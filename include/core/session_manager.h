@@ -352,6 +352,35 @@ typedef struct {
    uint64_t told_by; /* the turn that put it there (turn_owner_token), 0 = none running */
 } session_notice_t;
 
+struct llm_condensed; /* llm/llm_compaction.h */
+
+/* What a summary's label names (summary_node_labelled): worked out when it is
+ * made, and again at its seam when rows of its range were saved since. */
+typedef struct {
+   int64_t conv_id;    // the conversation the range's rows are in
+   int user_id;        // whose clock its times are shown in
+   int64_t first_id;   // the range's rows (0 for a history saved whole: no ids yet)
+   int64_t last_id;    //
+   int64_t watermark;  // its last row over its tool exchanges' (its node's msg_id_end)
+   int64_t start;      // the first row its text covers (0: it names no rows)
+   time_t began_at;    // a history saved whole: when it began, and when the
+   time_t planned_at;  // range was planned (its messages have no times)
+} session_compaction_label_t;
+
+/* A summary node a voice surface's compaction made (its leaf, or a node it
+ * condensed others into), waiting for the voice save: its summary as sent,
+ * and the messages of session_compaction_t.voice_removed it covers. */
+typedef struct {
+   char *summary;
+   int level;
+   int depth;         // 0 a leaf
+   int removed_from;  // its messages: [removed_from, removed_end) of voice_removed
+   int removed_end;   //
+   time_t from;       // its label's dates: when its range began, and was planned
+   time_t until;      // (the next leaf's dates start there)
+   bool replaced;     // condensed into a later node: no longer in the stack
+} session_voice_node_t;
+
 /* A compaction's state.  The range, its refs and the summary are read and
  * written under history_mutex; the state is atomic.  What the summarizer reads
  * is its runner's alone (the worker's, or a turn's summarizing synchronously),
@@ -375,16 +404,25 @@ typedef struct {
    atomic_bool switched;  // (switched_from under history_mutex)
    session_llm_config_t switched_from;
 
-   char *summary;             // READY: the summary to apply
-   int level;                 // its level (llm_compaction_level_t)
-   time_t last_at;            // when one last finished (cooldown)
-   _Atomic unsigned applied;  // compactions applied (a caller sees whether one was)
+   char *summary;                     // READY: the summary to apply, labelled
+   char *summary_body;                // READY: the same without its label
+   session_compaction_label_t label;  // READY: what its label names
+   int level;                         // its level (llm_compaction_level_t)
+   // READY: the stack with the summary over its budget, condensed (oldest
+   // first), as made from a stack of condensed_base entries
+   struct llm_condensed *condensed;
+   int n_condensed;
+   int condensed_base;
+   atomic_bool window_warned;  // its model's window was below the supported minimum
+   time_t last_at;             // when one last finished (cooldown)
+   _Atomic unsigned applied;   // compactions applied (a caller sees whether one was)
 
-   // A voice surface's history is saved whole: the messages a compaction took
-   // out, and its summary, wait for the voice save (session_voice_save.c).
+   // A voice surface's history is saved whole: the messages its compactions
+   // took out, and their nodes (each leaf, and each node condensed over
+   // them), wait for the voice save (session_voice_save.c).
    struct json_object *voice_removed;
-   char *voice_summary;
-   int voice_level;
+   session_voice_node_t *voice_nodes;
+   int voice_node_count;
 
    // Images alone over the limit, and none in a range a compaction may take
    // (they are in what it keeps, or in rows not saved yet): no plan is made

@@ -214,6 +214,24 @@ static void test_mid_system_models(void) {
    TEST_ASSERT_FALSE(llm_model_mid_system("claude-haiku-4-5"));
 }
 
+/* Per-message effort: the models Anthropic lists, not Fable 5, Mythos 5 or
+ * Sonnet 5. */
+static void test_effort_per_message_models(void) {
+   static const char *const k_yes[] = { "claude-opus-5",     "claude-opus-5-5",
+                                        "claude-opus-5-6",   "claude-sonnet-5-5",
+                                        "claude-sonnet-5-6", "claude-haiku-5-5",
+                                        "claude-fable-5-1",  "claude-fable-5-2",
+                                        "claude-mythos-5-1", "claude-mythos-5-2" };
+   static const char *const k_no[] = { "claude-fable-5", "claude-mythos-5", "claude-sonnet-5",
+                                       "claude-haiku-4-5", NULL };
+   for (size_t i = 0; i < sizeof(k_yes) / sizeof(k_yes[0]); i++) {
+      TEST_ASSERT_TRUE_MESSAGE(llm_model_effort_per_message(k_yes[i]), k_yes[i]);
+   }
+   for (size_t i = 0; i < sizeof(k_no) / sizeof(k_no[0]); i++) {
+      TEST_ASSERT_FALSE_MESSAGE(llm_model_effort_per_message(k_no[i]), k_no[i] ? k_no[i] : "NULL");
+   }
+}
+
 static void test_claude_with_both_shapes_honours_the_pick(void) {
    assert_resolved(resolve(CLOUD_PROVIDER_CLAUDE, "claude-sonnet-4-6", "adaptive", "medium"),
                    LLM_THINK_ADAPTIVE, "medium", false);
@@ -586,6 +604,7 @@ int main(void) {
    llm_capabilities_load_registry(s_root);
    llm_capabilities_load_mid_system(s_root);
    llm_capabilities_load_inline_tools(s_root);
+   llm_capabilities_load_effort_per_message(s_root);
 
    UNITY_BEGIN();
    RUN_TEST(test_adaptive_only_claude_has_no_off_switch);
@@ -593,6 +612,7 @@ int main(void) {
    RUN_TEST(test_budget_claude_uses_budget_levels);
    RUN_TEST(test_haiku_5_5_is_adaptive_with_an_off_switch);
    RUN_TEST(test_mid_system_models);
+   RUN_TEST(test_effort_per_message_models);
    RUN_TEST(test_utility_call_with_an_effort_reasons);
    RUN_TEST(test_claude_with_both_shapes_honours_the_pick);
    RUN_TEST(test_openai_rows);

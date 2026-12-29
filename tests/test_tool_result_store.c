@@ -183,13 +183,13 @@ static void test_a_stored_frame_comes_back(void) {
 }
 
 /* Readable in its own conversation, by its user, from any of their sessions;
- * refused in another conversation (a continuation included), to another
+ * refused in another conversation, to another
  * user, and for an unknown or malformed handle. */
 static void test_scope_of_a_bound_result(void) {
    session_t *s1 = new_session(1);
    session_t *s2 = new_session(2);
    const int64_t a = conversation(alice);
-   const int64_t b = conversation(alice); /* another, or a continuation of a */
+   const int64_t b = conversation(alice); /* another */
    char id[TOOL_RESULTS_ID_LEN];
    put(s1, alice, a, id);
 

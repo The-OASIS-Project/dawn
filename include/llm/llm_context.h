@@ -341,6 +341,8 @@ int llm_context_request_tokens(uint32_t session_id,
  * @brief Summarize @p to_summarize (llm_compaction_summarize): with the
  *        dedicated compaction provider when one is set, else @p config's model;
  *        on no session's behalf (it reads and writes no session's state)
+ * @param context The conversation's summaries so far (NULL: none), read for
+ *        context and never restated
  * @param kept_tokens What the history keeps beside the summary
  * @param window_tokens The window the compacted history must fit (the model the
  *        next turn runs); 0 = the summarizer's own
@@ -348,10 +350,12 @@ int llm_context_request_tokens(uint32_t session_id,
  * @param tag The conversation's tag (masked in the summary)
  * @param config The summarizer's model (its session's settings, resolved)
  * @param cancel Set when it is no longer wanted (NULL: never)
- * @param level_out The level used
+ * @param level_out In: the level to start at; out: the level used
+ *        (llm_compaction_summarize)
  * @return The summary (heap), or NULL
  */
 char *llm_context_summarize(struct json_object *to_summarize,
+                            const char *context,
                             int kept_tokens,
                             int window_tokens,
                             const llm_compaction_calibration_t *cal,
@@ -366,10 +370,28 @@ char *llm_context_summarize(struct json_object *to_summarize,
  *        aimed at that model's window with nothing kept beside it
  */
 char *llm_context_resummarize(struct json_object *to_summarize,
+                              const char *context,
                               const char *tag,
                               const session_llm_config_t *config,
                               const atomic_bool *cancel,
                               llm_compaction_level_t *level_out);
+
+/**
+ * @brief A condensed node's text: @p texts (summaries, one per message)
+ *        summarized as one (llm_compaction_summarize_texts), with @p context
+ *        (the summaries before them, or NULL) to read
+ * @param config The summarizer's model (as llm_context_summarize)
+ * @param cal How the conversation reads (NULL: the plain estimate)
+ * @param own_model @p config's model always, never the dedicated compaction
+ *        provider (as llm_context_resummarize)
+ * @return Heap text, unlabelled, or NULL when the model's call failed
+ */
+char *llm_context_condense(struct json_object *texts,
+                           const char *context,
+                           const char *tag,
+                           const session_llm_config_t *config,
+                           const llm_compaction_calibration_t *cal,
+                           bool own_model);
 
 /* =============================================================================
  * Utility Functions

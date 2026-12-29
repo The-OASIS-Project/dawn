@@ -73,6 +73,29 @@ char *llm_claude_content_text(struct json_object *part) {
    return out;
 }
 
+char *llm_claude_text_reply(struct json_object *message) {
+   const char *stop = str_of(message, "stop_reason");
+   struct json_object *content = NULL;
+   if (!stop || strcmp(stop, "end_turn") != 0 ||
+       !json_object_object_get_ex(message, "content", &content) ||
+       !json_object_is_type(content, json_type_array)) {
+      return NULL;
+   }
+   const size_t n = json_object_array_length(content);
+   for (size_t k = 0; k < n; k++) {
+      const char *t = str_of(json_object_array_get_idx(content, k), "type");
+      if (t && (strcmp(t, "tool_use") == 0 || strcmp(t, "server_tool_use") == 0)) {
+         return NULL;
+      }
+   }
+   char *text = llm_claude_content_text(message);
+   if (text && !text[0]) {
+      free(text);
+      text = NULL;
+   }
+   return text;
+}
+
 char *llm_claude_image_data_url(struct json_object *part) {
    static const char *const TYPES[] = { "image/jpeg", "image/png", "image/gif", "image/webp" };
    struct json_object *source = NULL;

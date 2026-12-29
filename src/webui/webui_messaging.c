@@ -402,7 +402,6 @@ void handle_set_channel_llm(ws_connection_t *conn, struct json_object *payload) 
       return;
    }
    if (strncmp(conv.origin, "messaging:", 10) != 0) {
-      conv_free(&conv);
       send_error_impl(conn->wsi, "INVALID_PARAM", "Not a messaging conversation");
       return;
    }
@@ -412,14 +411,12 @@ void handle_set_channel_llm(ws_connection_t *conn, struct json_object *payload) 
    llm_selection_from_row(llm_type, cloud_provider, model, thinking_mode, reasoning_effort, &cfg);
    char refused[LLM_SELECTION_REASON_MAX];
    if (cfg.type != LLM_UNDEFINED && llm_selection_problem(&cfg, refused, sizeof(refused)) != 0) {
-      conv_free(&conv);
       send_channel_llm_result(conn, conv_id, refused);
       return;
    }
    /* tools_mode column is retired (dead) — pass empty. */
    int rc = conv_db_update_llm_settings(conv_id, conn->auth_user_id, llm_type, cloud_provider,
                                         model, "", thinking_mode, reasoning_effort);
-   conv_free(&conv);
 
    if (rc != AUTH_DB_SUCCESS) {
       send_channel_llm_result(conn, conv_id, "Failed to update channel model");

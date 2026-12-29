@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "auth/auth_db.h"
+#include "auth/auth_db_conv_prefix.h"
 #include "auth/auth_db_messages.h"
 #include "llm/llm_history_kind.h"
 #include "llm/llm_turn_blocks.h"
@@ -58,6 +59,13 @@ static int64_t add(int64_t conv,
                          conv_db_add_message_with_tools_ex(conv, s_user_id, role, content, calls,
                                                            call_id, NULL, false, &id));
    return id;
+}
+
+/* A compaction saved with a turn, as a turn saves one. */
+static int compact(int64_t conv, int user, const char *summary, int64_t last_id) {
+   const conv_compaction_save_t cp = { .summary = summary, .last_id = last_id };
+   const conv_turn_save_t save = { .compactions = &cp, .n_compactions = 1 };
+   return conv_db_save_turn(conv, user, &save, NULL);
 }
 
 static const char *role_at(struct json_object *h, int i) {
@@ -99,8 +107,7 @@ static void test_point_inside_a_tool_exchange(void) {
    add(conv, "assistant", "The total is 6.", NULL, NULL);
    add(conv, "user", "thanks", NULL, NULL);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_set_compaction_watermark(conv, s_user_id, "They added numbers.",
-                                                          first_result));
+                         compact(conv, s_user_id, "They added numbers.", first_result));
 
    struct json_object *h = memory_history_load_for_llm(conv, s_user_id, NULL);
    TEST_ASSERT_NOT_NULL(h);
@@ -121,8 +128,7 @@ static void test_point_at_a_turn(void) {
    const int64_t answer = add(conv, "assistant", "first", NULL, NULL);
    add(conv, "user", "two", NULL, NULL);
    add(conv, "assistant", "second", NULL, NULL);
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_set_compaction_watermark(conv, s_user_id, "One.", answer));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, compact(conv, s_user_id, "One.", answer));
    struct json_object *h = memory_history_load_for_llm(conv, s_user_id, NULL);
    TEST_ASSERT_NOT_NULL(h);
    TEST_ASSERT_EQUAL_INT(2, json_object_array_length(h)); /* two (summary first), second */
@@ -139,8 +145,7 @@ static void test_extraction_load_reads_every_row(void) {
    add(conv, "user", "one", NULL, NULL);
    const int64_t answer = add(conv, "assistant", "first", NULL, NULL);
    add(conv, "user", "two", NULL, NULL);
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_set_compaction_watermark(conv, s_user_id, "One.", answer));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, compact(conv, s_user_id, "One.", answer));
    struct json_object *h = memory_history_load_from_db(conv, s_user_id, NULL);
    TEST_ASSERT_NOT_NULL(h);
    TEST_ASSERT_EQUAL_INT(3, json_object_array_length(h));

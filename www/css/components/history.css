@@ -435,41 +435,6 @@
    }
 }
 
-/* Chain link icon for continued conversations */
-.history-item-chain {
-   display: inline-flex;
-   align-items: center;
-   color: var(--accent);
-   opacity: 0.7;
-   flex-shrink: 0;
-}
-
-.history-item-chain svg {
-   stroke: currentColor;
-}
-
-/* Archived conversation indicator */
-.history-item.archived {
-   opacity: 0.6;
-}
-
-.history-item.archived .history-item-title {
-   font-style: italic;
-}
-
-.history-item-archived {
-   display: inline-flex;
-   align-items: center;
-   color: var(--text-secondary);
-   opacity: 0.8;
-   margin-right: 0.35rem;
-   flex-shrink: 0;
-}
-
-.history-item-archived svg {
-   stroke: currentColor;
-}
-
 /* Private conversation indicator.  Distinguished by the icon next to
    the title; left-border accents reserved for `.active` so the
    selection cue isn't competing with status decoration. */
@@ -559,7 +524,7 @@
    Inline icon next to the title carries the channel identity; the
    colored variant is the brand cue (iMessage green / Telegram blue /
    Discord blurple / Slack pink).  No left-border stripe — icons
-   stack with voice/private/archived/chain icons in the title row. */
+   stack with voice/private/pinned icons in the title row. */
 .history-item-messaging {
    display: inline-flex;
    align-items: center;
@@ -608,99 +573,6 @@
 .history-item-messaging.messaging-slack:hover,
 .history-item.active .history-item-messaging.messaging-slack {
    color: #e84a7c;
-}
-
-/* Conversation Chain Groups - collapsible accordion */
-.history-chain-group {
-   position: relative;
-}
-
-/* Chain header with toggle and badge */
-.history-chain-header {
-   position: absolute;
-   left: 0.5rem;
-   top: 0.75rem;
-   display: flex;
-   align-items: center;
-   gap: 0.25rem;
-   z-index: 1;
-}
-
-/* Chevron toggle button */
-.history-chain-toggle {
-   width: 20px;
-   height: 20px;
-   padding: 0;
-   background: transparent;
-   border: 1px solid rgba(255, 255, 255, 0.1);
-   border-radius: 4px;
-   color: var(--text-secondary);
-   cursor: pointer;
-   display: flex;
-   align-items: center;
-   justify-content: center;
-   transition: all var(--transition-fast);
-}
-
-.history-chain-toggle:hover {
-   background: var(--accent-border);
-   border-color: var(--accent-dim);
-   color: var(--accent);
-}
-
-.history-chain-toggle svg {
-   transition: transform var(--transition-fast);
-}
-
-.history-chain-group:not(.collapsed) .history-chain-toggle svg {
-   transform: rotate(90deg);
-}
-
-/* Chain count badge */
-.history-chain-badge {
-   background: var(--accent-hover);
-   border: 1px solid var(--accent-dim);
-   color: var(--accent);
-   font-size: 0.7rem;
-   font-family: 'IBM Plex Mono', monospace;
-   padding: 1px 5px;
-   border-radius: 8px;
-   min-width: 16px;
-   text-align: center;
-}
-
-/* Parent item in chain - add left padding for toggle/badge */
-.history-chain-group > .history-item {
-   padding-left: 4rem;
-}
-
-/* Children container - collapsible */
-.history-chain-children {
-   overflow: hidden;
-   max-height: 500px;
-   transition:
-      max-height var(--transition-medium),
-      opacity var(--transition-fast);
-   opacity: 1;
-}
-
-.history-chain-group.collapsed .history-chain-children {
-   max-height: 0;
-   opacity: 0;
-}
-
-/* Chain child (continuation) - indented */
-.history-item.chain-child {
-   margin-left: 1.5rem;
-   border-left: 2px solid var(--accent-focus);
-}
-
-.history-item.chain-child:hover {
-   border-left-color: var(--accent-medium);
-}
-
-.history-item.chain-child.active {
-   border-left-color: var(--accent);
 }
 
 .history-item-meta {
@@ -860,11 +732,6 @@
       margin-top: 0.5rem;
    }
 
-   /* Taller rows: an open chain shows all its children. */
-   .history-chain-group:not(.collapsed) .history-chain-children {
-      max-height: none;
-   }
-
    .history-item-actions button {
       width: 44px;
       height: 44px;
@@ -872,16 +739,6 @@
 
    #history-search-input {
       font-size: 16px; /* Prevent iOS zoom */
-   }
-
-   /* Chain groups on mobile */
-   .history-chain-toggle {
-      width: 32px;
-      height: 32px;
-   }
-
-   .history-item.chain-child {
-      margin-left: 1rem;
    }
 }
 

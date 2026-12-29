@@ -181,7 +181,6 @@ static json_object *conversation_title(int user_id, int64_t conversation_id) {
     * would make the whole frame unparseable. */
    sanitize_utf8_for_json(conv.title);
    json_object *title = json_object_new_string(conv.title);
-   conv_free(&conv);
    return title;
 }
 

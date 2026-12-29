@@ -1307,8 +1307,13 @@ static void test_v96_leaves_compacted_reasoning_behind(void) {
    const int64_t last = add_row(compacted, "assistant", "A", NULL);
    add_row(plain, "user", "Q", NULL);
    add_row(plain, "assistant", "A", NULL);
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_set_compaction_watermark(compacted, alice_id, "earlier", q));
+   /* As a compaction stored it before v121. */
+   char shape[160];
+   snprintf(shape, sizeof(shape),
+            "UPDATE conversations SET compaction_summary = 'earlier', context_watermark_msg_id = "
+            "%lld WHERE id = %lld",
+            (long long)q, (long long)compacted);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, shape, NULL, NULL, NULL));
 
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_migrations_v96(s_db.db));
    sqlite3 *db = raw_open(TEST_DB);

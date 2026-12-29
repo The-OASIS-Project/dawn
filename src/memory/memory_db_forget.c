@@ -57,11 +57,11 @@ typedef struct {
  * _NOT_FOUND (0-2): the set changed since it was collected, collect again. */
 #define FORGET_SET_CHANGED 3
 
-/* Run one forget statement bound as ?1 = user_id, ?2 = the conversation ids
+/* Run one forget statement bound as ?1 = user_id, ?2 = the conversation id
  * (statements that don't use ?2 reference it as "?2 IS NOT NULL" so every
  * statement binds the same way).  Caller holds the lock inside the transaction.
  * Rows changed into @p changed_out.  SUCCESS or FAILURE. */
-static int run_forget_sql_locked(const char *sql, int user_id, const char *ids, int *changed_out) {
+static int run_forget_sql_locked(const char *sql, int user_id, int64_t conv_id, int *changed_out) {
    *changed_out = 0;
    sqlite3_stmt *stmt = NULL;
    if (sqlite3_prepare_v2(s_db.db, sql, -1, &stmt, NULL) != SQLITE_OK) {
@@ -69,7 +69,7 @@ static int run_forget_sql_locked(const char *sql, int user_id, const char *ids, 
       return FAILURE;
    }
    sqlite3_bind_int(stmt, 1, user_id);
-   sqlite3_bind_text(stmt, 2, ids, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 2, conv_id);
    int rc = sqlite3_step(stmt);
    *changed_out = sqlite3_changes(s_db.db);
    sqlite3_finalize(stmt);
@@ -78,7 +78,7 @@ static int run_forget_sql_locked(const char *sql, int user_id, const char *ids, 
 
 /* One-row integer query, bound like run_forget_sql_locked(), into @p out.
  * SUCCESS or FAILURE. */
-static int query_int_locked(const char *sql, int user_id, const char *ids, int *out) {
+static int query_int_locked(const char *sql, int user_id, int64_t conv_id, int *out) {
    *out = 0;
    sqlite3_stmt *stmt = NULL;
    if (sqlite3_prepare_v2(s_db.db, sql, -1, &stmt, NULL) != SQLITE_OK) {
@@ -86,7 +86,7 @@ static int query_int_locked(const char *sql, int user_id, const char *ids, int *
       return FAILURE;
    }
    sqlite3_bind_int(stmt, 1, user_id);
-   sqlite3_bind_text(stmt, 2, ids, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 2, conv_id);
    const bool row = sqlite3_step(stmt) == SQLITE_ROW;
    if (row) {
       *out = sqlite3_column_int(stmt, 0);
@@ -98,7 +98,7 @@ static int query_int_locked(const char *sql, int user_id, const char *ids, int *
 /* Collect the facts that go with their full text, then stem it outside the lock
  * (the stemmer mutex is a leaf lock) exactly as the insert did: the whole text,
  * so a contentless FTS5 delete removes the tokens it was indexed with. */
-static int collect_facts(int user_id, const char *ids, forget_fact_t **out, int *n_out) {
+static int collect_facts(int user_id, int64_t conv_id, forget_fact_t **out, int *n_out) {
    *out = NULL;
    *n_out = 0;
    forget_fact_t *facts = NULL;
@@ -119,7 +119,7 @@ static int collect_facts(int user_id, const char *ids, forget_fact_t **out, int 
       return MEMORY_DB_FAILURE;
    }
    sqlite3_bind_int(stmt, 1, user_id);
-   sqlite3_bind_text(stmt, 2, ids, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 2, conv_id);
    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
       if (n == cap) {
          int ncap = cap ? cap * 2 : 64;
@@ -167,7 +167,7 @@ static int collect_facts(int user_id, const char *ids, forget_fact_t **out, int 
    return MEMORY_DB_SUCCESS;
 }
 
-#define FORGET_IN_CONVS " WHERE user_id = ?1 AND source_conversation_id IN " MEMORY_FORGET_IN_SET
+#define FORGET_IN_CONVS " WHERE user_id = ?1 AND source_conversation_id IN " MEMORY_FORGET_CONV
 
 /* Delete everything in one transaction.  What goes is decided again inside it
  * (forget_facts / forget_relations): a source another conversation added since
@@ -175,7 +175,7 @@ static int collect_facts(int user_id, const char *ids, forget_fact_t **out, int 
  * makes this return FORGET_SET_CHANGED (rolled back) so the caller collects
  * again.  Caller holds the lock. */
 static int forget_in_tx_locked(int user_id,
-                               const char *ids,
+                               int64_t conv_id,
                                const forget_fact_t *facts,
                                int n_facts,
                                memory_conv_learned_t *d,
@@ -206,12 +206,12 @@ static int forget_in_tx_locked(int user_id,
 
    int n = 0;
    ok = ok && run_forget_sql_locked("INSERT INTO forget_facts " MEMORY_FORGET_FACT_IDS, user_id,
-                                    ids, &n) == SUCCESS;
+                                    conv_id, &n) == SUCCESS;
    int joined = 0;
    ok = ok && query_int_locked("SELECT EXISTS (SELECT 1 FROM forget_facts WHERE ?2 IS "
                                "NOT NULL AND ?1 > 0 AND id NOT IN (SELECT id FROM "
                                "forget_collected))",
-                               user_id, ids, &joined) == SUCCESS;
+                               user_id, conv_id, &joined) == SUCCESS;
    if (ok && joined) {
       return auth_db_txn_end_locked(FORGET_SET_CHANGED, "memory_db: forget");
    }
@@ -220,19 +220,19 @@ static int forget_in_tx_locked(int user_id,
    ok = ok && memory_db_internal_going_reset_locked() == MEMORY_DB_SUCCESS &&
         run_forget_sql_locked("INSERT INTO fact_going SELECT id FROM forget_facts WHERE ?1 > 0 "
                               "AND ?2 IS NOT NULL",
-                              user_id, ids, &n) == SUCCESS &&
+                              user_id, conv_id, &n) == SUCCESS &&
         memory_db_internal_settle_going_locked(user_id) == MEMORY_DB_SUCCESS;
 
    /* Relations are decided before their facts go (that clears their fact_id). */
    ok = ok && run_forget_sql_locked(
                   "INSERT OR IGNORE INTO forget_relations " MEMORY_FORGET_RELATION_IDS_IN(
                       "SELECT id FROM forget_facts"),
-                  user_id, ids, &n) == SUCCESS;
+                  user_id, conv_id, &n) == SUCCESS;
    /* The consolidation record holds the text of what goes: its rows naming a
     * going fact, and the conversations' own batches. */
    ok = ok && memory_db_consolidation_scrub_facts_locked(user_id, "SELECT id FROM forget_facts",
                                                          touched) == MEMORY_DB_SUCCESS;
-   ok = ok && memory_db_consolidation_drop_conversations_locked(user_id, ids, touched) ==
+   ok = ok && memory_db_consolidation_drop_conversation_locked(user_id, conv_id, touched) ==
                   MEMORY_DB_SUCCESS;
    /* Entities the forgotten rows point at: removed below if nothing else does. */
    ok = ok && run_forget_sql_locked(
@@ -244,11 +244,11 @@ static int forget_in_tx_locked(int user_id,
                   "id IN (SELECT id FROM forget_relations) AND object_entity_id IS NOT NULL "
                   "UNION SELECT subject_entity_id FROM memory_facts WHERE user_id = ?1 AND "
                   "id IN (SELECT id FROM forget_facts) AND subject_entity_id IS NOT NULL",
-                  user_id, ids, &n) == SUCCESS;
+                  user_id, conv_id, &n) == SUCCESS;
    ok = ok && query_int_locked("SELECT COUNT(*) FROM memory_facts WHERE user_id = ?1 AND "
                                "?2 IS NOT NULL AND superseded_by IS NOT NULL AND id IN "
                                "(SELECT id FROM forget_facts)",
-                               user_id, ids, &d->outdated) == SUCCESS;
+                               user_id, conv_id, &d->outdated) == SUCCESS;
 
    sqlite3_stmt *still = NULL;
    ok = ok && sqlite3_prepare_v2(s_db.db, "SELECT 1 FROM forget_facts WHERE id = ?", -1, &still,
@@ -278,13 +278,13 @@ static int forget_in_tx_locked(int user_id,
    sqlite3_finalize(still);
    d->facts = deleted_facts - d->outdated;
 
-#define FORGET_STEP(sql, field)                                            \
-   do {                                                                    \
-      if (ok && run_forget_sql_locked(sql, user_id, ids, &n) == SUCCESS) { \
-         (field) += n;                                                     \
-      } else {                                                             \
-         ok = false;                                                       \
-      }                                                                    \
+#define FORGET_STEP(sql, field)                                                \
+   do {                                                                        \
+      if (ok && run_forget_sql_locked(sql, user_id, conv_id, &n) == SUCCESS) { \
+         (field) += n;                                                         \
+      } else {                                                                 \
+         ok = false;                                                           \
+      }                                                                        \
    } while (0)
    int ignored = 0;
    FORGET_STEP("DELETE FROM memory_summaries" FORGET_IN_CONVS, d->summaries);
@@ -300,19 +300,18 @@ static int forget_in_tx_locked(int user_id,
                d->preferences);
    /* Rows that stay (other conversations taught them too) lose these sources
     * and point at a remaining one. */
-   FORGET_STEP("DELETE FROM memory_fact_sources WHERE conversation_id IN " MEMORY_FORGET_IN_SET
+   FORGET_STEP("DELETE FROM memory_fact_sources WHERE conversation_id IN " MEMORY_FORGET_CONV
                " AND EXISTS (SELECT 1 FROM memory_facts f WHERE f.id = fact_id AND "
                "f.user_id = ?1)",
                ignored);
-   FORGET_STEP("DELETE FROM memory_relation_sources WHERE conversation_id IN " MEMORY_FORGET_IN_SET
+   FORGET_STEP("DELETE FROM memory_relation_sources WHERE conversation_id IN " MEMORY_FORGET_CONV
                " AND EXISTS (SELECT 1 FROM memory_relations r WHERE r.id = relation_id AND "
                "r.user_id = ?1)",
                ignored);
-   FORGET_STEP(
-       "DELETE FROM memory_preference_sources WHERE conversation_id IN " MEMORY_FORGET_IN_SET
-       " AND EXISTS (SELECT 1 FROM memory_preferences p WHERE p.id = preference_id AND "
-       "p.user_id = ?1)",
-       ignored);
+   FORGET_STEP("DELETE FROM memory_preference_sources WHERE conversation_id IN " MEMORY_FORGET_CONV
+               " AND EXISTS (SELECT 1 FROM memory_preferences p WHERE p.id = preference_id AND "
+               "p.user_id = ?1)",
+               ignored);
    FORGET_STEP("UPDATE memory_facts SET source_conversation_id = (SELECT MAX(x.conversation_id) "
                "FROM memory_fact_sources x WHERE x.fact_id = memory_facts.id), "
                "source_msg_id_start = NULL, source_msg_id_end = NULL" FORGET_IN_CONVS,
@@ -335,7 +334,7 @@ static int forget_in_tx_locked(int user_id,
     * extracted, so memory recovery (or a reextract) doesn't learn them again
     * (what is said in them from now on is extracted as usual). */
    FORGET_STEP("UPDATE conversations SET " CONV_MARK_EXTRACTED_SET_SQL
-               " WHERE user_id = ?1 AND id IN " MEMORY_FORGET_IN_SET,
+               " WHERE user_id = ?1 AND id IN " MEMORY_FORGET_CONV,
                ignored);
 #undef FORGET_STEP
    (void)sqlite3_exec(s_db.db,
@@ -353,16 +352,13 @@ static int forget_in_tx_locked(int user_id,
    return MEMORY_DB_SUCCESS;
 }
 
-int memory_db_conversations_forget(int user_id,
-                                   const int64_t *conv_ids,
-                                   int n_conv,
-                                   memory_conv_learned_t *deleted_out) {
+int memory_db_conversation_forget(int user_id,
+                                  int64_t conv_id,
+                                  memory_conv_learned_t *deleted_out) {
    if (deleted_out) {
       memset(deleted_out, 0, sizeof(*deleted_out));
    }
-   char ids[AUTH_DB_IDS_JSON_SIZE(CONV_CHAIN_MAX)];
-   if (user_id <= 0 || !conv_ids || n_conv <= 0 || n_conv > CONV_CHAIN_MAX ||
-       !auth_db_internal_ids_json_into(conv_ids, n_conv, ids, sizeof(ids))) {
+   if (user_id <= 0 || conv_id <= 0) {
       return MEMORY_DB_FAILURE;
    }
 
@@ -372,12 +368,12 @@ int memory_db_conversations_forget(int user_id,
    for (int attempt = 0; attempt < FORGET_ATTEMPTS && rc == FORGET_SET_CHANGED; attempt++) {
       forget_fact_t *facts = NULL;
       int n_facts = 0;
-      if (collect_facts(user_id, ids, &facts, &n_facts) != MEMORY_DB_SUCCESS) {
+      if (collect_facts(user_id, conv_id, &facts, &n_facts) != MEMORY_DB_SUCCESS) {
          return MEMORY_DB_FAILURE;
       }
       touched.n = 0;
       AUTH_DB_LOCK_OR_RETURN((free(facts), MEMORY_DB_FAILURE));
-      rc = forget_in_tx_locked(user_id, ids, facts, n_facts, &d, &touched);
+      rc = forget_in_tx_locked(user_id, conv_id, facts, n_facts, &d, &touched);
       AUTH_DB_UNLOCK();
       free(facts);
    }
