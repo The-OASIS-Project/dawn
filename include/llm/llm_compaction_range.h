@@ -106,17 +106,13 @@ bool llm_compaction_row_in_calls(const char *role,
 /**
  * @brief The summarizer's input for [@p start_idx, @p end_idx) of @p history
  *
- * @p earlier (an earlier summary as it was rendered in the request, or NULL)
- * first, as a user message: the new summary covers it too.  Then a copy of each
- * message in the range, its own summary parts left out (the summary is given
- * once, first), tool-set changes left out (definitions, not conversation).
+ * A copy of each message in the range, its summary parts left out (the
+ * conversation's summaries so far go to the summarizer on their own, as
+ * context), tool-set changes left out (definitions, not conversation).
  *
  * @return A new array (caller owns), or NULL when out of memory
  */
-struct json_object *llm_compaction_input(struct json_object *history,
-                                         int start_idx,
-                                         int end_idx,
-                                         const char *earlier);
+struct json_object *llm_compaction_input(struct json_object *history, int start_idx, int end_idx);
 
 /**
  * @brief The span of @p history holding rows @p first_id to @p last_id: from

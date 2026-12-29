@@ -47,7 +47,6 @@ extern "C" {
 typedef struct {
    int64_t id;              /**< Its row id */
    int64_t conversation_id; /**< The conversation it summarizes */
-   int64_t prior_node_id;   /**< The node made before it (or the continued one's); 0 = none */
    int64_t superseded_by;   /**< The node that replaced it in the stack; 0 = active */
    int depth;               /**< Its height: 0 a leaf, 1 a node that replaced others */
    int64_t msg_id_start;    /**< The first message its text covers */
@@ -133,6 +132,29 @@ int summary_node_index(int64_t conv_id,
                        int max,
                        int *n_out,
                        int *total_out);
+
+/** One leaf a rebuild makes (summary_node_leaves): the node it is written to
+ *  and the rows it covers. */
+typedef struct {
+   int64_t node_id;
+   int64_t first;
+   int64_t last;
+} summary_leaf_t;
+
+/**
+ * @brief The leaves conversation @p conv_id's stack is made again as, oldest
+ *        first, at most @p max, their count into *@p n_out
+ *
+ * Each active node, with the nodes it replaced: when their ranges follow one
+ * another (compactions of their own ranges), one leaf per node, the active
+ * one's from past the last it replaced; when they overlap (summaries that each
+ * covered the conversation from its start), one leaf over the active node's
+ * whole range.
+ *
+ * @return AUTH_DB_SUCCESS, AUTH_DB_INVALID (more than @p max nodes) or
+ *         AUTH_DB_FAILURE
+ */
+int summary_node_leaves(int64_t conv_id, summary_leaf_t *out, int max, int *n_out);
 
 /**
  * @brief What the label of a summary of conversation @p conv_id's messages

@@ -617,21 +617,23 @@ static int attach_stack(struct json_object *hist, int64_t conv_id, size_t *text_
    if (n == 0) {
       return SUCCESS;
    }
-   const char **entries = calloc((size_t)n, sizeof(*entries));
-   char *stack = NULL;
-   if (entries) {
-      for (int i = 0; i < n; i++) {
-         entries[i] = nodes[i].summary_text ? nodes[i].summary_text : "";
-      }
-      stack = llm_history_summary_stack(entries, n);
+   llm_summary_entry_t *entries = calloc((size_t)n, sizeof(*entries));
+   size_t len = 0;
+   for (int i = 0; entries && i < n; i++) {
+      entries[i] = (llm_summary_entry_t){ .text = nodes[i].summary_text ? nodes[i].summary_text
+                                                                        : "",
+                                          .depth = nodes[i].depth,
+                                          .first = nodes[i].msg_id_start,
+                                          .last = nodes[i].msg_id_end };
+      len += strlen(entries[i].text);
    }
-   const int rc = stack && llm_history_attach_summary(hist, 0, stack, llm_history_tag(hist)) >= 0
+   const int rc = entries && llm_history_attach_summary(hist, 0, entries, n,
+                                                        llm_history_tag(hist)) >= 0
                       ? SUCCESS
                       : FAILURE;
    if (rc == SUCCESS) {
-      *text_len += strlen(stack);
+      *text_len += len;
    }
-   free(stack);
    free(entries);
    summary_nodes_free(nodes, n);
    return rc;
@@ -695,7 +697,8 @@ struct json_object *memory_history_request_context(int64_t conv_id,
       (void)prefix_message_install(hist, prefix);
    }
    /* The summary stack, in front of the first kept question, rendered as the
-    * live compaction sent it (llm_history_summary_stack). */
+    * live compaction sent it, its entries kept for the next one's leaf
+    * (llm_history_attach_summary). */
    if (watermark > 0 && attach_stack(hist, conv_id, &text_len) != SUCCESS) {
       OLOG_WARNING("memory_history_loader: conv %lld: compaction summary left out",
                    (long long)conv_id);

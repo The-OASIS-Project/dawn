@@ -79,6 +79,14 @@ int conv_db_prefix_get(int64_t conv_id, int user_id, conv_prefix_t *out);
  */
 int conv_db_prompt_blob_get(const char *hash, char **out);
 
+/** A compaction a turn applied, saved as a summary node of its own. */
+typedef struct {
+   const char *summary; /**< its text as sent (labelled, neutralized) */
+   int64_t first_id;    /**< the first row it covers (its label's start; 0: @p last_id) */
+   int64_t last_id;     /**< its last: the conversation's new watermark */
+   int level;           /**< llm_compaction_level_t */
+} conv_compaction_save_t;
+
 /** What a turn's prompt added to its conversation, saved together. */
 typedef struct {
    const conv_message_row_t *rows; /**< Request-context rows (each with a kind), in order */
@@ -93,14 +101,10 @@ typedef struct {
    int64_t question_id; /**< The question the rows were sent with, or 0 */
    int64_t built_at;    /**< When the turn's prompt was built (unix time), or 0 */
    int64_t built_seq;   /**< Where withdrawals stood then (conv_db_withdraw_seq) */
-   /** A compaction the turn applied: its summary (NULL: none), the rows its
-    *  text covers (the first its label names, which may be before the range
-    *  it summarized; the last is the conversation's new watermark), and its
-    *  level */
-   const char *compaction_summary;
-   int64_t compaction_first_id;
-   int64_t compaction_last_id;
-   int compaction_level;
+   /** The compactions the turn's record applied, oldest first (NULL: none):
+    *  one node each */
+   const conv_compaction_save_t *compactions;
+   size_t n_compactions;
    /** A failed turn's question: the tool changes saved with it that no
     *  assistant row follows (no model answered them) go, or 0 */
    int64_t retract_changes_of;
@@ -109,9 +113,9 @@ typedef struct {
 /**
  * Save a turn's request context in one transaction: its rows, the prefix and
  * tool set it ran under (stored when they differ from those bound), what is in
- * force after it, a declared boundary's reasoning floor, and a compaction it
- * applied (a summary node that replaces the active stack, and the watermark
- * reloads start after).  All of it, or none.  What the user forgot after the
+ * force after it, a declared boundary's reasoning floor, and the compactions
+ * it applied (each a leaf summary node added to the active stack, and the
+ * watermark reloads start after).  All of it, or none.  What the user forgot after the
  * turn was built (@p save->built_at,
  * @p save->built_seq) is withdrawn from the rows as they are saved
  * (auth_db_withdraw.h), and a floor a withdrawal left pending settles at
@@ -143,21 +147,23 @@ int conv_db_save_turn(int64_t conv_id, int user_id, const conv_turn_save_t *save
  */
 int conv_db_retract_envelope(int64_t conv_id, int user_id, int64_t envelope_id);
 
-/** One summary node made again (conv_db_resummarize). */
+/** One summary node made again as a leaf of its rows (conv_db_resummarize). */
 typedef struct {
    int64_t node_id;
-   /** Neutralized when it was made (llm_compaction), labelled when it is
-    *  the active one (summary_node_labelled), stored as given */
+   /** Neutralized when it was made (llm_compaction), labelled
+    *  (summary_node_labelled), stored as given */
    const char *text;
    int level;
+   int64_t msg_id_start; /**< the first row it covers (its range ends where it did) */
 } conv_summary_rewrite_t;
 
 /**
- * Replace a compacted conversation's summaries in one transaction: each
- * node's text and level.  Ranges, the stack and the watermark stay.  All of
- * it, or none: the conversation must be @p user_id's with its watermark still
- * at @p watermark (no compaction since the nodes were read), and each node
- * must be one of its own.
+ * Replace a compacted conversation's summaries in one transaction: each node
+ * becomes a leaf of its rows, with its text, level and first row, and is in
+ * the stack (superseded_by cleared); nodes not named stay as they are, and so
+ * does the watermark.  All of it, or none: the conversation must be
+ * @p user_id's with its watermark still at @p watermark (no compaction since
+ * the nodes were read), and each node must be one of its own.
  *
  * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND (not the user's, compacted since,
  *         or a node not its own), AUTH_DB_INVALID or AUTH_DB_FAILURE

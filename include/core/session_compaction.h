@@ -22,13 +22,16 @@
  * - When a turn ends and the history nears its window, the range to summarize
  *   is copied under the lock and summarized in the background.  The worker
  *   never touches the history or the database.
+ * - Each summary is a leaf of its own range: the conversation's summaries so
+ *   far are its context, never restated, and it is added beside them (the
+ *   stack a summary part keeps, LLM_HISTORY_SUMMARY_ENTRIES_KEY).
  * - When the next turn begins (session_prefix_apply_turn), a ready summary is
- *   applied if its range is still where it was: the range goes, the summary
- *   rides in front of the first kept question, every turn's reasoning is left
- *   behind (a declared boundary), and what is in force is worked out again
- *   from what the history still shows.  The turn's record saves the summary
- *   (labelled when it was made) as its node, and the watermark, with its rows,
- *   in one transaction.
+ *   applied if its range is still where it was: the range goes, the stack with
+ *   the new leaf rides in front of the first kept question, every turn's
+ *   reasoning is left behind (a declared boundary), and what is in force is
+ *   worked out again from what the history still shows.  The turn's record
+ *   saves the summary (labelled when it was made) as its node, and the
+ *   watermark, with its rows, in one transaction.
  * - A turn that would reach the hard threshold with none ready summarizes
  *   first (session_compaction_prepare), on the turn's own thread, the lock not
  *   held during the call.
@@ -57,7 +60,7 @@ extern "C" {
 struct json_object;
 
 /** What an applied compaction leaves the turn's record to save. */
-typedef struct {
+typedef struct session_compaction_commit {
    char *summary;                  /**< heap */
    int level;                      /**< llm_compaction_level_t */
    int64_t first_id;               /**< first summarized row */
@@ -72,10 +75,22 @@ typedef struct {
    int count;         /**< messages summarized */
    int tokens_before; /**< the history's estimate before and after */
    int tokens_after;
+   /** Earlier compactions the same record saves (their questions weren't
+    *  saved), each a node of its own (heap; freed with it); NULL: none */
+   struct session_compaction_commit *older;
 } session_compaction_commit_t;
 
 /** Free what @p c holds and zero it. */
 void session_compaction_commit_free(session_compaction_commit_t *c);
+
+/**
+ * @brief An unsaved compaction @p older and the newer @p into, saved by one
+ *        turn record: @p older joins @p into's list (session_compaction_commit_t
+ *        .older), so each leaf is saved as a node of its own, as the live stack
+ *        holds it.  @p older is zeroed.
+ */
+void session_compaction_commit_merge(session_compaction_commit_t *into,
+                                     session_compaction_commit_t *older);
 
 /**
  * @brief A turn ended: summarize ahead, in the background, when @p hist (the

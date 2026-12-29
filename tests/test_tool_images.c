@@ -635,6 +635,64 @@ static void test_voice_save_writes_tool_row_with_images(void) {
    free(r.vision_image);
 }
 
+/* A message a compaction took out, as the rows it kept for the voice save. */
+static struct json_object *removed_rows(const char *role, const char *text) {
+   struct json_object *rows = json_object_new_array();
+   struct json_object *row = json_object_new_object();
+   json_object_object_add(row, "role", json_object_new_string(role));
+   json_object_object_add(row, "content", json_object_new_string(text));
+   json_object_array_add(rows, row);
+   return rows;
+}
+
+/* Two compactions in one voice session: a leaf node each, stored as sent,
+ * over its own messages' rows, the watermark at the second's end. */
+static void test_voice_save_writes_a_leaf_per_compaction(void) {
+   session_t *s = voice_session();
+   s_ctx = s;
+   session_compaction_t *c = &s->compaction;
+   c->voice_removed = json_object_new_array();
+   static const char *const said[] = { "q1", "a1", "q2", "a2" };
+   for (int i = 0; i < 4; i++) {
+      json_object_array_add(c->voice_removed, removed_rows(i % 2 ? "assistant" : "user", said[i]));
+   }
+   c->voice_leaves = calloc(2, sizeof(*c->voice_leaves));
+   c->voice_leaves[0] = (session_voice_leaf_t){ .summary = strdup("[Summary]\nOne."),
+                                                .removed_end = 2 };
+   c->voice_leaves[1] = (session_voice_leaf_t){ .summary = strdup("[Summary]\nTwo."),
+                                                .level = 1,
+                                                .removed_end = 4 };
+   c->voice_leaf_count = 2;
+   push(s, "system", json_object_new_string("prompt"));
+   push(s, "user", json_object_new_string("q3"));
+   push(s, "assistant", json_object_new_string("a3"));
+
+   int64_t conv = 0;
+   TEST_ASSERT_EQUAL_INT(0, session_save_voice_conversation(s, &conv));
+   summary_node_t *stack = NULL;
+   int n = 0;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &n));
+   TEST_ASSERT_EQUAL_INT(2, n);
+   TEST_ASSERT_EQUAL_STRING("[Summary]\nOne.", stack[0].summary_text);
+   TEST_ASSERT_EQUAL_STRING("[Summary]\nTwo.", stack[1].summary_text);
+   TEST_ASSERT_EQUAL_INT(1, stack[1].level);
+   TEST_ASSERT_EQUAL_INT64(stack[0].msg_id_start + 1, stack[0].msg_id_end);
+   TEST_ASSERT_EQUAL_INT64(stack[0].msg_id_end + 1, stack[1].msg_id_start);
+   TEST_ASSERT_EQUAL_INT64(stack[1].msg_id_start + 1, stack[1].msg_id_end);
+   conversation_t conv_row;
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, 1, &conv_row));
+   TEST_ASSERT_EQUAL_INT64(stack[1].msg_id_end, conv_row.context_watermark_msg_id);
+   conv_free(&conv_row);
+   summary_nodes_free(stack, n);
+
+   json_object_put(c->voice_removed);
+   for (int i = 0; i < c->voice_leaf_count; i++) {
+      free(c->voice_leaves[i].summary);
+   }
+   free(c->voice_leaves);
+   voice_free(s);
+}
+
 /* An upload of @p user's (a JPEG). */
 static void upload(int user, char id[IMAGE_ID_LEN]) {
    const unsigned char jpeg[] = { 0xff, 0xd8, 0xff, 0xe0, 'x' };
@@ -1089,6 +1147,7 @@ int main(void) {
    RUN_TEST(test_live_part_from_memory_missing_on_reload);
    RUN_TEST(test_claude_result_saves_images_by_id);
    RUN_TEST(test_voice_save_writes_tool_row_with_images);
+   RUN_TEST(test_voice_save_writes_a_leaf_per_compaction);
    RUN_TEST(test_delete_takes_only_what_the_conversation_owns);
    RUN_TEST(test_backfilled_records_drive_the_delete);
    RUN_TEST(test_delete_never_strands_a_capture);

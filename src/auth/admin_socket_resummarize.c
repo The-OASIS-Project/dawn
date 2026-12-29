@@ -18,10 +18,11 @@
  *
  * Admin-socket handler for ADMIN_MSG_CONV_RESUMMARIZE (dawn-admin conv
  * resummarize): a compacted conversation's summaries made again from the rows
- * they stand for, oldest first, each with the one before it given first as a
- * live compaction gives it, by the conversation's own model and the summary
- * prompt of today.  For summaries made before that prompt was sized to what
- * they replace.  Written all together, or not at all.
+ * they stand for, as leaves (summary_node_leaves), oldest first, each with the
+ * leaves before it as its context as a live compaction gives them, by the
+ * conversation's own model and the summary prompt of today.  For summaries made
+ * before that prompt was sized to what they replace, or that each covered the
+ * whole conversation.  Written all together, or not at all.
  */
 
 #define _GNU_SOURCE /* POLLRDHUP */
@@ -59,13 +60,6 @@
 /* How often the watcher looks for a client that left or a daemon stopping. */
 #define RESUMMARIZE_WATCH_MS 250
 
-/* A node, oldest first: its id and the rows it stands for. */
-typedef struct {
-   int64_t id;
-   int64_t first;
-   int64_t last;
-} node_span_t;
-
 /* The request is no longer wanted once its client hangs up (Ctrl-C) or the
  * daemon stops: the summarizer's calls end and nothing is written. */
 typedef struct {
@@ -88,47 +82,6 @@ static void *watch_client(void *arg) {
 
 static bool lease_should_stop(void *ctx) {
    return atomic_load(&((watch_t *)ctx)->cancel);
-}
-
-/* The conversation's own summary nodes, oldest first (following each one's
- * prior back from the newest), their count into *@p n_out, and into
- * *@p seed_out (heap, or NULL) the summary of the conversation it continues
- * that the first one was made after.  FAILURE past RESUMMARIZE_MAX_NODES or on
- * a read failure. */
-static int load_spans(int64_t conv_id, node_span_t *out, int *n_out, char **seed_out) {
-   summary_node_t node;
-   int n = 0;
-   *n_out = 0;
-   *seed_out = NULL;
-   int rc = summary_node_get_latest(conv_id, &node);
-   while (rc == AUTH_DB_SUCCESS && node.conversation_id == conv_id && n < RESUMMARIZE_MAX_NODES) {
-      out[n++] = (node_span_t){ node.id, node.msg_id_start, node.msg_id_end };
-      const int64_t prior = node.prior_node_id;
-      summary_node_free(&node);
-      rc = prior > 0 ? summary_node_get(prior, &node) : AUTH_DB_NOT_FOUND;
-   }
-   if (rc == AUTH_DB_SUCCESS) {
-      /* The conversation this one continues (its summary opened this one's
-       * history), or one past the cap. */
-      const bool more = node.conversation_id == conv_id;
-      if (!more && node.summary_text) {
-         *seed_out = node.summary_text;
-         node.summary_text = NULL;
-      }
-      summary_node_free(&node);
-      if (more) {
-         return FAILURE;
-      }
-   } else if (rc == AUTH_DB_FAILURE) {
-      return FAILURE;
-   }
-   for (int i = 0; i < n / 2; i++) {
-      const node_span_t t = out[i];
-      out[i] = out[n - 1 - i];
-      out[n - 1 - i] = t;
-   }
-   *n_out = n;
-   return SUCCESS;
 }
 
 static int count_words(const char *s) {
@@ -162,61 +115,94 @@ static void say(char *out, size_t size, size_t *off, const char *fmt, ...) {
    }
 }
 
-/* Make each summary again, oldest first, into @p texts and @p levels; lines
- * for the reply into @p out.  SUCCESS when every one is a model's summary. */
+/* Leaf @p i's text: its rows (as found in @p hist) summarized again, with
+ * the leaves before it (@p texts) as their context, labelled as a compaction
+ * labels it (its own rows' ids and times).  Its first row into *@p first_out.
+ * SUCCESS when it is a model's summary. */
+static int rebuild_one(struct json_object *hist,
+                       int64_t conv_id,
+                       int user_id,
+                       const summary_leaf_t *leaf,
+                       char *const *texts,
+                       int i,
+                       const session_llm_config_t *cfg,
+                       watch_t *w,
+                       int *level_out,
+                       char **text_out,
+                       int64_t *first_out,
+                       int *in_tokens_out) {
+   int start = 0;
+   int end = 0;
+   if (!llm_compaction_rows_span(hist, leaf->first, leaf->last, &start, &end)) {
+      return FAILURE;
+   }
+   char *context = i > 0 ? llm_history_summary_stack((const char *const *)texts, i) : NULL;
+   struct json_object *input = (i == 0 || context) ? llm_compaction_input(hist, start, end) : NULL;
+   if (!input) {
+      free(context);
+      return FAILURE;
+   }
+   *in_tokens_out = llm_compaction_estimate_range(input, 0, (int)json_object_array_length(input));
+   llm_compaction_level_t level = LLM_COMPACT_NORMAL;
+   char *body = llm_context_resummarize(input, context, llm_history_tag(hist), cfg, &w->cancel,
+                                        &level);
+   free(context);
+   json_object_put(input);
+   *level_out = (int)level;
+   /* A mechanical summary means the model's calls failed: never written over
+    * the model's own. */
+   if (!body || level == LLM_COMPACT_DETERMINISTIC) {
+      free(body);
+      return FAILURE;
+   }
+   const int64_t first = llm_compaction_row_id(json_object_array_get_idx(hist, start));
+   int64_t span_start = 0;
+   time_t first_at = 0;
+   time_t last_at = 0;
+   if (summary_node_span(conv_id, first, leaf->last, false, &span_start, &first_at, &last_at) !=
+       AUTH_DB_SUCCESS) {
+      first_at = last_at = 0; /* the label names the rows alone */
+   }
+   *text_out = summary_node_labelled(body, first, leaf->last, first_at, last_at, user_tz(user_id));
+   free(body);
+   *first_out = first;
+   return *text_out ? SUCCESS : FAILURE;
+}
+
+/* Make each leaf again, oldest first, into @p texts, @p levels and @p firsts;
+ * lines for the reply into @p out.  SUCCESS when every one is a model's
+ * summary. */
 static int rebuild(struct json_object *hist,
-                   const node_span_t *spans,
+                   int64_t conv_id,
+                   int user_id,
+                   const summary_leaf_t *leaves,
                    int n,
-                   const char *seed,
                    const session_llm_config_t *cfg,
                    watch_t *w,
                    char **texts,
                    int *levels,
+                   int64_t *firsts,
                    char *out,
                    size_t out_size,
                    size_t *off) {
-   const char *tag = llm_history_tag(hist);
    int total_in = 0;
    int total_words = 0;
    for (int i = 0; i < n; i++) {
-      int start = 0;
-      int end = 0;
-      if (!llm_compaction_rows_span(hist, spans[i].first, spans[i].last, &start, &end)) {
-         say(out, out_size, off, "node %lld: none of its rows %lld-%lld are left\n",
-             (long long)spans[i].id, (long long)spans[i].first, (long long)spans[i].last);
-         return FAILURE;
-      }
-      /* The summary before it, as a live compaction's input has it: the one
-       * just rebuilt, or for the first the continued conversation's. */
-      const char *before = i > 0 ? texts[i - 1] : seed;
-      char *earlier = before ? llm_history_summary_text(before, tag) : NULL;
-      struct json_object *input = (!before || earlier)
-                                      ? llm_compaction_input(hist, start, end, earlier)
-                                      : NULL;
-      free(earlier);
-      if (!input) {
-         say(out, out_size, off, "node %lld: out of memory\n", (long long)spans[i].id);
-         return FAILURE;
-      }
-      const int in_tokens = llm_compaction_estimate_range(input, 0,
-                                                          (int)json_object_array_length(input));
-      llm_compaction_level_t level = LLM_COMPACT_NORMAL;
-      texts[i] = llm_context_resummarize(input, tag, cfg, &w->cancel, &level);
-      json_object_put(input);
-      levels[i] = (int)level;
+      int in_tokens = 0;
+      const int rc = rebuild_one(hist, conv_id, user_id, &leaves[i], texts, i, cfg, w, &levels[i],
+                                 &texts[i], &firsts[i], &in_tokens);
       if (atomic_load(&w->cancel)) {
          say(out, out_size, off, "Cancelled.\n");
          return FAILURE;
       }
-      /* A mechanical summary means the model's calls failed: never written
-       * over the model's own. */
-      if (!texts[i] || level == LLM_COMPACT_DETERMINISTIC) {
-         say(out, out_size, off, "node %lld: the model gave no summary\n", (long long)spans[i].id);
+      if (rc != SUCCESS) {
+         say(out, out_size, off, "node %lld (msgs %lld-%lld): no summary made\n",
+             (long long)leaves[i].node_id, (long long)leaves[i].first, (long long)leaves[i].last);
          return FAILURE;
       }
       const int words = count_words(texts[i]);
       say(out, out_size, off, "node %lld  msgs %lld-%lld  ~%d tokens in  %d words  L%d\n",
-          (long long)spans[i].id, (long long)spans[i].first, (long long)spans[i].last, in_tokens,
+          (long long)leaves[i].node_id, (long long)firsts[i], (long long)leaves[i].last, in_tokens,
           words, levels[i] + 1);
       total_in += in_tokens;
       total_words += words;
@@ -225,33 +211,16 @@ static int rebuild(struct json_object *hist,
    return SUCCESS;
 }
 
-/* The newest, which the conversation's requests carry, behind its label
- * (summary_node_labelled), as a compaction stores it. */
-static int label_newest(int64_t conv_id, int user_id, int64_t watermark, char **text) {
-   int64_t start = 0;
-   time_t first = 0;
-   time_t last = 0;
-   if (summary_node_span(conv_id, 0, watermark, true, &start, &first, &last) != AUTH_DB_SUCCESS) {
-      return FAILURE;
-   }
-   char *with = summary_node_labelled(*text, start, watermark, first, last, user_tz(user_id));
-   if (!with) {
-      return FAILURE;
-   }
-   free(*text);
-   *text = with;
-   return SUCCESS;
-}
-
 /* Write them holding the conversation's lease (no turn runs on it meanwhile),
  * and have every session holding it build its history again at its next turn. */
 static int write_all(int64_t conv_id,
                      int user_id,
                      int64_t watermark,
-                     const node_span_t *spans,
+                     const summary_leaf_t *leaves,
                      int n,
                      char **texts,
                      const int *levels,
+                     const int64_t *firsts,
                      watch_t *w) {
    const uint64_t token = conv_turn_lease_new_token();
    if (conv_turn_lease_acquire(conv_id, CONV_TURN_LEASE_POST_SESSION, token, lease_should_stop,
@@ -260,7 +229,7 @@ static int write_all(int64_t conv_id,
    }
    conv_summary_rewrite_t rw[RESUMMARIZE_MAX_NODES];
    for (int i = 0; i < n; i++) {
-      rw[i] = (conv_summary_rewrite_t){ spans[i].id, texts[i], levels[i] };
+      rw[i] = (conv_summary_rewrite_t){ leaves[i].node_id, texts[i], levels[i], firsts[i] };
    }
    const int rc = conv_db_resummarize(conv_id, user_id, watermark, rw, n);
    if (rc == AUTH_DB_SUCCESS) {
@@ -296,20 +265,17 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
 
    char out[ADMIN_MSG_CONTENT_MAX + 1] = "";
    size_t off = 0;
-   node_span_t spans[RESUMMARIZE_MAX_NODES];
+   summary_leaf_t leaves[RESUMMARIZE_MAX_NODES];
    int n = 0;
-   char *seed = NULL;
-   if (load_spans(conv_id, spans, &n, &seed) != SUCCESS) {
+   if (summary_node_leaves(conv_id, leaves, RESUMMARIZE_MAX_NODES, &n) != AUTH_DB_SUCCESS) {
       return send_text_response(client_fd, ADMIN_RESP_FAILURE,
                                 "Its summaries couldn't be read, or it has too many to rebuild.");
    }
-   if (n == 0 || watermark <= 0 || spans[n - 1].last != watermark) {
-      free(seed);
+   if (n == 0 || watermark <= 0 || leaves[n - 1].last != watermark) {
       return send_text_response(client_fd, ADMIN_RESP_FAILURE,
                                 "It has no summaries ending at its compaction point.");
    }
    if (llm_selection_problem(&cfg, out, sizeof(out)) != 0) {
-      free(seed);
       return send_text_response(client_fd, ADMIN_RESP_FAILURE, out);
    }
    llm_resolved_config_t resolved;
@@ -318,7 +284,6 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
    }
    struct json_object *hist = memory_history_request_context(conv_id, user_id, 0, NULL, NULL);
    if (!hist) {
-      free(seed);
       return send_text_response(client_fd, ADMIN_RESP_SERVICE_ERROR, "Its rows couldn't be read.");
    }
 
@@ -331,16 +296,13 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
    llm_set_cancel_flag_ex(&w.cancel, false);
    char *texts[RESUMMARIZE_MAX_NODES] = { 0 };
    int levels[RESUMMARIZE_MAX_NODES] = { 0 };
-   int rc = rebuild(hist, spans, n, seed, &cfg, &w, texts, levels, out, sizeof(out), &off);
-   free(seed);
+   int64_t firsts[RESUMMARIZE_MAX_NODES] = { 0 };
+   int rc = rebuild(hist, conv_id, user_id, leaves, n, &cfg, &w, texts, levels, firsts, out,
+                    sizeof(out), &off);
    llm_set_cancel_flag(NULL);
    json_object_put(hist);
-   if (rc == SUCCESS && label_newest(conv_id, user_id, watermark, &texts[n - 1]) != SUCCESS) {
-      say(out, sizeof(out), &off, "Its label couldn't be made.\n");
-      rc = FAILURE;
-   }
    if (rc == SUCCESS) {
-      rc = write_all(conv_id, user_id, watermark, spans, n, texts, levels, &w);
+      rc = write_all(conv_id, user_id, watermark, leaves, n, texts, levels, firsts, &w);
       say(out, sizeof(out), &off, "%s",
           rc == AUTH_DB_SUCCESS ? "Written.\n"
           : rc == AUTH_DB_NOT_FOUND

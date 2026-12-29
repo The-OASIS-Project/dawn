@@ -341,6 +341,8 @@ int llm_context_request_tokens(uint32_t session_id,
  * @brief Summarize @p to_summarize (llm_compaction_summarize): with the
  *        dedicated compaction provider when one is set, else @p config's model;
  *        on no session's behalf (it reads and writes no session's state)
+ * @param context The conversation's summaries so far (NULL: none), read for
+ *        context and never restated
  * @param kept_tokens What the history keeps beside the summary
  * @param window_tokens The window the compacted history must fit (the model the
  *        next turn runs); 0 = the summarizer's own
@@ -352,6 +354,7 @@ int llm_context_request_tokens(uint32_t session_id,
  * @return The summary (heap), or NULL
  */
 char *llm_context_summarize(struct json_object *to_summarize,
+                            const char *context,
                             int kept_tokens,
                             int window_tokens,
                             const llm_compaction_calibration_t *cal,
@@ -366,6 +369,7 @@ char *llm_context_summarize(struct json_object *to_summarize,
  *        aimed at that model's window with nothing kept beside it
  */
 char *llm_context_resummarize(struct json_object *to_summarize,
+                              const char *context,
                               const char *tag,
                               const session_llm_config_t *config,
                               const atomic_bool *cancel,

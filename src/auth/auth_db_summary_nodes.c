@@ -48,9 +48,9 @@
 /* Between a label's parts: a middle dot (U+00B7), spaced. */
 #define LABEL_SEP " \xC2\xB7 "
 
-#define NODE_COLUMNS                                                                      \
-   "id, conversation_id, prior_node_id, superseded_by, depth, msg_id_start, msg_id_end, " \
-   "level, summary_text, token_count, created_at"
+#define NODE_COLUMNS                                                                            \
+   "id, conversation_id, superseded_by, depth, msg_id_start, msg_id_end, level, summary_text, " \
+   "token_count, created_at"
 
 void summary_node_free(summary_node_t *node) {
    if (node) {
@@ -74,16 +74,15 @@ static int64_t column_id_or_zero(sqlite3_stmt *stmt, int col) {
 static bool summary_node_from_row(sqlite3_stmt *stmt, summary_node_t *node) {
    node->id = sqlite3_column_int64(stmt, 0);
    node->conversation_id = sqlite3_column_int64(stmt, 1);
-   node->prior_node_id = column_id_or_zero(stmt, 2);
-   node->superseded_by = column_id_or_zero(stmt, 3);
-   node->depth = sqlite3_column_int(stmt, 4);
-   node->msg_id_start = sqlite3_column_int64(stmt, 5);
-   node->msg_id_end = sqlite3_column_int64(stmt, 6);
-   node->level = sqlite3_column_int(stmt, 7);
-   const char *text = (const char *)sqlite3_column_text(stmt, 8);
+   node->superseded_by = column_id_or_zero(stmt, 2);
+   node->depth = sqlite3_column_int(stmt, 3);
+   node->msg_id_start = sqlite3_column_int64(stmt, 4);
+   node->msg_id_end = sqlite3_column_int64(stmt, 5);
+   node->level = sqlite3_column_int(stmt, 6);
+   const char *text = (const char *)sqlite3_column_text(stmt, 7);
    node->summary_text = text ? strdup(text) : NULL;
-   node->token_count = sqlite3_column_int(stmt, 9);
-   node->created_at = (time_t)sqlite3_column_int64(stmt, 10);
+   node->token_count = sqlite3_column_int(stmt, 8);
+   node->created_at = (time_t)sqlite3_column_int64(stmt, 9);
    return !text || node->summary_text;
 }
 
@@ -220,6 +219,76 @@ int summary_node_index(int64_t conv_id,
       *total_out = total;
    }
    return AUTH_DB_SUCCESS;
+}
+
+/* Active node @p a's leaves into @p out at *@p k (room for its group): the
+ * nodes it replaced and it, one each, when their ranges follow one another;
+ * else it alone over its range.  @p nodes are in range order. */
+static void group_leaves(const summary_node_info_t *nodes,
+                         int n,
+                         const summary_node_info_t *a,
+                         summary_leaf_t *out,
+                         int *k) {
+   const int first = *k;
+   int64_t end = 0;
+   bool follow = true;
+   for (int i = 0; i < n; i++) {
+      if (nodes[i].superseded_by != a->id) {
+         continue;
+      }
+      follow = follow && nodes[i].msg_id_start > end && nodes[i].msg_id_end < a->msg_id_end;
+      end = nodes[i].msg_id_end;
+      out[(*k)++] = (summary_leaf_t){ nodes[i].id, nodes[i].msg_id_start, nodes[i].msg_id_end };
+   }
+   if (!follow) {
+      *k = first;
+   }
+   const int64_t start = *k > first ? end + 1 : a->msg_id_start;
+   out[(*k)++] = (summary_leaf_t){ a->id, start, a->msg_id_end };
+}
+
+int summary_node_leaves(int64_t conv_id, summary_leaf_t *out, int max, int *n_out) {
+   if (conv_id <= 0 || !out || max <= 0 || !n_out) {
+      return AUTH_DB_INVALID;
+   }
+   *n_out = 0;
+   AUTH_DB_LOCK_OR_FAIL();
+   summary_node_info_t *nodes = calloc((size_t)max + 1, sizeof(*nodes));
+   sqlite3_stmt *s = NULL;
+   int rc = nodes && sqlite3_prepare_v2(
+                         s_db.db,
+                         "SELECT id, superseded_by, msg_id_start, msg_id_end FROM "
+                         "summary_nodes WHERE conversation_id = ? ORDER BY msg_id_start, id",
+                         -1, &s, NULL) == SQLITE_OK
+                ? AUTH_DB_SUCCESS
+                : AUTH_DB_FAILURE;
+   int n = 0;
+   if (rc == AUTH_DB_SUCCESS) {
+      sqlite3_bind_int64(s, 1, conv_id);
+      int step;
+      while ((step = sqlite3_step(s)) == SQLITE_ROW && n <= max) {
+         nodes[n++] = (summary_node_info_t){ .id = sqlite3_column_int64(s, 0),
+                                             .superseded_by = column_id_or_zero(s, 1),
+                                             .msg_id_start = sqlite3_column_int64(s, 2),
+                                             .msg_id_end = sqlite3_column_int64(s, 3) };
+      }
+      rc = n > max                                     ? AUTH_DB_INVALID
+           : step == SQLITE_DONE || step == SQLITE_ROW ? AUTH_DB_SUCCESS
+                                                       : AUTH_DB_FAILURE;
+   }
+   sqlite3_finalize(s);
+   AUTH_DB_UNLOCK();
+   int k = 0;
+   for (int i = 0; rc == AUTH_DB_SUCCESS && i < n; i++) {
+      if (nodes[i].superseded_by == 0) {
+         group_leaves(nodes, n, &nodes[i], out, &k);
+      }
+   }
+   free(nodes);
+   if (rc == AUTH_DB_SUCCESS) {
+      *n_out = k;
+   }
+   return rc;
 }
 
 int auth_db_summary_span(sqlite3 *db,

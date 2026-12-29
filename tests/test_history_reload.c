@@ -642,6 +642,7 @@ void llm_context_note_compacted(uint32_t session_id, int tokens) {
    (void)session_id, (void)tokens;
 }
 char *llm_context_summarize(struct json_object *to_summarize,
+                            const char *context,
                             int kept_tokens,
                             int window_tokens,
                             const llm_compaction_calibration_t *cal,
@@ -649,7 +650,7 @@ char *llm_context_summarize(struct json_object *to_summarize,
                             const session_llm_config_t *config,
                             const atomic_bool *cancel,
                             llm_compaction_level_t *level_out) {
-   (void)to_summarize, (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag;
+   (void)to_summarize, (void)context, (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag;
    (void)config, (void)cancel;
    *level_out = LLM_COMPACT_NORMAL;
    return s_summary ? strdup(s_summary) : NULL;
@@ -1240,6 +1241,34 @@ static void test_a_compaction_at_the_seam(void) {
    assert_live_is_reload(s_conv, "They talked about Q1 and Q2.");
    run_turn(s_conv, "Q7", (script_t){ .reply = "A7" });
    assert_live_is_reload(s_conv, "A7");
+}
+
+/* Three compactions, each a leaf beside the ones before: with one, two and
+ * three, the history is the request a reload builds. */
+static void test_compactions_add_leaves(void) {
+   static const char *const summaries[] = { "First leaf.", "Second leaf.", "Third leaf." };
+   char q[8], a[8];
+   int turn = 1;
+   for (int k = 0; k < 3; k++) {
+      for (int i = 0; i < 5; i++, turn++) {
+         snprintf(q, sizeof(q), "Q%d", turn);
+         snprintf(a, sizeof(a), "A%d", turn);
+         run_turn(s_conv, q, (script_t){ .reply = a });
+      }
+      s_over = true;
+      s_summary = summaries[k];
+      snprintf(q, sizeof(q), "Q%d", turn);
+      snprintf(a, sizeof(a), "A%d", turn);
+      turn++;
+      run_turn(s_conv, q, (script_t){ .reply = a });
+      s_over = false;
+      s_summary = NULL;
+      for (int j = 0; j <= k; j++) {
+         TEST_ASSERT_NOT_NULL(
+             strstr(json_object_to_json_string(s->conversation_history), summaries[j]));
+      }
+      assert_live_is_reload(s_conv, summaries[k]);
+   }
 }
 
 /* ---- two sessions on one conversation ---- */
@@ -1863,6 +1892,7 @@ int main(void) {
    RUN_TEST(test_a_tool_result_with_an_image);
    RUN_TEST(test_a_reply_with_a_rendered_visual);
    RUN_TEST(test_a_compaction_at_the_seam);
+   RUN_TEST(test_compactions_add_leaves);
    RUN_TEST(test_two_sessions_alternate_turns_of_every_kind);
    RUN_TEST(test_two_sessions_share_a_tool_result_image);
    RUN_TEST(test_a_post_deferred_while_a_turn_runs);

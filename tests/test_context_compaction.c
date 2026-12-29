@@ -29,6 +29,7 @@
 #include "llm/llm_compaction_range.h"
 #include "llm/llm_context.h"
 #include "llm/llm_history_kind.h"
+#include "llm/llm_turn_blocks.h"
 #include "prompts.h"
 #include "unity.h"
 
@@ -403,16 +404,19 @@ static void test_drop_leading_results(void) {
 typedef struct {
    const char *reply[2]; /* per level; NULL = the call fails */
    int calls;
-   int words[2]; /* the word budget each level was given */
+   int words[2];        /* the word budget each level was given */
+   const char *context; /* the summaries it was given */
 } fake_summarizer_t;
 
 static char *fake_summarize(struct json_object *in,
+                            const char *context,
                             llm_compaction_level_t level,
                             int words,
                             void *ctx) {
    (void)in;
    fake_summarizer_t *f = ctx;
    f->calls++;
+   f->context = context;
    f->words[level] = words;
    return f->reply[level] ? strdup(f->reply[level]) : NULL;
 }
@@ -433,7 +437,7 @@ static void test_summarize_uses_a_fitting_l1(void) {
    struct json_object *h = two_messages();
    fake_summarizer_t f = { .reply = { "short summary", "bullets" } };
    llm_compaction_level_t level = LLM_COMPACT_MAX_LEVEL;
-   char *s = llm_compaction_summarize(h, 0, 10000, NULL, fake_summarize, &f, NULL, &level);
+   char *s = llm_compaction_summarize(h, NULL, 0, 10000, NULL, fake_summarize, &f, NULL, &level);
    TEST_ASSERT_EQUAL_STRING("short summary", s);
    TEST_ASSERT_EQUAL_INT(LLM_COMPACT_NORMAL, level);
    TEST_ASSERT_EQUAL_INT(1, f.calls);
@@ -445,14 +449,84 @@ static void test_summarize_falls_through_to_l3(void) {
    struct json_object *h = two_messages();
    fake_summarizer_t f = { .reply = { NULL, NULL } };
    llm_compaction_level_t level = LLM_COMPACT_NORMAL;
-   char *s = llm_compaction_summarize(h, 0, 10000, NULL, fake_summarize, &f, NULL, &level);
+   char *s = llm_compaction_summarize(h, NULL, 0, 10000, NULL, fake_summarize, &f, NULL, &level);
    TEST_ASSERT_NOT_NULL(s);
    TEST_ASSERT_EQUAL_INT(LLM_COMPACT_DETERMINISTIC, level);
    TEST_ASSERT_EQUAL_INT(2, f.calls);
-   /* The normal summary is given its word budget, the aggressive one none. */
+   /* The normal summary is given its word budget, the aggressive one half. */
    TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, f.words[LLM_COMPACT_NORMAL]);
-   TEST_ASSERT_EQUAL_INT(0, f.words[LLM_COMPACT_AGGRESSIVE]);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN / 2, f.words[LLM_COMPACT_AGGRESSIVE]);
    TEST_ASSERT_NOT_NULL(strstr(s, "garage"));
+   free(s);
+   json_object_put(h);
+}
+
+static int count_words(const char *s) {
+   int words = 0;
+   for (const char *p = s; *p; p++) {
+      words += (*p != ' ' && *p != '\n') && (p == s || p[-1] == ' ' || p[-1] == '\n');
+   }
+   return words;
+}
+
+/* A range of about 300k estimated tokens never comes out under a normal
+ * summary's least words: the aggressive one has half the most, and the
+ * mechanical one as many words as that. */
+static void test_a_large_range_keeps_its_words_at_every_level(void) {
+   char text[4001];
+   for (int i = 0; i < 800; i++) {
+      memcpy(text + 5 * i, "word ", 5);
+   }
+   text[4000] = '\0';
+   struct json_object *h = json_object_new_array();
+   for (int i = 0; i < 300; i++) {
+      json_object_array_add(h, make_msg(i % 2 ? "assistant" : "user", text));
+   }
+   TEST_ASSERT_TRUE(llm_compaction_estimate_range(h, 0, 300) >= 300000);
+   /* Every LLM result is over the target: each level is tried. */
+   fake_summarizer_t f = { .reply = { "too long", "too long" } };
+   llm_compaction_level_t level = LLM_COMPACT_NORMAL;
+   char *s = llm_compaction_summarize(h, NULL, 0, 1, NULL, fake_summarize, &f, NULL, &level);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACT_DETERMINISTIC, level);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MAX, f.words[LLM_COMPACT_NORMAL]);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MAX / 2, f.words[LLM_COMPACT_AGGRESSIVE]);
+   TEST_ASSERT_TRUE(f.words[LLM_COMPACT_AGGRESSIVE] >= LLM_COMPACTION_SUMMARY_WORDS_MIN);
+   TEST_ASSERT_NOT_NULL(s);
+   TEST_ASSERT_TRUE(count_words(s) >= LLM_COMPACTION_SUMMARY_WORDS_MIN);
+   free(s);
+   json_object_put(h);
+}
+
+/* The summaries so far go to the summarizer on their own, as context: they
+ * don't size the new one, and the mechanical one leaves them out. */
+static void test_the_summaries_so_far_are_context(void) {
+   struct json_object *h = two_messages();
+   char big[40001];
+   memset(big, 'z', sizeof(big) - 1);
+   big[sizeof(big) - 1] = '\0';
+   fake_summarizer_t f = { .reply = { NULL, NULL } };
+   llm_compaction_level_t level = LLM_COMPACT_NORMAL;
+   char *s = llm_compaction_summarize(h, big, 0, 100000, NULL, fake_summarize, &f, NULL, &level);
+   TEST_ASSERT_EQUAL_PTR(big, f.context);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACTION_SUMMARY_WORDS_MIN, f.words[LLM_COMPACT_NORMAL]);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACT_DETERMINISTIC, level);
+   TEST_ASSERT_NULL(strstr(s, "zzz"));
+   TEST_ASSERT_NOT_NULL(strstr(s, "garage"));
+   free(s);
+   json_object_put(h);
+}
+
+/* What is kept is over the target on its own: no shorter summary would fit,
+ * so the first one is taken. */
+static void test_a_kept_part_over_the_target_takes_the_first_summary(void) {
+   struct json_object *h = two_messages();
+   fake_summarizer_t f = { .reply = { "a summary", "bullets" } };
+   llm_compaction_level_t level = LLM_COMPACT_MAX_LEVEL;
+   char *s = llm_compaction_summarize(h, NULL, 20000, 10000, NULL, fake_summarize, &f, NULL,
+                                      &level);
+   TEST_ASSERT_EQUAL_STRING("a summary", s);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACT_NORMAL, level);
+   TEST_ASSERT_EQUAL_INT(1, f.calls);
    free(s);
    json_object_put(h);
 }
@@ -461,9 +535,11 @@ static void test_summarize_falls_through_to_l3(void) {
  * text for the summarizer, and on its role in the mechanical L3, whose snippet
  * is cut before a long reply's end. */
 static char *seen_input(struct json_object *in,
+                        const char *context,
                         llm_compaction_level_t level,
                         int words,
                         void *ctx) {
+   (void)context;
    (void)level;
    (void)words;
    free(*(char **)ctx);
@@ -477,7 +553,7 @@ static void test_summary_input_marks_a_stopped_reply(void) {
                           json_object_new_boolean(1));
    char *in = NULL;
    llm_compaction_level_t level = LLM_COMPACT_NORMAL;
-   char *s = llm_compaction_summarize(h, 0, 10000, NULL, seen_input, &in, NULL, &level);
+   char *s = llm_compaction_summarize(h, NULL, 0, 10000, NULL, seen_input, &in, NULL, &level);
    TEST_ASSERT_NOT_NULL(in);
    TEST_ASSERT_NOT_NULL(strstr(in, STOPPED_REPLY_NOTE));
    TEST_ASSERT_EQUAL_INT(LLM_COMPACT_DETERMINISTIC, level);
@@ -492,7 +568,7 @@ static void test_summarize_stops_when_cancelled(void) {
    fake_summarizer_t f = { .reply = { NULL, NULL } };
    atomic_bool cancel = true;
    llm_compaction_level_t level = LLM_COMPACT_NORMAL;
-   TEST_ASSERT_NULL(llm_compaction_summarize(h, 0, 10000, NULL, fake_summarize, &f, &cancel,
+   TEST_ASSERT_NULL(llm_compaction_summarize(h, NULL, 0, 10000, NULL, fake_summarize, &f, &cancel,
                                              &level)); /* no mechanical fallback */
    TEST_ASSERT_EQUAL_INT(1, f.calls);
    json_object_put(h);
@@ -733,9 +809,9 @@ static bool has_summary_part(struct json_object *msg) {
    return false;
 }
 
-/* The summarizer's input: the earlier summary once, first; the range's
- * messages without their own summary part or a tool change; the history as
- * it was. */
+/* The summarizer's input: the summaries so far once, first, as context (of
+ * kind summary); the range's messages without their own summary part or a
+ * tool change; the history as it was. */
 static void test_compaction_input_gives_the_earlier_summary_first(void) {
    struct json_object *h = json_object_new_array();
    json_object_array_add(h, make_msg("system", "s"));
@@ -746,22 +822,63 @@ static void test_compaction_input_gives_the_earlier_summary_first(void) {
    json_object_array_add(h, change);
    json_object_array_add(h, with_id(make_msg("user", "q2"), 13));
    json_object_array_add(h, with_id(make_msg("assistant", "a2"), 14));
-   TEST_ASSERT_EQUAL_INT(1, llm_history_attach_summary(h, 1, "old summary", NULL));
+   const llm_summary_entry_t old[] = { { .text = "old one", .depth = 1, .first = 2, .last = 5 },
+                                       { .text = "old two", .first = 6, .last = 9 } };
+   TEST_ASSERT_EQUAL_INT(1, llm_history_attach_summary(h, 1, old, 2, NULL));
+   /* The part keeps its stack's entries, for the next compaction's leaf. */
+   TEST_ASSERT_EQUAL_INT(1, llm_history_summary_holder(h, 0, 6));
+   TEST_ASSERT_EQUAL_INT(-1, llm_history_summary_holder(h, 2, 6));
+   llm_summary_entry_t *entries = NULL;
+   TEST_ASSERT_EQUAL_INT(2, llm_history_summary_entries(json_object_array_get_idx(h, 1), &entries));
+   TEST_ASSERT_EQUAL_STRING("old one", entries[0].text);
+   TEST_ASSERT_EQUAL_INT(1, entries[0].depth);
+   TEST_ASSERT_EQUAL_INT64(2, entries[0].first);
+   TEST_ASSERT_EQUAL_INT64(5, entries[0].last);
+   TEST_ASSERT_EQUAL_STRING("old two", entries[1].text);
+   TEST_ASSERT_EQUAL_INT(0, entries[1].depth);
+   TEST_ASSERT_EQUAL_INT64(9, entries[1].last);
+   free(entries);
+   /* What it renders is the texts alone. */
+   struct json_object *part = json_object_array_get_idx(
+       json_object_object_get(json_object_array_get_idx(h, 1), "content"), 0);
+   TEST_ASSERT_NOT_NULL(
+       strstr(json_object_get_string(json_object_object_get(part, "text")), "old one\n\nold two"));
 
-   struct json_object *in = llm_compaction_input(h, 1, 5, "EARLIER");
+   struct json_object *in = llm_compaction_input(h, 1, 5);
    TEST_ASSERT_NOT_NULL(in);
-   TEST_ASSERT_EQUAL_INT(4, (int)json_object_array_length(in));
-   struct json_object *first = json_object_array_get_idx(in, 0);
-   TEST_ASSERT_EQUAL_STRING("user", json_object_get_string(json_object_object_get(first, "role")));
-   TEST_ASSERT_EQUAL_STRING("EARLIER",
-                            json_object_get_string(json_object_object_get(first, "content")));
-   TEST_ASSERT_FALSE(has_summary_part(json_object_array_get_idx(in, 1)));
-   TEST_ASSERT_EQUAL_INT64(13, llm_compaction_row_id(json_object_array_get_idx(in, 3)));
+   TEST_ASSERT_EQUAL_INT(3, (int)json_object_array_length(in));
+   TEST_ASSERT_FALSE(has_summary_part(json_object_array_get_idx(in, 0)));
+   TEST_ASSERT_EQUAL_INT64(10, llm_compaction_row_id(json_object_array_get_idx(in, 0)));
+   TEST_ASSERT_EQUAL_INT64(13, llm_compaction_row_id(json_object_array_get_idx(in, 2)));
    TEST_ASSERT_TRUE(has_summary_part(json_object_array_get_idx(h, 1)));
+
+   /* The summarizer's prompt: the summaries in their own block, then the
+    * range from its first message on. */
+   struct json_object *clean = llm_history_strip_internal(in);
+   TEST_ASSERT_NOT_NULL(clean);
+   char *prompt = llm_compaction_prompt(clean, "EARLIER", LLM_COMPACT_NORMAL, 200);
+   TEST_ASSERT_NOT_NULL(prompt);
+   const char *open = strstr(prompt, "---BEGIN-EARLIER-SUMMARIES-");
+   const char *earlier = strstr(prompt, "EARLIER\n---END-EARLIER-SUMMARIES-");
+   const char *conv = strstr(prompt, "---BEGIN-CONVERSATION-");
+   TEST_ASSERT_NOT_NULL(open);
+   TEST_ASSERT_NOT_NULL(earlier);
+   TEST_ASSERT_NOT_NULL(conv);
+   TEST_ASSERT_TRUE(open < earlier && earlier < conv);
+   TEST_ASSERT_NOT_NULL(strstr(conv, "\"q1\""));
+   TEST_ASSERT_NOT_NULL(strstr(conv, "\"a1\""));
+   TEST_ASSERT_NOT_NULL(strstr(conv, "\"q2\""));
+   TEST_ASSERT_NULL(strstr(prompt, "old one"));
+   free(prompt);
+   /* None: no block for them. */
+   prompt = llm_compaction_prompt(clean, NULL, LLM_COMPACT_NORMAL, 200);
+   TEST_ASSERT_NULL(strstr(prompt, "EARLIER-SUMMARIES"));
+   TEST_ASSERT_NOT_NULL(strstr(prompt, "\"q1\""));
+   free(prompt);
+   json_object_put(clean);
    json_object_put(in);
 
-   /* No earlier summary: the range alone. */
-   in = llm_compaction_input(h, 4, 6, NULL);
+   in = llm_compaction_input(h, 4, 6);
    TEST_ASSERT_EQUAL_INT(2, (int)json_object_array_length(in));
    TEST_ASSERT_EQUAL_INT64(13, llm_compaction_row_id(json_object_array_get_idx(in, 0)));
    json_object_put(in);
@@ -821,6 +938,9 @@ int main(void) {
    RUN_TEST(test_drop_leading_results);
    RUN_TEST(test_summarize_uses_a_fitting_l1);
    RUN_TEST(test_summarize_falls_through_to_l3);
+   RUN_TEST(test_a_large_range_keeps_its_words_at_every_level);
+   RUN_TEST(test_the_summaries_so_far_are_context);
+   RUN_TEST(test_a_kept_part_over_the_target_takes_the_first_summary);
    RUN_TEST(test_summary_input_marks_a_stopped_reply);
    RUN_TEST(test_summarize_stops_when_cancelled);
    return UNITY_END();

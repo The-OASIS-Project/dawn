@@ -28,11 +28,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
+#include <sys/types.h>
 
 #include "llm/llm_context_text.h"
 #include "llm/llm_history_kind.h"
 #include "llm/llm_turn_blocks.h"
 #include "logging.h"
+#include "prompts.h"
 #include "utils/string_utils.h"
 
 int llm_compaction_summary_words(int input_tokens) {
@@ -41,6 +44,11 @@ int llm_compaction_summary_words(int input_tokens) {
       return LLM_COMPACTION_SUMMARY_WORDS_MIN;
    }
    return words > LLM_COMPACTION_SUMMARY_WORDS_MAX ? LLM_COMPACTION_SUMMARY_WORDS_MAX : words;
+}
+
+int llm_compaction_level_words(llm_compaction_level_t level, int input_tokens) {
+   const int words = llm_compaction_summary_words(input_tokens);
+   return level == LLM_COMPACT_NORMAL ? words : words / 2;
 }
 
 int llm_compaction_target_tokens(int context_size, float threshold) {
@@ -153,10 +161,10 @@ int llm_compaction_estimate_range(struct json_object *history, int start_idx, in
 #define COMPACT_DET_SNIPPET 80
 
 char *llm_compaction_deterministic(struct json_object *to_summarize, int token_budget) {
-   int buf_size = token_budget * 4 + 128;
-   char buf[LLM_CONTEXT_SUMMARY_TARGET_L3 * 4 + 128];
-   if (buf_size > (int)sizeof(buf))
-      buf_size = (int)sizeof(buf);
+   const int buf_size = (token_budget > 0 ? token_budget : 0) * 4 + 128;
+   char *buf = malloc((size_t)buf_size);
+   if (!buf)
+      return NULL;
 
    int offset = 0;
    int written = snprintf(buf, buf_size, "[Conversation summary (truncated)]\n");
@@ -244,11 +252,51 @@ char *llm_compaction_deterministic(struct json_object *to_summarize, int token_b
       processed++;
    }
 
-   return strdup(buf);
+   return buf;
 }
 
 
+char *llm_compaction_prompt(struct json_object *clean,
+                            const char *context,
+                            llm_compaction_level_t level,
+                            int words) {
+   const char *json_str = json_object_to_json_string(clean);
+   unsigned char nonce_bytes[8];
+   char nonce[2 * sizeof(nonce_bytes) + 1];
+   if (!json_str ||
+       getrandom(nonce_bytes, sizeof(nonce_bytes), 0) != (ssize_t)sizeof(nonce_bytes)) {
+      return NULL;
+   }
+   for (size_t i = 0; i < sizeof(nonce_bytes); i++) {
+      snprintf(nonce + 2 * i, 3, "%02x", nonce_bytes[i]);
+   }
+   /* In the words the core gave it (an aggressive one has half a normal's). */
+   char prefix[sizeof(COMPACTION_PROMPT_L1) + sizeof(COMPACTION_PROMPT_L2) + 16];
+   if (level == LLM_COMPACT_AGGRESSIVE) {
+      snprintf(prefix, sizeof(prefix), COMPACTION_PROMPT_L2, words);
+   } else {
+      snprintf(prefix, sizeof(prefix), COMPACTION_PROMPT_L1, words);
+   }
+   const bool earlier = context && *context;
+   const size_t len = strlen(prefix) + (earlier ? strlen(context) : 0) + strlen(json_str) +
+                      4 * (sizeof(nonce) + 40) + 1;
+   char *prompt = malloc(len);
+   if (!prompt) {
+      return NULL;
+   }
+   int off = snprintf(prompt, len, "%s", prefix);
+   if (earlier) {
+      off += snprintf(prompt + off, len - (size_t)off,
+                      "---BEGIN-EARLIER-SUMMARIES-%s---\n%s\n---END-EARLIER-SUMMARIES-%s---\n\n",
+                      nonce, context, nonce);
+   }
+   snprintf(prompt + off, len - (size_t)off,
+            "---BEGIN-CONVERSATION-%s---\n%s\n---END-CONVERSATION-%s---", nonce, json_str, nonce);
+   return prompt;
+}
+
 char *llm_compaction_summarize(struct json_object *to_summarize,
+                               const char *context,
                                int kept_tokens,
                                int target_tokens,
                                const char *tag,
@@ -266,11 +314,10 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
    }
    to_summarize = marked;
 
-   /* The input's own size, for the size gate below. */
-   const int input_tokens = llm_compaction_estimate_range(
-       to_summarize, 0, (int)json_object_array_length(to_summarize));
-   const int text_tokens = estimate_range(to_summarize, 0,
-                                          (int)json_object_array_length(to_summarize), false);
+   /* The range's own size, for the size gate below and the word budget. */
+   const int len = (int)json_object_array_length(to_summarize);
+   const int input_tokens = llm_compaction_estimate_range(to_summarize, 0, len);
+   const int text_tokens = estimate_range(to_summarize, 0, len, false);
 
    char *summary = NULL;
    llm_compaction_level_t level = LLM_COMPACT_NORMAL;
@@ -278,13 +325,13 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
       free(summary);
       summary = NULL;
 
+      /* Sized to the range's text: reasoning never reaches the summarizer. */
+      const int words = llm_compaction_level_words(level, text_tokens);
       if (level == LLM_COMPACT_DETERMINISTIC) {
-         summary = llm_compaction_deterministic(to_summarize, LLM_CONTEXT_SUMMARY_TARGET_L3);
+         summary = llm_compaction_deterministic(to_summarize,
+                                                words * LLM_COMPACTION_CHARS_PER_WORD / 4);
       } else if (summarize) {
-         /* Sized to the text the summarizer reads: reasoning never reaches it. */
-         const int words = level == LLM_COMPACT_NORMAL ? llm_compaction_summary_words(text_tokens)
-                                                       : 0;
-         summary = summarize(to_summarize, level, words, ctx);
+         summary = summarize(to_summarize, context, level, words, ctx);
       }
       if (summary) {
          /* Written from history that holds untrusted text: what imitates DAWN's
@@ -324,6 +371,14 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
 
       if (estimated_total <= target_tokens)
          break;
+
+      /* What is kept is past the target on its own: no shorter summary fits. */
+      if (kept_tokens >= target_tokens) {
+         OLOG_WARNING("llm_compaction: what is kept (%d tokens) exceeds the target (%d) on its "
+                      "own; the L%d summary is kept",
+                      kept_tokens, target_tokens, level + 1);
+         break;
+      }
 
       /* L3 is the guaranteed floor — always accept its result */
       if (level == LLM_COMPACT_DETERMINISTIC) {

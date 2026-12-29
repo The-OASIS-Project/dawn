@@ -164,6 +164,26 @@ static bool is_saved_message(struct json_object *msg) {
             llm_history_kind_of(msg) == MESSAGE_KIND_NONE);
 }
 
+/* Leaf @p k of @p cmp's: the first and last of its messages' rows among the
+ * removed ones (@p msg_rows: where each message's rows end; @p ids: the rows'
+ * ids), 0 when it has none.  Its last is the watermark it is saved with. */
+static void leaf_rows(const session_compaction_t *cmp,
+                      int k,
+                      const int *msg_rows,
+                      const int64_t *ids,
+                      int64_t *first_out,
+                      int64_t *last_out) {
+   const int from_msg = k > 0 ? cmp->voice_leaves[k - 1].removed_end : 0;
+   const int to_msg = cmp->voice_leaves[k].removed_end;
+   const int from_row = from_msg > 0 ? msg_rows[from_msg - 1] : 0;
+   const int to_row = to_msg > 0 ? msg_rows[to_msg - 1] : 0;
+   *first_out = from_row < to_row ? ids[from_row] : 0;
+   *last_out = 0;
+   for (int r = from_row; r < to_row; r++) {
+      *last_out = ids[r] > *last_out ? ids[r] : *last_out;
+   }
+}
+
 /* Seconds before an idle voice save that couldn't run (a turn in progress, a
  * database error) is tried again, rather than on every idle check. */
 #define VOICE_SAVE_RETRY_SEC 60
@@ -298,10 +318,13 @@ int session_save_voice_conversation(session_t *session, int64_t *conv_id_out) {
    session_compaction_t *cmp = &session->compaction;
    const int n_removed = cmp->voice_removed ? (int)json_object_array_length(cmp->voice_removed) : 0;
    row_batch_t batch = { .keep = json_object_new_array() };
-   bool built = batch.keep != NULL;
+   /* Where each removed message's rows end: a leaf's rows are its messages'. */
+   int *msg_rows = n_removed > 0 ? calloc((size_t)n_removed, sizeof(*msg_rows)) : NULL;
+   bool built = batch.keep != NULL && (n_removed == 0 || msg_rows);
    for (int i = 0; built && i < n_removed; i++) {
       built = batch_add(&batch, json_object_get(json_object_array_get_idx(cmp->voice_removed, i)),
                         NULL, true);
+      msg_rows[i] = batch.n;
    }
    const int removed_rows = batch.n;
    for (int i = 0; built && i < msg_count; i++) {
@@ -320,39 +343,49 @@ int session_save_voice_conversation(session_t *session, int64_t *conv_id_out) {
    int saved = !built || (batch.n > 0 && !ids)
                    ? AUTH_DB_FAILURE
                    : conv_db_add_rows(conv_id, user_id, batch.rows, batch.n, ids);
-   int64_t removed_first = removed_rows > 0 && ids ? ids[0] : 0;
-   int64_t watermark = 0;
-   for (int i = 0; saved == AUTH_DB_SUCCESS && i < removed_rows; i++) {
-      if (ids[i] > watermark) {
-         watermark = ids[i];
-      }
-   }
    /* The conversation's frozen prompt and tool set, as its turns were sent,
-    * what is in force (the rows above include what each turn added), and the
-    * compaction: without them a reload would replay what was summarized, so
-    * they too are saved or the conversation isn't. */
+    * what is in force (the rows above include what each turn added), and each
+    * compaction's leaf as a node of its own: without them a reload would
+    * replay what was summarized, so they too are saved or the conversation
+    * isn't. */
    struct json_object *first = json_object_array_get_idx(session->conversation_history, 0);
-   const bool compacted = cmp->voice_summary && watermark > 0;
-   if (saved == AUTH_DB_SUCCESS &&
-       (session_prefix_is_frozen(session->conversation_history) || compacted)) {
-      const bool frozen = session_prefix_is_frozen(session->conversation_history);
+   const bool frozen = session_prefix_is_frozen(session->conversation_history);
+   if (saved == AUTH_DB_SUCCESS && (frozen || (cmp->voice_leaf_count > 0 && removed_rows > 0))) {
       struct json_object *tools = NULL;
       if (frozen) {
          json_object_object_get_ex(first, LLM_HISTORY_TOOLS_KEY, &tools);
       }
       char *in_force = frozen ? prefix_in_force_json(session->conversation_history) : NULL;
+      /* Each leaf a node of its own, in one transaction with the rest. */
+      conv_compaction_save_t *cps = cmp->voice_leaf_count > 0
+                                        ? calloc((size_t)cmp->voice_leaf_count, sizeof(*cps))
+                                        : NULL;
+      size_t n_cp = 0;
+      for (int k = 0; cps && k < cmp->voice_leaf_count; k++) {
+         int64_t leaf_first = 0;
+         int64_t leaf_last = 0;
+         leaf_rows(cmp, k, msg_rows, ids, &leaf_first, &leaf_last);
+         if (leaf_last <= 0) {
+            OLOG_WARNING("Session %u: a summary's messages made no rows; it is not saved",
+                         session->session_id);
+            continue;
+         }
+         cps[n_cp++] = (conv_compaction_save_t){ .summary = cmp->voice_leaves[k].summary,
+                                                 .first_id = leaf_first,
+                                                 .last_id = leaf_last,
+                                                 .level = cmp->voice_leaves[k].level };
+      }
       const conv_turn_save_t save = {
          .prefix = frozen ? row_field(first, "content") : NULL,
          .tools = tools ? json_object_to_json_string_ext(tools, JSON_C_TO_STRING_PLAIN) : NULL,
          .in_force = in_force,
-         .compaction_summary = compacted ? cmp->voice_summary : NULL,
-         /* Its text covers every row a compaction took out (its label: since
-          * the history began). */
-         .compaction_first_id = removed_first,
-         .compaction_last_id = compacted ? watermark : 0,
-         .compaction_level = cmp->voice_level,
+         .compactions = cps,
+         .n_compactions = n_cp,
       };
-      const int kept = conv_db_save_turn(conv_id, user_id, &save, NULL);
+      const int kept = cmp->voice_leaf_count > 0 && !cps
+                           ? AUTH_DB_FAILURE
+                           : conv_db_save_turn(conv_id, user_id, &save, NULL);
+      free(cps);
       free(in_force);
       if (kept == AUTH_DB_INVALID) {
          /* It can never be stored (a prompt past the size a conversation keeps):
@@ -388,11 +421,13 @@ int session_save_voice_conversation(session_t *session, int64_t *conv_id_out) {
       (void)conv_db_delete_ex(conv_id, user_id, false, CONV_IMAGES_UNBIND, NULL, NULL);
       batch_free(&batch);
       free(ids);
+      free(msg_rows);
       pthread_mutex_unlock(&session->history_mutex);
       voice_save_later(session, false);
       free(next_prompt);
       return 1;
    }
+   free(msg_rows);
    for (int i = 0; i < batch.n_stamps; i++) {
       json_object_object_add(batch.stamps[i].msg, "id",
                              json_object_new_int64(ids[batch.stamps[i].row]));

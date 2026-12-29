@@ -34,8 +34,6 @@ extern "C" {
 
 struct json_object;
 
-#define LLM_CONTEXT_SUMMARY_TARGET_L3 150 /* Hard budget for L3 mechanical truncation */
-
 /* A normal summary's word budget: one word per this many estimated tokens of
  * what it replaces (the estimate reads ~2x under a large model's real count,
  * so ~1 word per 90 real tokens), within these bounds.  The most stays well
@@ -43,6 +41,10 @@ struct json_object;
 #define LLM_COMPACTION_TOKENS_PER_WORD 40
 #define LLM_COMPACTION_SUMMARY_WORDS_MIN 100
 #define LLM_COMPACTION_SUMMARY_WORDS_MAX 1500
+
+/* A summary word in characters (a word and the space after it): the mechanical
+ * summary's size from its word budget. */
+#define LLM_COMPACTION_CHARS_PER_WORD 6
 
 /* An image's share of the estimate: vision providers bill an image by its
  * pixel tiles, not its encoded size, so a flat, generous charge per image
@@ -56,7 +58,7 @@ struct json_object;
  */
 typedef enum {
    LLM_COMPACT_NORMAL = 0,       /* An LLM summary in sections, sized to what it replaces */
-   LLM_COMPACT_AGGRESSIVE = 1,   /* An LLM summary, at most five bullets */
+   LLM_COMPACT_AGGRESSIVE = 1,   /* An LLM summary in bullets, in half the words */
    LLM_COMPACT_DETERMINISTIC = 2 /* Mechanical: one short line per message, no LLM call */
 } llm_compaction_level_t;
 
@@ -67,6 +69,13 @@ typedef enum {
  *        @p input_tokens (LLM_COMPACTION_TOKENS_PER_WORD, within the bounds)
  */
 int llm_compaction_summary_words(int input_tokens);
+
+/**
+ * @brief The word budget of a summary at @p level of a range estimated at
+ *        @p input_tokens: a normal one's (llm_compaction_summary_words), half
+ *        that for an aggressive or a mechanical one (the LCM paper's T/2)
+ */
+int llm_compaction_level_words(llm_compaction_level_t level, int input_tokens);
 
 /**
  * @brief The tokens a compaction aims for: well under the hard threshold, so
@@ -90,11 +99,13 @@ char *llm_compaction_deterministic(struct json_object *to_summarize, int token_b
 
 /**
  * @brief An LLM summary of @p to_summarize at @p level (normal or aggressive),
- *        a normal one in at most @p words words (sized to the range's text,
- *        reasoning left out; 0 for aggressive); heap
- *        (caller frees), or NULL when the call fails.
+ *        in at most @p words words (llm_compaction_level_words of the range's
+ *        text, reasoning left out), with @p context (the conversation's
+ *        summaries so far, or NULL) to read and not restate; heap (caller
+ *        frees), or NULL when the call fails.
  */
 typedef char *(*llm_compaction_summarize_fn)(struct json_object *to_summarize,
+                                             const char *context,
                                              llm_compaction_level_t level,
                                              int words,
                                              void *ctx);
@@ -220,14 +231,35 @@ float llm_compaction_density(const llm_compaction_calibration_t *cal);
 #define LLM_COMPACTION_SUMMARY_MAX 16384
 
 /**
+ * @brief The summarizer's prompt for @p clean (the range as it reads it: no
+ *        reasoning, no images) at @p level in @p words words: the
+ *        instructions, @p context (the summaries so far, or NULL) fenced on
+ *        its own, then the range, each fence closed by a delimiter made for
+ *        this call (a fixed one is public: any tool result or page could carry
+ *        it to end the fence early)
+ *
+ * @return Heap text (caller frees), or NULL when out of memory or no random
+ *         delimiter could be made
+ */
+char *llm_compaction_prompt(struct json_object *clean,
+                            const char *context,
+                            llm_compaction_level_t level,
+                            int words);
+
+/**
  * @brief Summarize @p to_summarize, escalating until the history fits
  *
  * L1 (@p summarize, normal), L2 (@p summarize, aggressive), then L3
  * (mechanical, always accepted): the first whose result, with @p kept_tokens,
- * fits @p target_tokens.  An L1 longer than its input skips L2.  The text is
+ * fits @p target_tokens.  An L1 longer than its input skips L2; with
+ * @p kept_tokens alone past the target (what the history keeps, the
+ * conversation's other summaries with it), no shorter summary would fit, so
+ * the first result is taken.  The text is
  * neutralized and @p tag's secret masked: it was written from untrusted
  * history, and is replayed as DAWN's.
  *
+ * @param context The conversation's summaries so far (NULL: none): given to
+ *        @p summarize to read, never part of the range or its size
  * @param cancel Set when the summary is no longer wanted (NULL: never): a
  *        failed call then ends it, without the mechanical fallback
  * @param level_out The level used
@@ -235,6 +267,7 @@ float llm_compaction_density(const llm_compaction_calibration_t *cal);
  *         it was cancelled
  */
 char *llm_compaction_summarize(struct json_object *to_summarize,
+                               const char *context,
                                int kept_tokens,
                                int target_tokens,
                                const char *tag,

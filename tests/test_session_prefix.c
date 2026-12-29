@@ -63,7 +63,8 @@ dawn_config_t g_config;
 /* ---- stubs for the compaction's runtime (session_compaction.c) ---- */
 static bool s_over;                                     /* the history reaches its threshold */
 static const char *s_summary;                           /* what the summarizer writes */
-static char s_summarized[4096];                         /* what it was given */
+static char s_summarized[16384];                        /* what it was given */
+static char s_context[16384];                           /* the summaries it was given */
 static uint32_t s_usage_session = LLM_USAGE_NO_SESSION; /* whose tokens the call books */
 static uint32_t s_summary_usage_session;                /* ... while summarizing */
 static int s_noted_tokens = -1;                         /* the tracked count after a compaction */
@@ -91,6 +92,7 @@ void llm_context_note_compacted(uint32_t session_id, int tokens) {
    s_noted_tokens = tokens;
 }
 char *llm_context_summarize(struct json_object *to_summarize,
+                            const char *context,
                             int kept_tokens,
                             int window_tokens,
                             const llm_compaction_calibration_t *cal,
@@ -101,6 +103,7 @@ char *llm_context_summarize(struct json_object *to_summarize,
    (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag, (void)config, (void)cancel;
    snprintf(s_summarized, sizeof(s_summarized), "%s",
             json_object_to_json_string_ext(to_summarize, JSON_C_TO_STRING_PLAIN));
+   snprintf(s_context, sizeof(s_context), "%s", context ? context : "");
    s_summary_usage_session = s_usage_session;
    *level_out = LLM_COMPACT_NORMAL;
    /* Neutralized as it is made, as llm_compaction_summarize does. */
@@ -1062,65 +1065,158 @@ static void compacting_turn(int64_t conv, const char *q, const char *a, const ch
    json_object_object_add(at(count() - 1), "id", json_object_new_int64(id));
 }
 
-/* A second compaction covers the first: its node alone is the stack, the
- * first replaced by it, its label from where the first one's started, and
- * the conversation reloads as it was sent. */
-static void test_a_second_compaction_replaces_the_stack(void) {
+/* The stack @p hist opens with: the entries of its summary part into *@p out
+ * (heap), their count. */
+static int stack_of(struct json_object *hist, llm_summary_entry_t **out) {
+   const int at = llm_history_summary_holder(hist, 0, (int)json_object_array_length(hist));
+   *out = NULL;
+   return at < 0 ? 0
+                 : llm_history_summary_entries(json_object_array_get_idx(hist, (size_t)at), out);
+}
+
+/* Each compaction is a leaf of its own range, added beside the ones before it
+ * (none is replaced), its summarizer reading them first as context and none
+ * of their ranges; with one, two and three leaves the conversation reloads as
+ * it was sent, its stack the conversation's nodes. */
+static void test_each_compaction_adds_a_leaf(void) {
    const int64_t conv = db_open_conv();
    atomic_store(&s->history_conversation_id, conv); /* its label reads the rows' times */
+   static const char *const summaries[] = { "First.", "Second.", "Third." };
    char q[8], a[8];
-   for (int i = 1; i <= 5; i++) {
-      snprintf(q, sizeof(q), "Q%d", i);
-      snprintf(a, sizeof(a), "A%d", i);
-      run_turn(conv, q, a, "P");
-   }
-   compacting_turn(conv, "Q6", "A6", "First.");
-   summary_node_t first = { 0 };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &first));
-   for (int i = 7; i <= 10; i++) {
-      snprintf(q, sizeof(q), "Q%d", i);
-      snprintf(a, sizeof(a), "A%d", i);
-      run_turn(conv, q, a, "P");
-   }
-   compacting_turn(conv, "Q11", "A11", "Second.");
+   int turn = 1;
+   for (int k = 0; k < 3; k++) {
+      for (int i = 0; i < 5; i++, turn++) {
+         snprintf(q, sizeof(q), "Q%d", turn);
+         snprintf(a, sizeof(a), "A%d", turn);
+         run_turn(conv, q, a, "P");
+      }
+      snprintf(q, sizeof(q), "Q%d", turn);
+      snprintf(a, sizeof(a), "A%d", turn);
+      turn++;
+      compacting_turn(conv, q, a, summaries[k]);
+      /* The summaries so far on their own, as context; the range alone. */
+      TEST_ASSERT_TRUE(k > 0 ? strstr(s_context, summaries[k - 1]) != NULL : !s_context[0]);
+      TEST_ASSERT_NULL(strstr(s_summarized, "_kind\":\"summary"));
+      if (k > 0) {
+         TEST_ASSERT_NULL(strstr(s_summarized, summaries[k - 1]));
+         TEST_ASSERT_NULL(strstr(s_summarized, "\"Q1\""));
+      }
 
+      summary_node_t *stack = NULL;
+      int n = 0;
+      TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &n));
+      TEST_ASSERT_EQUAL_INT(k + 1, n);
+      for (int j = 0; j < n; j++) {
+         TEST_ASSERT_EQUAL_INT64(0, stack[j].superseded_by);
+         TEST_ASSERT_EQUAL_INT(0, stack[j].depth);
+         TEST_ASSERT_TRUE(j == 0 || stack[j].msg_id_start > stack[j - 1].msg_id_end);
+      }
+      /* Its label names its own range alone. */
+      char label[64];
+      snprintf(label, sizeof(label), "[Summary \xC2\xB7 messages %lld-",
+               (long long)stack[k].msg_id_start);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(stack[k].summary_text, label, strlen(label)),
+                                    stack[k].summary_text);
+      char body[16];
+      snprintf(body, sizeof(body), "]\n%s", summaries[k]);
+      TEST_ASSERT_NOT_NULL(strstr(stack[k].summary_text, body));
+
+      conversation_t c = { 0 };
+      TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
+      TEST_ASSERT_EQUAL_INT64(stack[k].msg_id_end, c.context_watermark_msg_id);
+      struct json_object *reloaded = memory_history_request_context(conv, s_user,
+                                                                    c.context_watermark_msg_id,
+                                                                    NULL, NULL);
+      conv_free(&c);
+      TEST_ASSERT_NOT_NULL(reloaded);
+      char *live = wire_of(s->conversation_history);
+      char *again = wire_of(reloaded);
+      TEST_ASSERT_EQUAL_STRING(live, again);
+      free(live);
+      free(again);
+      /* Live and restored, the stack is the nodes: text, height and rows. */
+      struct json_object *const hists[] = { s->conversation_history, reloaded };
+      for (int h = 0; h < 2; h++) {
+         llm_summary_entry_t *entries = NULL;
+         TEST_ASSERT_EQUAL_INT(n, stack_of(hists[h], &entries));
+         for (int j = 0; j < n; j++) {
+            TEST_ASSERT_EQUAL_STRING(stack[j].summary_text, entries[j].text);
+            TEST_ASSERT_EQUAL_INT(stack[j].depth, entries[j].depth);
+            TEST_ASSERT_EQUAL_INT64(stack[j].msg_id_start, entries[j].first);
+            TEST_ASSERT_EQUAL_INT64(stack[j].msg_id_end, entries[j].last);
+         }
+         free(entries);
+      }
+      json_object_put(reloaded);
+      summary_nodes_free(stack, n);
+   }
+   atomic_store(&s->history_conversation_id, 0);
+   db_close();
+}
+
+/* Two compactions one turn record saves (the first one's question was never
+ * saved): a list, each leaf a node of its own, as the live stack holds them. */
+static void test_two_unsaved_compactions_stay_two_leaves(void) {
+   session_compaction_commit_t older = { .summary = strdup("[Summary]\nOne."), .span_start = 10 };
+   session_compaction_commit_t newer = { .summary = strdup("[Summary]\nTwo."), .span_start = 20 };
+   session_compaction_commit_merge(&newer, &older);
+   TEST_ASSERT_EQUAL_STRING("[Summary]\nTwo.", newer.summary);
+   TEST_ASSERT_NOT_NULL(newer.older);
+   TEST_ASSERT_EQUAL_STRING("[Summary]\nOne.", newer.older->summary);
+   TEST_ASSERT_EQUAL_INT64(10, newer.older->span_start);
+   TEST_ASSERT_NULL(older.summary);
+   session_compaction_commit_t none = { 0 };
+   session_compaction_commit_merge(&none, &newer);
+   TEST_ASSERT_EQUAL_STRING("[Summary]\nTwo.", none.summary);
+   TEST_ASSERT_EQUAL_STRING("[Summary]\nOne.", none.older->summary);
+   session_compaction_commit_free(&none);
+   TEST_ASSERT_NULL(none.older);
+}
+
+/* A context message at the cut (ahead of the question the stack is on): the
+ * next compaction still reads the stack, and adds its leaf beside it. */
+static void test_a_context_message_at_the_cut_keeps_the_stack(void) {
+   const int64_t conv = db_open_conv();
+   atomic_store(&s->history_conversation_id, conv);
+   char q[8], a[8];
+   int turn = 1;
+   for (int k = 0; k < 2; k++) {
+      for (int i = 0; i < 5; i++, turn++) {
+         snprintf(q, sizeof(q), "Q%d", turn);
+         snprintf(a, sizeof(a), "A%d", turn);
+         run_turn(conv, q, a, "P");
+      }
+      if (k == 1) {
+         /* Where the messages start: a context message, then the question
+          * the stack is on. */
+         int start = 0;
+         while (llm_history_role_is(at(start), "system")) {
+            start++;
+         }
+         TEST_ASSERT_EQUAL_INT(start,
+                               llm_history_summary_holder(s->conversation_history, 0, count()));
+         struct json_object *ctx = json_object_new_object();
+         json_object_object_add(ctx, "role", json_object_new_string("user"));
+         json_object_object_add(ctx, "content", json_object_new_string("--- TURN CONTEXT ---"));
+         llm_history_set_kind(ctx, MESSAGE_KIND_TURN_CONTEXT);
+         TEST_ASSERT_TRUE(llm_history_insert(s->conversation_history, (size_t)start, ctx));
+      }
+      snprintf(q, sizeof(q), "Q%d", turn);
+      snprintf(a, sizeof(a), "A%d", turn);
+      turn++;
+      compacting_turn(conv, q, a, k ? "Second." : "First.");
+   }
+   TEST_ASSERT_NOT_NULL(strstr(s_context, "First."));
+   llm_summary_entry_t *entries = NULL;
+   TEST_ASSERT_EQUAL_INT(2, stack_of(s->conversation_history, &entries));
+   TEST_ASSERT_NOT_NULL(strstr(entries[0].text, "]\nFirst."));
+   TEST_ASSERT_NOT_NULL(strstr(entries[1].text, "]\nSecond."));
+   free(entries);
    summary_node_t *stack = NULL;
    int n = 0;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_active_stack(conv, &stack, &n));
-   TEST_ASSERT_EQUAL_INT(1, n);
-   TEST_ASSERT_TRUE(stack[0].id != first.id);
-   char label[64];
-   snprintf(label, sizeof(label), "[Summary \xC2\xB7 messages %lld-%lld \xC2\xB7 ",
-            (long long)first.msg_id_start, (long long)stack[0].msg_id_end);
-   TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(stack[0].summary_text, label, strlen(label)),
-                                 stack[0].summary_text);
-   TEST_ASSERT_NOT_NULL(strstr(stack[0].summary_text, "]\nSecond."));
-   /* Its range is what its text covers, from where its label starts; it
-    * replaced a node, so it stands above it. */
-   TEST_ASSERT_EQUAL_INT64(first.msg_id_start, stack[0].msg_id_start);
-   TEST_ASSERT_EQUAL_INT(1, stack[0].depth);
-   TEST_ASSERT_EQUAL_INT(0, first.depth);
-   const int64_t active = stack[0].id;
+   TEST_ASSERT_EQUAL_INT(2, n);
    summary_nodes_free(stack, n);
-   summary_node_t old = { 0 };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get(first.id, &old));
-   TEST_ASSERT_EQUAL_INT64(active, old.superseded_by);
-   summary_node_free(&old);
-   summary_node_free(&first);
-
-   conversation_t c = { 0 };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
-   struct json_object *reloaded = memory_history_request_context(conv, s_user,
-                                                                 c.context_watermark_msg_id, NULL,
-                                                                 NULL);
-   conv_free(&c);
-   TEST_ASSERT_NOT_NULL(reloaded);
-   char *live = wire_of(s->conversation_history);
-   char *again = wire_of(reloaded);
-   TEST_ASSERT_EQUAL_STRING(live, again);
-   free(live);
-   free(again);
-   json_object_put(reloaded);
    atomic_store(&s->history_conversation_id, 0);
    db_close();
 }
@@ -1400,14 +1496,17 @@ static void test_a_closed_or_reset_session_keeps_no_summary(void) {
    session_compaction_prepare(s, 0);
    TEST_ASSERT_EQUAL_INT(COMPACTION_READY, atomic_load(&s->compaction.state));
    s->compaction.voice_removed = json_object_new_array();
-   s->compaction.voice_summary = strdup("S");
+   s->compaction.voice_leaves = calloc(1, sizeof(*s->compaction.voice_leaves));
+   s->compaction.voice_leaves[0].summary = strdup("S");
+   s->compaction.voice_leaf_count = 1;
    pthread_mutex_lock(&s->history_mutex);
    session_compaction_reset_locked(s);
    pthread_mutex_unlock(&s->history_mutex);
    TEST_ASSERT_EQUAL_INT(COMPACTION_IDLE, atomic_load(&s->compaction.state));
    TEST_ASSERT_NULL(s->compaction.hist);
    TEST_ASSERT_NULL(s->compaction.voice_removed);
-   TEST_ASSERT_NULL(s->compaction.voice_summary);
+   TEST_ASSERT_NULL(s->compaction.voice_leaves);
+   TEST_ASSERT_EQUAL_INT(0, s->compaction.voice_leaf_count);
 
    session_compaction_teardown(s);
    s_summarized[0] = '\0';
@@ -2643,7 +2742,9 @@ int main(void) {
    RUN_TEST(test_a_turn_built_after_a_withdrawal_keeps_its_memory);
    RUN_TEST(test_a_live_history_withdraws_too);
    RUN_TEST(test_a_compaction_applies_at_the_seam_and_reloads_the_same);
-   RUN_TEST(test_a_second_compaction_replaces_the_stack);
+   RUN_TEST(test_each_compaction_adds_a_leaf);
+   RUN_TEST(test_two_unsaved_compactions_stay_two_leaves);
+   RUN_TEST(test_a_context_message_at_the_cut_keeps_the_stack);
    RUN_TEST(test_a_label_names_rows_saved_after_it_was_made);
    RUN_TEST(test_a_stale_summary_is_dropped);
    RUN_TEST(test_images_at_the_limit_compact_at_the_seam);

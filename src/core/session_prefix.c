@@ -218,11 +218,8 @@ static void take_conversation_locked(struct session_prefix_turn *into,
    }
    into->boundary = into->boundary || from->boundary;
    from->boundary = false;
-   /* A compaction is the conversation's: the newer record saves the latest. */
-   if (from->compaction.summary && !into->compaction.summary) {
-      into->compaction = from->compaction;
-      memset(&from->compaction, 0, sizeof(from->compaction));
-   }
+   /* A compaction is the conversation's: the newer record saves it. */
+   session_compaction_commit_merge(&into->compaction, &from->compaction);
 }
 
 /* Caller holds history_mutex.  Records of @p turn's history older than it
@@ -716,13 +713,9 @@ void session_prefix_apply_turn(session_t *session,
       notice_conv = hist_conv_locked(session, hist);
       boundary = true;
       if (turn && !whole) {
-         /* An earlier compaction not yet saved (its question wasn't): this
-          * summary covers it, so its node spans both ranges. */
-         if (turn->compaction.span_start > 0 &&
-             (compacted.span_start <= 0 || turn->compaction.span_start < compacted.span_start)) {
-            compacted.span_start = turn->compaction.span_start;
-         }
-         session_compaction_commit_free(&turn->compaction);
+         /* An earlier compaction not yet saved (its question wasn't): one node
+          * holds both leaves. */
+         session_compaction_commit_merge(&compacted, &turn->compaction);
          turn->compaction = compacted;
          memset(&compacted, 0, sizeof(compacted));
       }
@@ -979,11 +972,37 @@ static void save_turn(session_t *session, struct session_prefix_turn *turn) {
    }
    pthread_mutex_unlock(&session->history_mutex);
 
-   /* A compaction's watermark: its last row, over its tool exchanges' rows. */
-   const int64_t watermark = turn->compaction.summary
-                                 ? session_compaction_watermark(turn->conv_id, turn->user_id,
-                                                                &turn->compaction)
-                                 : 0;
+   /* Its compactions (an earlier one's question never saved goes with it),
+    * oldest first, each a node of its own; a watermark is its last row, over
+    * its tool exchanges' rows. */
+   size_t n_cp = 0;
+   for (const session_compaction_commit_t *c = &turn->compaction; c && c->summary; c = c->older) {
+      n_cp++;
+   }
+   conv_compaction_save_t *cps = n_cp ? calloc(n_cp, sizeof(*cps)) : NULL;
+   size_t k = n_cp;
+   for (const session_compaction_commit_t *c = &turn->compaction; cps && k > 0; c = c->older) {
+      cps[--k] = (conv_compaction_save_t){
+         .summary = c->summary,
+         .first_id = c->span_start,
+         .last_id = session_compaction_watermark(turn->conv_id, turn->user_id, c),
+         .level = c->level
+      };
+   }
+   if (n_cp && !cps) {
+      OLOG_ERROR("Session %u: out of memory saving a compaction; the turn is saved without it",
+                 session->session_id);
+      n_cp = 0;
+   }
+   /* Records merge in any order: oldest range first, or a watermark already
+    * past one would leave it unrecorded. */
+   for (size_t i = 1; i < n_cp; i++) {
+      for (size_t j = i; j > 0 && cps[j].last_id < cps[j - 1].last_id; j--) {
+         const conv_compaction_save_t t = cps[j];
+         cps[j] = cps[j - 1];
+         cps[j - 1] = t;
+      }
+   }
    const size_t n = rows ? json_object_array_length(rows) : 0;
    conv_message_row_t *db_rows = n ? calloc(n, sizeof(*db_rows)) : NULL;
    int64_t *ids = n ? calloc(n, sizeof(*ids)) : NULL;
@@ -1007,10 +1026,8 @@ static void save_turn(session_t *session, struct session_prefix_turn *turn) {
                                       .question_id = question_id,
                                       .built_at = turn->built_at,
                                       .built_seq = turn->built_seq,
-                                      .compaction_summary = turn->compaction.summary,
-                                      .compaction_first_id = turn->compaction.span_start,
-                                      .compaction_last_id = watermark,
-                                      .compaction_level = turn->compaction.level };
+                                      .compactions = cps,
+                                      .n_compactions = n_cp };
       rc = conv_db_save_turn(turn->conv_id, turn->user_id, &save, ids);
    }
    if (rc != AUTH_DB_SUCCESS) {
@@ -1036,6 +1053,7 @@ static void save_turn(session_t *session, struct session_prefix_turn *turn) {
    pthread_mutex_unlock(&session->history_mutex);
    free(db_rows);
    free(ids);
+   free(cps);
    json_object_put(rows);
    json_object_put(owner);
 }

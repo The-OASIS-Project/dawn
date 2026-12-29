@@ -63,7 +63,8 @@ static int64_t add(int64_t conv,
 
 /* A compaction saved with a turn, as a turn saves one. */
 static int compact(int64_t conv, int user, const char *summary, int64_t last_id) {
-   const conv_turn_save_t save = { .compaction_summary = summary, .compaction_last_id = last_id };
+   const conv_compaction_save_t cp = { .summary = summary, .last_id = last_id };
+   const conv_turn_save_t save = { .compactions = &cp, .n_compactions = 1 };
    return conv_db_save_turn(conv, user, &save, NULL);
 }
 

@@ -364,6 +364,16 @@ typedef struct {
    time_t planned_at;  // range was planned (its messages have no times)
 } session_compaction_label_t;
 
+/* A leaf a voice surface's compaction applied, waiting for the voice save:
+ * its summary as sent, its level, and where its messages end in
+ * session_compaction_t.voice_removed. */
+typedef struct {
+   char *summary;
+   int level;
+   int removed_end;  // voice_removed's length when it was applied
+   time_t until;     // when its range was planned (the next one's dates start there)
+} session_voice_leaf_t;
+
 /* A compaction's state.  The range, its refs and the summary are read and
  * written under history_mutex; the state is atomic.  What the summarizer reads
  * is its runner's alone (the worker's, or a turn's summarizing synchronously),
@@ -394,11 +404,12 @@ typedef struct {
    time_t last_at;                    // when one last finished (cooldown)
    _Atomic unsigned applied;          // compactions applied (a caller sees whether one was)
 
-   // A voice surface's history is saved whole: the messages a compaction took
-   // out, and its summary, wait for the voice save (session_voice_save.c).
+   // A voice surface's history is saved whole: the messages its compactions
+   // took out, and their leaves (one node each), wait for the voice save
+   // (session_voice_save.c).
    struct json_object *voice_removed;
-   char *voice_summary;
-   int voice_level;
+   session_voice_leaf_t *voice_leaves;
+   int voice_leaf_count;
 
    // Images alone over the limit, and none in a range a compaction may take
    // (they are in what it keeps, or in rows not saved yet): no plan is made

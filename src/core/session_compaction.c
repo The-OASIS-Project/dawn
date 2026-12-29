@@ -60,14 +60,51 @@
 /* The worker's stack: the summarizer's request is built on the heap. */
 #define COMPACTION_WORKER_STACK (256 * 1024)
 
+void session_compaction_commit_merge(session_compaction_commit_t *into,
+                                     session_compaction_commit_t *older) {
+   if (!older->summary) {
+      session_compaction_commit_free(older);
+      return;
+   }
+   if (!into->summary) {
+      session_compaction_commit_free(into);
+      *into = *older;
+      memset(older, 0, sizeof(*older));
+      return;
+   }
+   /* Saved before it, a node of its own: the live stack holds it as an entry
+    * of its own too. */
+   session_compaction_commit_t *kept = malloc(sizeof(*kept));
+   if (!kept) {
+      OLOG_ERROR("compaction: out of memory keeping an unsaved summary; it is not saved");
+      session_compaction_commit_free(older);
+      return;
+   }
+   *kept = *older;
+   memset(older, 0, sizeof(*older));
+   session_compaction_commit_t **tail = &into->older;
+   while (*tail) {
+      tail = &(*tail)->older;
+   }
+   *tail = kept;
+}
+
 void session_compaction_commit_free(session_compaction_commit_t *c) {
    if (!c) {
       return;
    }
+   session_compaction_commit_t *older = c->older;
    free(c->summary);
    json_object_put(c->tail_calls);
    json_object_put(c->removed_tools);
    memset(c, 0, sizeof(*c));
+   while (older) {
+      session_compaction_commit_t *next = older->older;
+      older->older = NULL;
+      session_compaction_commit_free(older);
+      free(older);
+      older = next;
+   }
 }
 
 /* The client's "context compacted" marker.  The WebUI replaces this (a surface
@@ -92,7 +129,8 @@ __attribute__((weak)) void session_compaction_client_notice(session_t *session,
  * nothing of it is the session's, so nothing is freed from under it. */
 typedef struct {
    session_t *session;
-   struct json_object *input;        /* the range, copied, with an earlier summary first */
+   struct json_object *input;        /* the range, copied */
+   char *context;                    /* the conversation's summaries so far, or NULL */
    int kept_tokens;                  /* what the history keeps beside the summary */
    int window_tokens;                /* the window the history must fit: the next turn's model */
    llm_compaction_calibration_t cal; /* how that model reads this conversation */
@@ -113,6 +151,7 @@ typedef struct {
 static void run_free(compaction_run_t *run) {
    if (run) {
       json_object_put(run->input);
+      free(run->context);
       free(run);
    }
 }
@@ -152,23 +191,16 @@ static int question_at_or_before(struct json_object *hist, int start, int from) 
    return start;
 }
 
-/* The text of a summary part @p msg carries (an earlier compaction's), or NULL. */
-static const char *summary_part_text(struct json_object *msg) {
-   struct json_object *content = NULL;
-   if (!json_object_object_get_ex(msg, "content", &content) ||
-       !json_object_is_type(content, json_type_array)) {
-      return NULL;
+/* The texts of @p n @p entries as the stack renders them (heap), or NULL
+ * when there are none or out of memory. */
+static char *stack_render(const llm_summary_entry_t *entries, int n) {
+   const char **texts = n > 0 ? calloc((size_t)n, sizeof(*texts)) : NULL;
+   for (int i = 0; texts && i < n; i++) {
+      texts[i] = entries[i].text;
    }
-   const size_t n = json_object_array_length(content);
-   for (size_t i = 0; i < n; i++) {
-      struct json_object *part = json_object_array_get_idx(content, i);
-      struct json_object *text = NULL;
-      if (llm_history_kind_of(part) == MESSAGE_KIND_SUMMARY &&
-          json_object_object_get_ex(part, "text", &text)) {
-         return json_object_get_string(text);
-      }
-   }
-   return NULL;
+   char *stack = texts ? llm_history_summary_stack(texts, n) : NULL;
+   free(texts);
+   return stack;
 }
 
 /* Caller holds history_mutex.  Release the range's refs. */
@@ -289,25 +321,41 @@ static bool plan_locked(session_t *session, struct json_object *hist, compaction
    }
    c->images_stalled = false;
 
-   /* What an earlier compaction summarized is in the summary this range opens
-    * with: the new one covers it too.  A tool-set change's definitions are
-    * appended again at the seam that applies this (prefix_tools.h). */
-   struct json_object *input = llm_compaction_input(
-       hist, start, end, summary_part_text(json_object_array_get_idx(hist, start)));
+   /* The summaries this range opens with (earlier compactions') stay beside
+    * the new one: they are its context, never restated.  A tool-set change's
+    * definitions are appended again at the seam that applies this
+    * (prefix_tools.h). */
+   llm_summary_entry_t *entries = NULL;
+   const int holder = llm_history_summary_holder(hist, start, end);
+   const int n_entries = holder >= 0
+                             ? llm_history_summary_entries(
+                                   json_object_array_get_idx(hist, (size_t)holder), &entries)
+                             : 0;
+   char *context = n_entries > 0 ? stack_render(entries, n_entries) : NULL;
+   free(entries);
+   struct json_object *input = n_entries == 0 || context ? llm_compaction_input(hist, start, end)
+                                                         : NULL;
    if (!input) {
+      free(context);
       return false;
    }
+   const int stack_tokens = context ? (int)((strlen(context) + 20) / 4) : 0;
    run->input = input;
+   run->context = context;
    /* The conversation the range's rows are in: a pinned turn's, or the one the
     * session holds. */
    run->label.conv_id = hist == session->turn_history           ? session->turn_pin_conv
                         : hist == session->conversation_history ? conv
                                                                 : 0;
-   run->label.began_at = session->context_started_at ? session->context_started_at
-                                                     : session->created_at;
+   /* A history saved whole has no times on its messages: its range began where
+    * the last leaf's was planned, or with the history. */
+   run->label.began_at = c->voice_leaf_count > 0 ? c->voice_leaves[c->voice_leaf_count - 1].until
+                         : session->context_started_at ? session->context_started_at
+                                                       : session->created_at;
    run->label.planned_at = time(NULL);
+   /* What stays beside the summary: the rest of the history, and the stack. */
    run->kept_tokens = llm_compaction_estimate_range(hist, 0, start) +
-                      llm_compaction_estimate_range(hist, end, len);
+                      llm_compaction_estimate_range(hist, end, len) + stack_tokens;
    const char *tag = llm_history_tag(hist);
    snprintf(run->tag, sizeof(run->tag), "%s", tag ? tag : "");
    snprintf(c->tag, sizeof(c->tag), "%s", run->tag);
@@ -338,10 +386,9 @@ static bool start_locked(session_t *session, struct json_object *hist, compactio
    return true;
 }
 
-/* @p body behind the label @p label names (summary_node_labelled): the rows it
- * covers (from the first any of the conversation's summaries covers: it covers
- * what they did) and their times, or for a history saved whole when it began
- * and when the range was planned.  Sets @p label's start; takes the database
+/* @p body behind the label @p label names (summary_node_labelled): the rows of
+ * its own range and their times, or for a history saved whole when its range
+ * began and when it was planned.  Sets @p label's start; takes the database
  * lock (the span, user_tz), so no other lock but history_mutex may be held.
  * NULL when out of memory. */
 static char *labelled(session_compaction_label_t *label, const char *body) {
@@ -349,7 +396,7 @@ static char *labelled(session_compaction_label_t *label, const char *body) {
    time_t first = label->began_at;
    time_t last = label->planned_at;
    if (label->last_id > 0 && summary_node_span(label->conv_id, label->first_id, label->last_id,
-                                               true, &start, &first, &last) != AUTH_DB_SUCCESS) {
+                                               false, &start, &first, &last) != AUTH_DB_SUCCESS) {
       start = label->first_id;
       first = last = 0; /* the label names the rows alone */
    }
@@ -370,9 +417,10 @@ static char *summarize(const session_t *session,
    llm_compaction_level_t level = LLM_COMPACT_NORMAL;
    /* The summary's tokens are this session's, though it runs on none. */
    const uint32_t usage_prev = llm_context_set_usage_session(session->session_id);
-   char *summary = llm_context_summarize(run->input, run->kept_tokens, run->window_tokens,
-                                         &run->cal, run->tag[0] ? run->tag : NULL, &run->config,
-                                         cancel, &level);
+   char *summary = llm_context_summarize(run->input, run->context, run->kept_tokens,
+                                         run->window_tokens, &run->cal,
+                                         run->tag[0] ? run->tag : NULL, &run->config, cancel,
+                                         &level);
    llm_context_set_usage_session(usage_prev);
    *level_out = (int)level;
    return summary;
@@ -714,9 +762,24 @@ bool session_compaction_apply_locked(session_t *session,
          (void)llm_history_rows_append_text(msg, rows);
          json_object_array_add(c->voice_removed, rows);
       }
-      free(c->voice_summary);
-      c->voice_summary = strdup(out->summary);
-      c->voice_level = out->level;
+      /* Its leaf, saved as its own node at the voice save. */
+      session_voice_leaf_t *grown = realloc(c->voice_leaves,
+                                            ((size_t)c->voice_leaf_count + 1) * sizeof(*grown));
+      char *leaf = grown ? strdup(out->summary) : NULL;
+      if (grown) {
+         c->voice_leaves = grown;
+      }
+      if (leaf) {
+         grown[c->voice_leaf_count++] = (session_voice_leaf_t){
+            .summary = leaf,
+            .level = out->level,
+            .removed_end = c->voice_removed ? (int)json_object_array_length(c->voice_removed) : 0,
+            .until = c->label.planned_at
+         };
+      } else {
+         OLOG_ERROR("Session %u: out of memory keeping a summary for the voice save",
+                    session->session_id);
+      }
    }
    /* The tool definitions it summarizes away: appended again at this seam
     * from these rows (prefix_tools_apply), whatever the registry has now. */
@@ -732,15 +795,32 @@ bool session_compaction_apply_locked(session_t *session,
       llm_tool_defs_merge(out->removed_tools, defs);
       json_object_put(defs);
    }
+   /* A leaf of its range alone: added to the stack the range opened with,
+    * rendered as a reload renders the conversation's nodes. */
+   const int holder = llm_history_summary_holder(hist, start, end);
+   struct json_object *opened = holder >= 0 ? json_object_get(
+                                                  json_object_array_get_idx(hist, (size_t)holder))
+                                            : NULL;
    json_object_array_del_idx(hist, (size_t)start, (size_t)c->count);
-   /* It covers what the stack held: the stack is it alone, rendered as a
-    * reload renders the conversation's nodes. */
-   const char *entries[] = { out->summary };
-   char *stack = llm_history_summary_stack(entries, 1);
-   if (!stack || llm_history_attach_summary(hist, start, stack, c->tag[0] ? c->tag : NULL) < 0) {
+   llm_summary_entry_t *had = NULL;
+   const int n_had = opened ? llm_history_summary_entries(opened, &had) : 0;
+   llm_summary_entry_t *entries = n_had >= 0 ? calloc((size_t)n_had + 1, sizeof(*entries)) : NULL;
+   if (entries) {
+      if (n_had > 0) {
+         memcpy(entries, had, (size_t)n_had * sizeof(*entries));
+      }
+      /* Its rows: what its label names; none yet for a history saved whole. */
+      entries[n_had] = (llm_summary_entry_t){ .text = out->summary,
+                                              .first = out->span_start,
+                                              .last = out->last_id };
+   }
+   if (!entries ||
+       llm_history_attach_summary(hist, start, entries, n_had + 1, c->tag[0] ? c->tag : NULL) < 0) {
       OLOG_ERROR("Session %u: out of memory putting the summary in place", session->session_id);
    }
-   free(stack);
+   free(entries);
+   free(had);
+   json_object_put(opened);
    /* A declared boundary: nothing before it reads as it did. */
    (void)llm_history_drop_turn_blocks(hist);
    prefix_in_force_reset_to_history(hist);
@@ -791,16 +871,25 @@ void session_compaction_drop_locked(session_t *session) {
    /* A running summary sees the cancel and gives up (finish). */
 }
 
+/* Caller holds history_mutex.  What a voice surface kept for its save. */
+static void voice_free_locked(session_compaction_t *c) {
+   json_object_put(c->voice_removed);
+   c->voice_removed = NULL;
+   for (int i = 0; i < c->voice_leaf_count; i++) {
+      free(c->voice_leaves[i].summary);
+   }
+   free(c->voice_leaves);
+   c->voice_leaves = NULL;
+   c->voice_leaf_count = 0;
+}
+
 void session_compaction_reset_locked(session_t *session) {
    if (!session) {
       return;
    }
    session_compaction_t *c = &session->compaction;
    session_compaction_drop_locked(session);
-   json_object_put(c->voice_removed);
-   c->voice_removed = NULL;
-   free(c->voice_summary);
-   c->voice_summary = NULL;
+   voice_free_locked(c);
    /* A new history starts with no stall: its length can't be compared with
     * the old one's mark. */
    c->images_stalled = false;
@@ -868,9 +957,6 @@ void session_compaction_teardown(session_t *session) {
    c->summary_body = NULL;
    clear_range_locked(session);
    atomic_store(&c->state, COMPACTION_IDLE);
-   json_object_put(c->voice_removed);
-   c->voice_removed = NULL;
-   free(c->voice_summary);
-   c->voice_summary = NULL;
+   voice_free_locked(c);
    pthread_mutex_unlock(&session->history_mutex);
 }

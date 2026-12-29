@@ -604,9 +604,8 @@ static void test_search_skips_what_a_turn_just_summarized(void) {
 
 /* A compaction of rows @p first..@p last, as a turn saves it; its node's id. */
 static int64_t compact(int64_t conv, int64_t first, int64_t last, const char *summary) {
-   const conv_turn_save_t save = { .compaction_summary = summary,
-                                   .compaction_first_id = first,
-                                   .compaction_last_id = last };
+   const conv_compaction_save_t cp = { .summary = summary, .first_id = first, .last_id = last };
+   const conv_turn_save_t save = { .compactions = &cp, .n_compactions = 1 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, alice, &save, NULL));
    summary_node_t n;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &n));
@@ -630,6 +629,11 @@ static void test_no_ids_lists_the_summaries(void) {
    const int64_t d = add(conv, alice, "assistant", "four");
    const int64_t older = compact(conv, a, b, "the first summary");
    const int64_t newer = compact(conv, a, d, "the second summary");
+   /* The second covered the first, as one did before leaves (v121 left it so). */
+   char sql[160];
+   snprintf(sql, sizeof(sql), "UPDATE summary_nodes SET superseded_by = %lld WHERE id = %lld",
+            (long long)newer, (long long)older);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
 
    out = call("expand");
    char line[128];

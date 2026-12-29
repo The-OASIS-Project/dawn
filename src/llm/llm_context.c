@@ -31,7 +31,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/random.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -1304,6 +1303,7 @@ typedef struct {
 } summarizer_t;
 
 static char *compact_with_llm(struct json_object *to_summarize,
+                              const char *context,
                               llm_compaction_level_t level,
                               int words,
                               const summarizer_t *who) {
@@ -1325,40 +1325,16 @@ static char *compact_with_llm(struct json_object *to_summarize,
       OLOG_ERROR("llm_context: out of memory leaving images out of the summary input");
       return NULL;
    }
-   clean = no_vision;
-   const char *json_str = json_object_to_json_string(clean);
-   size_t json_len = strlen(json_str);
-
-   /* The conversation is fenced by a delimiter made for this call: a fixed one
-    * is public, and any tool result or web page could carry it to end the fence
-    * early and speak as the prompt. */
-   unsigned char nonce_bytes[8];
-   char nonce[2 * sizeof(nonce_bytes) + 1];
-   if (getrandom(nonce_bytes, sizeof(nonce_bytes), 0) != (ssize_t)sizeof(nonce_bytes)) {
-      OLOG_ERROR("llm_context: no random delimiter for the summary input; not summarizing");
-      json_object_put(clean);
-      return NULL;
-   }
-   for (size_t i = 0; i < sizeof(nonce_bytes); i++) {
-      snprintf(nonce + 2 * i, 3, "%02x", nonce_bytes[i]);
-   }
-   /* A normal summary in the words the core gave it; an aggressive one is five
-    * bullets whatever the input. */
-   char prefix[sizeof(COMPACTION_PROMPT_L1) + 16];
-   if (level == LLM_COMPACT_AGGRESSIVE) {
-      safe_strscpy(prefix, COMPACTION_PROMPT_L2);
-   } else {
-      snprintf(prefix, sizeof(prefix), COMPACTION_PROMPT_L1, words);
-   }
-   const size_t prompt_len = strlen(prefix) + json_len + 2 * (sizeof(nonce) + 40) + 1;
-   char *prompt = malloc(prompt_len);
+   /* The summaries so far fenced on their own, ahead of the range, to read and
+    * not restate. */
+   char *prompt = llm_compaction_prompt(no_vision, context, level, words);
+   json_object_put(no_vision);
    if (!prompt) {
-      json_object_put(clean);
+      OLOG_ERROR("llm_context: no summary prompt (out of memory or no random delimiter); not "
+                 "summarizing");
       return NULL;
    }
-   snprintf(prompt, prompt_len, "%s---BEGIN-CONVERSATION-%s---\n%s\n---END-CONVERSATION-%s---",
-            prefix, nonce, json_str, nonce);
-   json_object_put(clean);
+   const size_t prompt_len = strlen(prompt);
 
    struct json_object *request = json_object_new_array();
    struct json_object *user_msg = json_object_new_object();
@@ -1425,13 +1401,15 @@ static char *compact_with_llm(struct json_object *to_summarize,
 
 /* The summarizer's call (llm_compaction_summarize_fn); @p ctx is a summarizer_t. */
 static char *compact_with_llm_cb(struct json_object *to_summarize,
+                                 const char *context,
                                  llm_compaction_level_t level,
                                  int words,
                                  void *ctx) {
-   return compact_with_llm(to_summarize, level, words, ctx);
+   return compact_with_llm(to_summarize, context, level, words, ctx);
 }
 
 static char *summarize_with(struct json_object *to_summarize,
+                            const char *context,
                             int kept_tokens,
                             int window_tokens,
                             const llm_compaction_calibration_t *cal,
@@ -1448,11 +1426,12 @@ static char *summarize_with(struct json_object *to_summarize,
     * room for once the fixed part is in, at its density. */
    const int target_tokens = llm_compaction_estimate_budget(
        cal, llm_compaction_target_tokens(window, llm_context_hard_threshold()));
-   return llm_compaction_summarize(to_summarize, kept_tokens, target_tokens, tag,
+   return llm_compaction_summarize(to_summarize, context, kept_tokens, target_tokens, tag,
                                    compact_with_llm_cb, (void *)who, cancel, level_out);
 }
 
 char *llm_context_summarize(struct json_object *to_summarize,
+                            const char *context,
                             int kept_tokens,
                             int window_tokens,
                             const llm_compaction_calibration_t *cal,
@@ -1463,17 +1442,18 @@ char *llm_context_summarize(struct json_object *to_summarize,
    /* The conversation's calibration: whether the compaction model's window
     * holds the range (llm_compaction.h). */
    const summarizer_t who = { .config = config, .own_model = false, .cal = cal };
-   return summarize_with(to_summarize, kept_tokens, window_tokens, cal, tag, &who, cancel,
+   return summarize_with(to_summarize, context, kept_tokens, window_tokens, cal, tag, &who, cancel,
                          level_out);
 }
 
 char *llm_context_resummarize(struct json_object *to_summarize,
+                              const char *context,
                               const char *tag,
                               const session_llm_config_t *config,
                               const atomic_bool *cancel,
                               llm_compaction_level_t *level_out) {
    const summarizer_t who = { .config = config, .own_model = true, .cal = NULL };
-   return summarize_with(to_summarize, 0, 0, NULL, tag, &who, cancel, level_out);
+   return summarize_with(to_summarize, context, 0, 0, NULL, tag, &who, cancel, level_out);
 }
 
 /* =============================================================================
