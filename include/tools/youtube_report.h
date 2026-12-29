@@ -85,6 +85,10 @@ int yt_channel_ref(const char *in, yt_channel_ref_kind_t *kind, char *out, size_
  *  "live", "story" or "unknown". */
 const char *yt_content_type_label(const char *creator_content_type);
 
+/** True for the creatorContentType YouTube reports when it doesn't know the
+ *  type (every view before 2019): such a row says nothing about the video. */
+bool yt_content_type_unspecified(const char *creator_content_type);
+
 /** Label for a public video with no Analytics data: "live" for a broadcast,
  *  "short?" for 3 minutes or less (YouTube's Shorts limit; the API doesn't say
  *  which videos are Shorts), else "long". */

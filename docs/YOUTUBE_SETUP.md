@@ -67,8 +67,10 @@ dawn-admin youtube status --user 1
 shows whether a channel is linked and what the grant can read. The token is
 stored encrypted under its own entry, apart from any Calendar/Email grant for the
 same Google account, and refreshes automatically. To switch channels, run
-`youtube auth` again. To revoke, remove DAWN under
-<https://myaccount.google.com/permissions>.
+`youtube auth` again. To unlink, run `dawn-admin youtube unlink --user 1`: it
+deletes DAWN's tokens and leaves Google's side alone. Removing DAWN under
+<https://myaccount.google.com/permissions> revokes at Google, and also ends any
+Calendar or Email link DAWN has to that same Google account.
 
 `--user` defaults to 1. One channel per DAWN user.
 

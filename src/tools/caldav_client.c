@@ -41,6 +41,7 @@
 #include "core/curl_buffer.h"
 #include "logging.h"
 #include "tools/calendar_ical.h"
+#include "utils/string_utils.h"
 
 /* ============================================================================
  * Constants
@@ -1377,14 +1378,7 @@ caldav_error_t caldav_create_event(const char *calendar_url,
    /* The UID as a path segment, percent-encoded ("@" as "%40", the way servers
     * list it, so the href stored now matches the one a sync reports). */
    char name[768];
-   size_t n = 0;
-   for (const unsigned char *p = (const unsigned char *)uid; *p && n + 4 < sizeof(name); p++) {
-      if (isalnum(*p) || *p == '-' || *p == '.' || *p == '_' || *p == '~')
-         name[n++] = (char)*p;
-      else
-         n += (size_t)snprintf(name + n, sizeof(name) - n, "%%%02X", *p);
-   }
-   name[n] = '\0';
+   str_url_encode(uid, name, sizeof(name));
    if ((size_t)snprintf(url, sizeof(url), "%s%s%s.ics", calendar_url, sep, name) >= sizeof(url))
       return CALDAV_ERR_REJECTED;
    if (href_out && href_len > 0)

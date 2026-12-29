@@ -381,6 +381,10 @@ const char *yt_content_type_label(const char *t) {
    return "unknown";
 }
 
+bool yt_content_type_unspecified(const char *t) {
+   return t && (type_is(t, "UNSPECIFIED") || type_is(t, "creatorContentTypeUnspecified"));
+}
+
 const char *yt_guess_content_type(int duration_s, bool was_live) {
    if (was_live) {
       return "live";

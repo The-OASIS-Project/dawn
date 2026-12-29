@@ -971,6 +971,7 @@ admin_resp_code_t admin_client_youtube_auth_complete(int fd,
                                                      char *response,
                                                      size_t resp_len);
 admin_resp_code_t admin_client_youtube_status(int fd, int user_id, char *response, size_t resp_len);
+admin_resp_code_t admin_client_youtube_unlink(int fd, int user_id, char *response, size_t resp_len);
 
 /**
  * @brief Push an update offer to one satellite by uuid.

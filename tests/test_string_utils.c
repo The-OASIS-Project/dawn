@@ -266,6 +266,19 @@ static void test_utf8_trim_incomplete(void) {
    utf8_trim_incomplete(NULL);
 }
 
+static void test_str_url_encode(void) {
+   char out[16];
+   TEST_ASSERT_EQUAL_UINT(13, str_url_encode("a b/c~-_.", out, sizeof(out)));
+   TEST_ASSERT_EQUAL_STRING("a%20b%2Fc~-_.", out);
+   /* Stops before an escape that would not fit, still terminated */
+   char small[4];
+   TEST_ASSERT_EQUAL_UINT(1, str_url_encode("a/b", small, sizeof(small)));
+   TEST_ASSERT_EQUAL_STRING("a", small);
+   TEST_ASSERT_EQUAL_UINT(0, str_url_encode(NULL, out, sizeof(out)));
+   TEST_ASSERT_EQUAL_STRING("", out);
+   TEST_ASSERT_EQUAL_UINT(0, str_url_encode("x", out, 0));
+}
+
 static void test_utf8_truncate(void) {
    char a[] = "ab\xE2\x82\xAC"; /* "ab€" (5 bytes) */
    utf8_truncate(a, 4);         /* would split the € */
@@ -305,6 +318,7 @@ int main(void) {
    RUN_TEST(test_overlong_and_out_of_range);
    RUN_TEST(test_utf8_trim_incomplete);
    RUN_TEST(test_utf8_truncate);
+   RUN_TEST(test_str_url_encode);
 
    return UNITY_END();
 }

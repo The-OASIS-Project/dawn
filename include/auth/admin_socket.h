@@ -315,7 +315,8 @@ typedef enum {
     *  conversation to a model and rewrites what the model is given.  Runs for
     *  minutes (one model call per summary); the reply comes when it ends. */
    ADMIN_MSG_CONV_RESUMMARIZE = 0xEB,
-   /* Next free operator opcode: 0xEC.  (Range ends 0xEF.) */
+   ADMIN_MSG_YOUTUBE_UNLINK = 0xEC, /**< delete the stored channel tokens */
+   /* Next free operator opcode: 0xED.  (Range ends 0xEF.) */
 } admin_msg_type_t;
 
 /**
