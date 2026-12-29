@@ -38,7 +38,7 @@ models/whisper.cpp
 *.db
 
 # Runtime data
-logs/
+/logs
 
 # Backup files
 *.bak
@@ -82,3 +82,4 @@ llm_testing/memory_audit/data/
 # Memory eval: case drafts taken from the owner's own conversations
 llm_testing/memory_eval/data/
 quality_[0-9]*.json
+/debug-dawn.sh
