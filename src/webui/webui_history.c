@@ -23,7 +23,7 @@
  * This module handles WebSocket messages for conversation history:
  * - list_conversations, new_conversation, load_conversation
  * - delete_conversation, rename_conversation, search_conversations
- * - save_message, clear_session, continue_conversation
+ * - save_message, clear_session
  */
 
 #include <string.h>
@@ -261,17 +261,10 @@ static int list_conv_callback(const conversation_t *conv, void *context) {
    json_object_object_add(conv_obj, "created_at", json_object_new_int64(conv->created_at));
    json_object_object_add(conv_obj, "updated_at", json_object_new_int64(conv->updated_at));
    json_object_object_add(conv_obj, "message_count", json_object_new_int(conv->message_count));
-   json_object_object_add(conv_obj, "is_archived", json_object_new_boolean(conv->is_archived));
    json_object_object_add(conv_obj, "is_private", json_object_new_boolean(conv->is_private));
    json_object_object_add(conv_obj, "is_pinned", json_object_new_boolean(conv->is_pinned));
    json_object_object_add(conv_obj, "origin",
                           json_object_new_string(conv->origin[0] ? conv->origin : "webui"));
-
-   /* Continuation indicator for history panel chain icon */
-   if (conv->continued_from > 0) {
-      json_object_object_add(conv_obj, "continued_from",
-                             json_object_new_int64(conv->continued_from));
-   }
 
    json_object_array_add(conv_array, conv_obj);
    return 0;
@@ -302,8 +295,7 @@ void handle_list_conversations(ws_connection_t *conn, struct json_object *payloa
       }
    }
 
-   /* Include archived conversations so users can see the full chain */
-   int result = conv_db_list(conn->auth_user_id, true, &pagination, list_conv_callback, conv_array);
+   int result = conv_db_list(conn->auth_user_id, &pagination, list_conv_callback, conv_array);
 
    if (result == AUTH_DB_SUCCESS) {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
@@ -389,8 +381,8 @@ static bool should_skip_memory_extraction(ws_connection_t *conn, int64_t conv_id
  *
  * Attributes the history to the conversation it actually holds
  * (history_conversation_id), not to the active view: the two differ when a
- * conversation was opened without restoring its context (archived) or a turn
- * for another conversation landed in this history.  A history spanning several
+ * conversation was opened without restoring its context (no session) or a
+ * turn for another conversation landed in this history.  A history spanning several
  * conversations is left to memory_recovery, which extracts each from the DB.
  *
  * @param conn WebSocket connection
@@ -739,92 +731,6 @@ void handle_clear_session(ws_connection_t *conn) {
              conn->username ? conn->username : "unknown");
 }
 
-/**
- * @brief Continue a conversation (after context compaction)
- *
- * Archives the current conversation and creates a new one linked to it.
- * Called by the client when server notifies that context was compacted.
- */
-void handle_continue_conversation(ws_connection_t *conn, struct json_object *payload) {
-   if (!conn_require_auth(conn)) {
-      return;
-   }
-
-   /* DORMANT as of v67: compaction now records an in-conversation watermark instead
-    * of forking (see session_compaction.c + conv_db_save_turn). The
-    * WebUI client no longer sends `continue_conversation` on compaction. This handler
-    * is retained only for backward-compat; if it ever fires, the (archiving) split
-    * path is still live — log it so we can confirm the client is the only caller
-    * before removing this code. */
-   OLOG_WARNING("WebUI: dormant continue_conversation handler invoked (v67 uses watermarks; "
-                "this still archives — investigate the caller)");
-
-   json_object *response = json_object_new_object();
-   json_object_object_add(response, "type",
-                          json_object_new_string("continue_conversation_response"));
-   json_object *resp_payload = json_object_new_object();
-
-   /* Get conversation ID */
-   json_object *id_obj;
-   if (!json_object_object_get_ex(payload, "conversation_id", &id_obj)) {
-      json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
-      json_object_object_add(resp_payload, "error",
-                             json_object_new_string("Missing conversation_id"));
-      json_object_object_add(response, "payload", resp_payload);
-      send_json_response(conn, response);
-      json_object_put(response);
-      return;
-   }
-
-   int64_t old_conv_id = json_object_get_int64(id_obj);
-
-   /* Get summary */
-   const char *summary = "";
-   json_object *summary_obj;
-   if (json_object_object_get_ex(payload, "summary", &summary_obj)) {
-      summary = json_object_get_string(summary_obj);
-   }
-
-   /* Create continuation */
-   int64_t new_conv_id;
-   int result = conv_db_create_continuation(conn->auth_user_id, old_conv_id, summary, &new_conv_id);
-
-   if (result == AUTH_DB_SUCCESS) {
-      json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
-      json_object_object_add(resp_payload, "old_conversation_id",
-                             json_object_new_int64(old_conv_id));
-      json_object_object_add(resp_payload, "new_conversation_id",
-                             json_object_new_int64(new_conv_id));
-      json_object_object_add(resp_payload, "summary", json_object_new_string(summary));
-
-      OLOG_INFO("WebUI: Conversation %lld continued as %lld for user %s", (long long)old_conv_id,
-                (long long)new_conv_id, conn->username);
-
-      /* Backstop for a continuation whose parent had NULL settings (legacy row):
-       * the inherited copy is empty, so fill from the live session config. No-op
-       * when the parent's settings were inherited non-empty. */
-      webui_conv_stamp_llm_settings(conn->session, new_conv_id, conn->auth_user_id);
-
-      auth_db_log_event("CONVERSATION_CONTINUED", conn->username, conn->client_ip,
-                        "Context compacted");
-   } else if (result == AUTH_DB_NOT_FOUND) {
-      json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
-      json_object_object_add(resp_payload, "error",
-                             json_object_new_string("Conversation not found"));
-   } else if (result == AUTH_DB_FORBIDDEN) {
-      json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
-      json_object_object_add(resp_payload, "error", json_object_new_string("Access denied"));
-   } else {
-      json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
-      json_object_object_add(resp_payload, "error",
-                             json_object_new_string("Failed to continue conversation"));
-   }
-
-   json_object_object_add(response, "payload", resp_payload);
-   send_json_response(conn, response);
-   json_object_put(response);
-}
-
 /* Callback for message enumeration - includes message ID for pagination */
 static int load_msg_callback(const conversation_message_t *msg, void *context) {
    json_object *msg_array = (json_object *)context;
@@ -920,8 +826,8 @@ static json_object *build_conv_llm_settings_json(const conversation_t *conv) {
  *
  * Fills only the columns still NULL/empty, so a fresh chat records the selection
  * the session made (none when it follows the default, so the conversation keeps
- * following it) and the reasoning it runs with, without clobbering a
- * continuation's inherited parent settings or a value the user already chose.
+ * following it) and the reasoning it runs with, without clobbering a value the
+ * user already chose.
  * Uses the race-proof fill-if-empty primitive (no message_count gate) so a
  * concurrent first-turn persist can't defeat it.
  */
@@ -977,7 +883,6 @@ bool conn_reanchor_conversation(ws_connection_t *conn, int64_t req_conv) {
    }
    webui_conn_set_active_conversation(conn, req_conv);
    conn->active_conversation_private = conv.is_private;
-   conv_free(&conv);
    return true;
 }
 
@@ -1086,8 +991,8 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
 
       /* Full conversation in one query (no pagination — see function doc).  Active sessions
        * fetch into all_msgs so the same array feeds both UI display and context restore;
-       * archived / no-session loads go straight into the display array. */
-      if (needs_session_context && !conv.is_archived) {
+       * no-session loads go straight into the display array. */
+      if (needs_session_context) {
          all_msgs = json_object_new_array();
          result = conv_db_get_messages(conv_id, conn->auth_user_id, load_msg_callback, all_msgs);
 
@@ -1109,11 +1014,11 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
 
       if (result == AUTH_DB_SUCCESS) {
          conv_refs_rows_add(msg_array, conn->auth_user_id);
-         /* Restore to session context on initial load of non-archived conversations.
+         /* Restore to session context on initial load.
           * Skip if session already has conversation history (e.g., auto-create already
           * restored this conversation — re-restoring would wipe any user messages
           * that were added between the auto-create restore and this load request). */
-         if (needs_session_context && !conv.is_archived && conn->session) {
+         if (needs_session_context && conn->session) {
             struct json_object *existing = session_get_history(conn->session);
             int existing_count = existing ? json_object_array_length(existing) : 0;
             session_put_history(conn->session, existing);
@@ -1153,10 +1058,6 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
             json_object_put(all_msgs);
          }
 
-         if (conv.is_archived) {
-            OLOG_INFO("WebUI: Loaded archived conversation %lld (read-only)", (long long)conv.id);
-         }
-
          /* Build response */
          json_object_object_add(resp_payload, "success", json_object_new_boolean(1));
          json_object_object_add(resp_payload, "conversation_id", json_object_new_int64(conv.id));
@@ -1174,8 +1075,6 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
 
          /* Conversation metadata (always included — full load, no pagination). */
          {
-            json_object_object_add(resp_payload, "is_archived",
-                                   json_object_new_boolean(conv.is_archived));
             sanitize_utf8_for_json(conv.title); /* valid UTF-8 at the WS sink (see list emit) */
             json_object_object_add(resp_payload, "title", json_object_new_string(conv.title));
             json_object_object_add(resp_payload, "message_count",
@@ -1199,27 +1098,6 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
             /* Privacy flag */
             json_object_object_add(resp_payload, "is_private",
                                    json_object_new_boolean(conv.is_private));
-
-            /* Continuation data */
-            if (conv.continued_from > 0) {
-               json_object_object_add(resp_payload, "continued_from",
-                                      json_object_new_int64(conv.continued_from));
-               if (conv.compaction_summary) {
-                  json_object_object_add(resp_payload, "compaction_summary",
-                                         json_object_new_string(conv.compaction_summary));
-               }
-            }
-
-            /* For archived conversations, find continuation ID */
-            if (conv.is_archived) {
-               int64_t continuation_id = 0;
-               if (conv_db_find_continuation(conv.id, conn->auth_user_id, &continuation_id) ==
-                       AUTH_DB_SUCCESS &&
-                   continuation_id > 0) {
-                  json_object_object_add(resp_payload, "continued_by",
-                                         json_object_new_int64(continuation_id));
-               }
-            }
          }
 
          /* Update active conversation tracking */
@@ -1264,7 +1142,6 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
             free(sr_partial);
          }
 
-         conv_free(&conv);
          return;
       } else {
          json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
@@ -1273,7 +1150,6 @@ void handle_load_conversation(ws_connection_t *conn, struct json_object *payload
          json_object_put(msg_array);
       }
 
-      conv_free(&conv);
    } else if (result == AUTH_DB_NOT_FOUND) {
       json_object_object_add(resp_payload, "success", json_object_new_boolean(0));
       json_object_object_add(resp_payload, "error",
@@ -2030,7 +1906,6 @@ void handle_export_conversation(ws_connection_t *conn, struct json_object *paylo
       json_object_object_add(response, "payload", resp_payload);
       send_json_response(conn, response);
       json_object_put(response);
-      conv_free(&conv);
       __atomic_store_n(&s_export_in_progress, 0, __ATOMIC_SEQ_CST);
       return;
    }
@@ -2047,7 +1922,6 @@ void handle_export_conversation(ws_connection_t *conn, struct json_object *paylo
       send_json_response(conn, response);
       json_object_put(response);
       json_object_put(messages);
-      conv_free(&conv);
       __atomic_store_n(&s_export_in_progress, 0, __ATOMIC_SEQ_CST);
       return;
    }
@@ -2076,8 +1950,6 @@ void handle_export_conversation(ws_connection_t *conn, struct json_object *paylo
    json_object_object_add(conv_obj, "message_count", json_object_new_int(conv.message_count));
    json_object_object_add(conv_obj, "origin", json_object_new_string(conv.origin));
    json_object_object_add(conv_obj, "is_private", json_object_new_boolean(conv.is_private));
-   json_object_object_add(conv_obj, "continued_from",
-                          conv.continued_from ? json_object_new_int64(conv.continued_from) : NULL);
 
    /* LLM settings (shared builder: effective defaults + reasoning_effort). */
    json_object_object_add(conv_obj, "llm_settings", build_conv_llm_settings_json(&conv));
@@ -2106,6 +1978,5 @@ void handle_export_conversation(ws_connection_t *conn, struct json_object *paylo
    OLOG_INFO("WebUI: Exported conversation %lld (%d messages) for user %s", (long long)conv_id,
              conv.message_count, conn->username);
 
-   conv_free(&conv);
    __atomic_store_n(&s_export_in_progress, 0, __ATOMIC_SEQ_CST);
 }

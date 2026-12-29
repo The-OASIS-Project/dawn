@@ -327,7 +327,6 @@ int handle_conv_resummarize_cmd(int client_fd, const char *payload, uint16_t pay
    session_llm_config_t cfg;
    llm_selection_from_row(conv.llm_type, conv.cloud_provider, conv.model, conv.thinking_mode,
                           conv.reasoning_effort, &cfg);
-   conv_free(&conv);
 
    char out[ADMIN_MSG_CONTENT_MAX + 1] = "";
    size_t off = 0;

@@ -1119,32 +1119,16 @@ int auth_db_backup(const char *dest_path);
  * a 5000-row scan without it is the regression (see DEEP_RESEARCH_DESIGN §10.4/.5).
  * Separate retention accounting for job/research conversations is the real fix
  * and is not built yet; until then this cap is the floor.
- * Users can archive old conversations to free up slots.
+ * Users free slots by deleting old conversations.
  */
 #define CONV_MAX_PER_USER 5000
 
 /**
- * @brief Maximum compaction summary length
- */
-#define CONV_SUMMARY_MAX 4096
-
-/**
  * @brief Conversation metadata structure
  *
- * Conversation Continuation Architecture:
- * When context compaction occurs:
- * 1. Original conversation is archived (is_archived = 1)
- * 2. New conversation created with continued_from = original_id
- * 3. Summary stored in compaction_summary, added as system message
- *
- * Design Decision: Archived conversations are READ-ONLY
- * - Cannot add new messages to archived conversations
- * - Continuations are independent - their context is summary + their own messages
- * - Model changes only affect future compaction decisions
- *
- * KNOWN LIMITATION: Context window waste on model upgrade
- * If user switches from 8K->128K model, continued conversations still only
- * have the summary, not full parent history. This is intentional simplicity.
+ * Compaction keeps a conversation whole: it records a watermark
+ * (context_watermark_msg_id) and the summary nodes covering what it replaced
+ * (summary_nodes), on the same conversation.
  */
 typedef struct {
    int64_t id;
@@ -1153,11 +1137,8 @@ typedef struct {
    time_t created_at;
    time_t updated_at;
    int message_count;
-   bool is_archived;
    int context_tokens;               /**< Last known context token count */
    int context_max;                  /**< Context window size */
-   int64_t continued_from;           /**< Parent conversation ID (0 = none) */
-   char *compaction_summary;         /**< Summary from parent (NULL if not a continuation) */
    int64_t context_watermark_msg_id; /**< v67: last compacted msg id; 0 = none (load all) */
    /* Per-conversation LLM settings (v11) - empty string means use defaults */
    char llm_type[16];         /**< "local" or "cloud" */
@@ -1349,33 +1330,6 @@ int conv_db_reassign(int64_t conv_id, int new_user_id);
  * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND, AUTH_DB_FORBIDDEN, or AUTH_DB_FAILURE
  */
 int conv_db_get(int64_t conv_id, int user_id, conversation_t *conv_out);
-
-/**
- * @brief Free dynamically allocated fields in a conversation_t
- *
- * Must be called after using conv_db_get() to free compaction_summary.
- * Safe to call with NULL fields or multiple times.
- *
- * @param conv Conversation to clean up (not freed itself, only contents)
- */
-void conv_free(conversation_t *conv);
-
-/**
- * @brief Create a continuation of an existing conversation
- *
- * Used during context compaction. The parent conversation is archived and
- * a new conversation is created with a reference to the parent.
- *
- * @param user_id User ID
- * @param parent_id Parent conversation ID to continue from
- * @param compaction_summary Summary of the parent conversation context
- * @param conv_id_out Receives the new conversation ID
- * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND (parent), AUTH_DB_FORBIDDEN, or AUTH_DB_FAILURE
- */
-int conv_db_create_continuation(int user_id,
-                                int64_t parent_id,
-                                const char *compaction_summary,
-                                int64_t *conv_id_out);
 
 /* =============================================================================
  * Background Job Accessors (v72/v73)
@@ -2088,14 +2042,12 @@ int conv_db_event_prune_expired(int retention_days, int *nulled_out, int *delete
  * @brief List conversations for a user
  *
  * @param user_id User ID
- * @param include_archived Include archived conversations
  * @param pagination Pagination parameters (can be NULL for defaults)
  * @param callback Function called for each conversation
  * @param ctx User-provided context passed to callback
  * @return AUTH_DB_SUCCESS or AUTH_DB_FAILURE
  */
 int conv_db_list(int user_id,
-                 bool include_archived,
                  const conv_pagination_t *pagination,
                  conversation_callback_t callback,
                  void *ctx);
@@ -2105,14 +2057,12 @@ int conv_db_list(int user_id,
  *
  * Lists conversations across all users with owner username.
  *
- * @param include_archived Whether to include archived conversations
  * @param pagination Pagination parameters (can be NULL for defaults)
  * @param callback Function called for each conversation (includes username)
  * @param ctx User-provided context passed to callback
  * @return AUTH_DB_SUCCESS or AUTH_DB_FAILURE
  */
-int conv_db_list_all(bool include_archived,
-                     const conv_pagination_t *pagination,
+int conv_db_list_all(const conv_pagination_t *pagination,
                      conversation_all_callback_t callback,
                      void *ctx);
 
@@ -2140,10 +2090,9 @@ typedef struct {
  * @brief Set private mode for a conversation
  *
  * Private conversations are excluded from memory extraction.  Making one private
- * also makes every conversation that continues it private (continued_from,
- * transitively): a continuation's context opens with a summary of the parent, so
- * a public continuation would leak the parent's content into memory.  Making one
- * public changes only that conversation.
+ * also makes its background jobs private (parent_id, transitively): they carry
+ * its work, and their results feed memory.  Making one public changes only that
+ * conversation.
  *
  * Going private also removes what memory recorded of them (their consolidation
  * batches, and other batches' rows quoting them); those batches come back in
@@ -2159,29 +2108,6 @@ int conv_db_set_private(int64_t conv_id,
                         int user_id,
                         bool is_private,
                         conv_db_batches_t *batches_out);
-
-/** Upper bound on conv_db_continuation_chain() results. */
-#define CONV_CHAIN_MAX 256
-
-/**
- * @brief A conversation and every conversation that continues it
- *
- * @p conv_id first, then its continuations (continued_from, transitively), all
- * owned by @p user_id.
- *
- * @param conv_id   Root conversation
- * @param user_id   Owner
- * @param ids_out   Receives the ids
- * @param max       Capacity of @p ids_out
- * @param count_out Receives the count (0 when @p conv_id isn't the user's)
- * @return AUTH_DB_SUCCESS; AUTH_DB_LIMIT_EXCEEDED if the chain has more than
- *         @p max conversations (nothing returned); or AUTH_DB_FAILURE
- */
-int conv_db_continuation_chain(int64_t conv_id,
-                               int user_id,
-                               int64_t *ids_out,
-                               int max,
-                               int *count_out);
 
 /**
  * @brief Pin or unpin a conversation
@@ -2211,10 +2137,9 @@ int conv_db_set_pinned(int64_t conv_id, int user_id, bool is_pinned);
 int conv_db_is_private(int64_t conv_id, int user_id, bool *is_private_out);
 
 /**
- * @brief A conversation's outside floor: the first outside text it, or one
- *        it continues (closest first), is known to have read
- *        (conversations.outside, core/outside_kind.h); UNKNOWN when none did
- *        and one of their pasts can't be judged
+ * @brief A conversation's outside floor: the first outside text it is known
+ *        to have read (conversations.outside, core/outside_kind.h); UNKNOWN
+ *        when it read none and its past can't be judged
  *
  * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND, or AUTH_DB_FAILURE
  */
@@ -2777,19 +2702,6 @@ int conv_db_owner(int64_t conv_id, int *user_id_out);
  * @return AUTH_DB_SUCCESS or AUTH_DB_FAILURE
  */
 int conv_db_count(int user_id, int *count_out);
-
-/**
- * @brief Find the continuation conversation for an archived conversation
- *
- * Searches for a conversation where continued_from = parent_id.
- * Used to provide "View continuation" link for archived conversations.
- *
- * @param parent_id Parent conversation ID (the archived one)
- * @param user_id User ID (for ownership check)
- * @param continuation_id_out Output: ID of continuation conversation (0 if none)
- * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND, or AUTH_DB_FAILURE
- */
-int conv_db_find_continuation(int64_t parent_id, int user_id, int64_t *continuation_id_out);
 
 /**
  * @brief Generate title from first message content

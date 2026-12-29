@@ -680,8 +680,7 @@ void test_a_conversation_forget_sends_the_batch_it_removed(void) {
                              NULL);
    json_object_put(s_notified);
    s_notified = NULL;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_conversations_forget(s_user, &s_conv, 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, s_conv, NULL));
    TEST_ASSERT_NOT_NULL(s_notified);
    TEST_ASSERT_EQUAL_INT64(batch, json_object_get_int64(get(s_notified, "batch_id")));
    TEST_ASSERT_TRUE(json_object_get_boolean(get(s_notified, "removed")));

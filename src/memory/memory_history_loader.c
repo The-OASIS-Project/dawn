@@ -816,12 +816,10 @@ struct json_object *memory_history_load_for_llm(int64_t conv_id,
    }
    conversation_t conv = { 0 };
    if (conv_db_get(conv_id, user_id, &conv) != AUTH_DB_SUCCESS) {
-      conv_free(&conv);
       return NULL;
    }
    struct json_object *hist = memory_history_request_context(conv_id, user_id,
                                                              conv.context_watermark_msg_id,
                                                              text_len_out, NULL);
-   conv_free(&conv);
    return hist;
 }

@@ -82,7 +82,6 @@ static void print_usage(const char *prog) {
    fprintf(stderr, "Conversations:\n");
    fprintf(stderr, "  conv list [options]               List conversations\n");
    fprintf(stderr, "    --last N                        Show last N entries (default 20)\n");
-   fprintf(stderr, "    --archived, -a                  Include archived conversations\n");
    fprintf(stderr, "  conv show <id>                    Show conversation messages\n");
    fprintf(stderr, "  conv delete <id>                  Delete a conversation\n");
    fprintf(stderr, "  conv resummarize <id>             Rebuild a compacted conversation's\n"
@@ -1047,7 +1046,7 @@ static int print_conv_callback(const admin_conversation_entry_t *conv, void *ctx
    return 0;
 }
 
-static int cmd_conv_list(int limit, bool include_archived) {
+static int cmd_conv_list(int limit) {
    int fd = admin_client_connect();
    if (fd < 0) {
       return 1;
@@ -1055,9 +1054,8 @@ static int cmd_conv_list(int limit, bool include_archived) {
 
    admin_conversation_filter_t filter = { 0 };
    filter.limit = limit;
-   filter.include_archived = include_archived;
 
-   printf("\nConversations%s:\n", include_archived ? " (including archived)" : "");
+   printf("\nConversations:\n");
    printf("  %-6s %-40s %4s %-12s\n", "ID", "Title", "Msgs", "Updated");
    printf("  ------ ---------------------------------------- ---- ------------\n");
 
@@ -1871,7 +1869,6 @@ int main(int argc, char *argv[]) {
 
       if (strcmp(subcmd, "list") == 0) {
          int limit = 20;
-         bool include_archived = false;
 
          /* Parse options */
          for (int i = 3; i < argc; i++) {
@@ -1879,12 +1876,10 @@ int main(int argc, char *argv[]) {
                limit = atoi(argv[++i]);
                if (limit <= 0)
                   limit = 20;
-            } else if (strcmp(argv[i], "--archived") == 0 || strcmp(argv[i], "-a") == 0) {
-               include_archived = true;
             }
          }
 
-         return cmd_conv_list(limit, include_archived);
+         return cmd_conv_list(limit);
 
       } else if (strcmp(subcmd, "show") == 0) {
          if (argc < 4) {

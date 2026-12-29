@@ -34,7 +34,7 @@
 }
 
 /* =============================================================================
- * Visualizer Collapse Toggle (subtle, like continuation banner)
+ * Visualizer Collapse Toggle (subtle)
  * ============================================================================= */
 .visualizer-collapse-toggle {
    position: absolute;
@@ -68,7 +68,6 @@
 
 /* =============================================================================
  * Mini Status Bar (shown when visualizer collapsed)
- * Styled like continuation-header for consistency
  * ============================================================================= */
 .visualizer-mini {
    display: flex;

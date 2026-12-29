@@ -759,7 +759,7 @@ void test_forget_marks_conversations_extracted(void) {
 
    const int64_t set[] = { 25 };
    memory_conv_learned_t d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    TEST_ASSERT_EQUAL_INT64(7002, q_int("SELECT last_extracted_msg_id FROM conversations "
                                        "WHERE id = 25"));
    TEST_ASSERT_EQUAL_INT64(2, q_int("SELECT last_extracted_msg_count FROM conversations "
@@ -818,14 +818,14 @@ void test_forget_keeps_facts_taught_elsewhere(void) {
 
    const int64_t set[] = { 25 };
    memory_conv_learned_t n;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_learned_count(1, set, 1, &n));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_learned_count(1, set[0], &n));
    TEST_ASSERT_EQUAL_INT(1, n.facts);
    TEST_ASSERT_EQUAL_INT(1, n.summaries);
    TEST_ASSERT_EQUAL_INT(3, n.relations);
    TEST_ASSERT_EQUAL_INT(1, n.preferences);
 
    memory_conv_learned_t d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    /* The count shown before a forget is exactly what it removes. */
    TEST_ASSERT_EQUAL_INT(n.facts, d.facts);
    TEST_ASSERT_EQUAL_INT(n.summaries, d.summaries);
@@ -857,7 +857,7 @@ void test_forget_keeps_facts_taught_elsewhere(void) {
    TEST_ASSERT_EQUAL_INT64(1, q_int("SELECT COUNT(*) FROM memory_entities WHERE id = 502"));
 
    /* Nothing left to forget. */
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_learned_count(1, set, 1, &n));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_learned_count(1, set[0], &n));
    TEST_ASSERT_EQUAL_INT(0, n.facts + n.summaries + n.relations + n.preferences);
 }
 
@@ -881,7 +881,7 @@ void test_forget_is_user_scoped(void) {
    memory_db_fact_create(2, "theirs", 0.9f, "explicit", &p25, &theirs);
    const int64_t set[] = { 25 };
    memory_conv_learned_t d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    TEST_ASSERT_EQUAL_INT(1, d.facts);
    char sql[128];
    snprintf(sql, sizeof(sql), "SELECT COUNT(*) FROM memory_facts WHERE id = %lld",
@@ -906,9 +906,9 @@ void test_forget_keeps_relation_taught_elsewhere(void) {
    q_exec(sql);
    const int64_t set[] = { 25 };
    memory_conv_learned_t n, d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_learned_count(1, set, 1, &n));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_learned_count(1, set[0], &n));
    TEST_ASSERT_EQUAL_INT(0, n.relations);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    TEST_ASSERT_EQUAL_INT(1, d.facts);
    TEST_ASSERT_EQUAL_INT(0, d.relations);
    TEST_ASSERT_EQUAL_INT64(1, q_int("SELECT COUNT(*) FROM memory_relations WHERE id = 910 AND "
@@ -931,10 +931,10 @@ void test_forget_takes_superseded_chain(void) {
    q_exec(sql);
    const int64_t set[] = { 25 };
    memory_conv_learned_t n, d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_learned_count(1, set, 1, &n));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_learned_count(1, set[0], &n));
    TEST_ASSERT_EQUAL_INT(1, n.facts);
    TEST_ASSERT_EQUAL_INT(2, n.outdated);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    TEST_ASSERT_EQUAL_INT(n.facts, d.facts);
    TEST_ASSERT_EQUAL_INT(n.outdated, d.outdated);
    TEST_ASSERT_EQUAL_INT64(0, q_int("SELECT COUNT(*) FROM memory_facts"));
@@ -950,10 +950,10 @@ void test_forget_keeps_what_a_merge_brought(void) {
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_fact_merge(dup, keep, 1));
    const int64_t set[] = { 25 };
    memory_conv_learned_t n, d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_learned_count(1, set, 1, &n));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_learned_count(1, set[0], &n));
    TEST_ASSERT_EQUAL_INT(0, n.facts);
    TEST_ASSERT_EQUAL_INT(0, n.outdated);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    TEST_ASSERT_EQUAL_INT64(2, q_int("SELECT COUNT(*) FROM memory_facts"));
 }
 
@@ -1058,7 +1058,7 @@ void test_forget_writes_floors(void) {
           "VALUES (8010, 25, 'user', 'ctx', 'turn_context');");
    const int64_t set[] = { 25 };
    memory_conv_learned_t d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    TEST_ASSERT_EQUAL_INT64(8001, q_int("SELECT extract_floor_msg_id FROM conversations "
                                        "WHERE id = 25"));
    TEST_ASSERT_EQUAL_INT64(0, q_int("SELECT extract_floor_msg_id FROM conversations "
@@ -1577,7 +1577,7 @@ void test_forget_keeps_alias_target_entity(void) {
    q_exec(sql);
    const int64_t set[] = { 25 };
    memory_conv_learned_t d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    TEST_ASSERT_EQUAL_INT(1, d.facts);
    TEST_ASSERT_EQUAL_INT(0, d.entities);
    TEST_ASSERT_EQUAL_INT64(1, q_int("SELECT COUNT(*) FROM memory_entities WHERE id = 600"));
@@ -1596,7 +1596,7 @@ void test_conversation_delete_drops_sources(void) {
                                     "conversation_id = 30"));
    const int64_t set[] = { 10 };
    memory_conv_learned_t d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    TEST_ASSERT_EQUAL_INT(1, d.facts);
 }
 
@@ -1643,10 +1643,10 @@ void test_forget_keeps_what_was_stated_directly(void) {
    memory_db_pref_upsert(1, "tone", "brief", 0.8f, "import", NULL);
    const int64_t set[] = { 25 };
    memory_conv_learned_t n, d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_learned_count(1, set, 1, &n));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_learned_count(1, set[0], &n));
    TEST_ASSERT_EQUAL_INT(0, n.facts);
    TEST_ASSERT_EQUAL_INT(0, n.preferences);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    TEST_ASSERT_EQUAL_INT64(1, q_int("SELECT COUNT(*) FROM memory_facts"));
    TEST_ASSERT_EQUAL_INT64(1, q_int("SELECT COUNT(*) FROM memory_preferences"));
 }
@@ -1664,10 +1664,10 @@ void test_forget_chain_stops_at_imported_fact(void) {
    q_exec(sql);
    const int64_t set[] = { 25 };
    memory_conv_learned_t n, d;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_learned_count(1, set, 1, &n));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_learned_count(1, set[0], &n));
    TEST_ASSERT_EQUAL_INT(1, n.facts);
    TEST_ASSERT_EQUAL_INT(0, n.outdated);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(1, set, 1, &d));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(1, set[0], &d));
    snprintf(sql, sizeof(sql),
             "SELECT COUNT(*) FROM memory_facts WHERE id = %lld AND "
             "superseded_by IS NULL",

@@ -908,7 +908,6 @@ static struct json_object *reload(int64_t conv) {
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
    struct json_object *h = memory_history_request_context(conv, s_user, c.context_watermark_msg_id,
                                                           NULL, NULL);
-   conv_free(&c);
    TEST_ASSERT_NOT_NULL(h);
    return h;
 }
@@ -981,7 +980,6 @@ static struct json_object *reload_loader(int user_id,
    if (conv_db_get(conv_id, user_id, &c) == AUTH_DB_SUCCESS) {
       h = memory_history_request_context(conv_id, user_id, c.context_watermark_msg_id, NULL, NULL);
    }
-   conv_free(&c);
    return h;
 }
 

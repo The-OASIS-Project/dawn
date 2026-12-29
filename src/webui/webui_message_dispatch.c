@@ -1151,10 +1151,6 @@ static void dispatch_message(ws_connection_t *conn, const char *type, struct jso
       if (payload) {
          handle_lock_conversation_llm(conn, payload);
       }
-   } else if (strcmp(type, "continue_conversation") == 0) {
-      if (payload) {
-         handle_continue_conversation(conn, payload);
-      }
    } else if (strcmp(type, "clear_session") == 0) {
       handle_clear_session(conn);
    }

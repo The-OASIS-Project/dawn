@@ -580,14 +580,6 @@ test_conversations() {
         fail "Conv list with --last failed"
     fi
 
-    # With archived
-    info "Testing --archived option"
-    if $DAWN_ADMIN conv list --archived 2>&1 >/dev/null; then
-        pass "Conv list with --archived works"
-    else
-        fail "Conv list with --archived failed"
-    fi
-
     # Show a specific conversation (grab first ID)
     info "Testing conv show"
     local conv_id

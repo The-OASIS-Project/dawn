@@ -59,6 +59,21 @@
 #include "test_tmp.h"
 #include "unity.h"
 
+/* The conversation's newest summary node (highest id), or AUTH_DB_NOT_FOUND. */
+static int newest_node(int64_t conv, summary_node_t *out) {
+   sqlite3_stmt *st = NULL;
+   int64_t id = 0;
+   if (sqlite3_prepare_v2(s_db.db, "SELECT MAX(id) FROM summary_nodes WHERE conversation_id = ?",
+                          -1, &st, NULL) == SQLITE_OK) {
+      sqlite3_bind_int64(st, 1, conv);
+      if (sqlite3_step(st) == SQLITE_ROW) {
+         id = sqlite3_column_int64(st, 0);
+      }
+   }
+   sqlite3_finalize(st);
+   return id > 0 ? summary_node_get(id, out) : AUTH_DB_NOT_FOUND;
+}
+
 dawn_config_t g_config;
 
 /* ---- stubs for the compaction's runtime (session_compaction.c) ---- */
@@ -1092,11 +1107,10 @@ static void test_a_compaction_applies_at_the_seam_and_reloads_the_same(void) {
     * (the rows it covers), and the watermark. */
    conversation_t c = { 0 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
-   TEST_ASSERT_NULL(c.compaction_summary);
    const int64_t watermark = c.context_watermark_msg_id;
    TEST_ASSERT_TRUE(watermark > 0);
    summary_node_t node = { 0 };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &node));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &node));
    TEST_ASSERT_EQUAL_INT64(watermark, node.msg_id_end);
    TEST_ASSERT_EQUAL_INT64(0, node.superseded_by);
    char label[64];
@@ -1111,7 +1125,6 @@ static void test_a_compaction_applies_at_the_seam_and_reloads_the_same(void) {
    /* A reload is what was sent. */
    struct json_object *reloaded = memory_history_request_context(conv, s_user, watermark, NULL,
                                                                  NULL);
-   conv_free(&c);
    TEST_ASSERT_NOT_NULL(reloaded);
    char *live = wire_of(s->conversation_history);
    char *again = wire_of(reloaded);
@@ -1215,7 +1228,6 @@ static void test_each_compaction_adds_a_leaf(void) {
       struct json_object *reloaded = memory_history_request_context(conv, s_user,
                                                                     c.context_watermark_msg_id,
                                                                     NULL, NULL);
-      conv_free(&c);
       TEST_ASSERT_NOT_NULL(reloaded);
       char *live = wire_of(s->conversation_history);
       char *again = wire_of(reloaded);
@@ -1263,7 +1275,6 @@ static void assert_stack_reloads(int64_t conv, int expect) {
    struct json_object *reloaded = memory_history_request_context(conv, s_user,
                                                                  c.context_watermark_msg_id, NULL,
                                                                  NULL);
-   conv_free(&c);
    TEST_ASSERT_NOT_NULL(reloaded);
    char *live = wire_of(s->conversation_history);
    char *again = wire_of(reloaded);
@@ -1355,7 +1366,6 @@ static void test_condensing_replaces_the_oldest_leaves(void) {
    struct json_object *loaded = memory_history_request_context(conv, s_user,
                                                                c.context_watermark_msg_id, NULL,
                                                                NULL);
-   conv_free(&c);
    TEST_ASSERT_NOT_NULL(loaded);
    json_object_put(s->conversation_history);
    s->conversation_history = loaded;
@@ -1712,7 +1722,7 @@ static void test_a_label_names_rows_saved_after_it_was_made(void) {
    s_over = false;
 
    summary_node_t node = { 0 };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &node));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &node));
    char label[64];
    snprintf(label, sizeof(label), "[Summary \xC2\xB7 messages %lld-%lld \xC2\xB7 ",
             (long long)node.msg_id_start, (long long)last);
@@ -1754,7 +1764,7 @@ static void test_a_summary_is_stored_as_sent(void) {
    conversation_t c = { 0 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
    summary_node_t node = { 0 };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &node));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &node));
    TEST_ASSERT_NULL(strstr(node.summary_text, "[M3 "));
    summary_node_free(&node);
    char *live = wire_of(s->conversation_history);
@@ -1768,7 +1778,6 @@ static void test_a_summary_is_stored_as_sent(void) {
    free(live);
    free(again);
    json_object_put(reloaded);
-   conv_free(&c);
    db_close();
 
    /* Rendered verbatim: text stored under other rules is sent as it was
@@ -1782,6 +1791,21 @@ static void test_a_summary_is_stored_as_sent(void) {
  * leave alone renders as it did, untouched; one they change is stored as it
  * will now be sent, with a declared boundary (the reasoning floor raised to
  * the conversation's newest row), never a silent re-render. */
+/* Conversation @p id's stored compaction_summary column (caller frees). */
+static char *stored_summary(int64_t id) {
+   sqlite3_stmt *st = NULL;
+   TEST_ASSERT_EQUAL_INT(
+       SQLITE_OK,
+       sqlite3_prepare_v2(s_db.db, "SELECT compaction_summary FROM conversations WHERE id = ?", -1,
+                          &st, NULL));
+   sqlite3_bind_int64(st, 1, id);
+   TEST_ASSERT_EQUAL_INT(SQLITE_ROW, sqlite3_step(st));
+   const char *text = (const char *)sqlite3_column_text(st, 0);
+   char *copy = strdup(text ? text : "");
+   sqlite3_finalize(st);
+   return copy;
+}
+
 static void test_older_summaries_are_restored_once(void) {
    const int64_t conv = db_open_conv();
    int64_t plain = 0;
@@ -1810,27 +1834,26 @@ static void test_older_summaries_are_restored_once(void) {
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_migrations_v100(s_db.db));
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, auth_db_migrations_v100(s_db.db)); /* once */
 
-   conversation_t c = { 0 };
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, s_user, &c));
-   TEST_ASSERT_NOT_NULL(strstr(c.compaction_summary, "(quoted M3 memory_fact]"));
-   conv_free(&c);
+   char *stored = stored_summary(conv);
+   TEST_ASSERT_NOT_NULL(strstr(stored, "(quoted M3 memory_fact]"));
+   free(stored);
    conv_prefix_t p;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_prefix_get(conv, s_user, &p));
    TEST_ASSERT_EQUAL_INT64_MESSAGE(last, p.reasoning_floor_msg_id, "a declared boundary");
    conv_prefix_free(&p);
 
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(plain, s_user, &c));
-   char *after_plain = llm_history_summary_text(c.compaction_summary, NULL);
+   stored = stored_summary(plain);
+   char *after_plain = llm_history_summary_text(stored, NULL);
+   free(stored);
    TEST_ASSERT_EQUAL_STRING_MESSAGE(before_plain, after_plain, "renders exactly as it did");
-   conv_free(&c);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_prefix_get(plain, s_user, &p));
    TEST_ASSERT_EQUAL_INT64(0, p.reasoning_floor_msg_id);
    conv_prefix_free(&p);
 
    /* Never sent (no watermark): stored as it would be, no boundary. */
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(unsent, s_user, &c));
-   TEST_ASSERT_EQUAL_STRING("(quoted M4 document_chunk] shown nowhere", c.compaction_summary);
-   conv_free(&c);
+   stored = stored_summary(unsent);
+   TEST_ASSERT_EQUAL_STRING("(quoted M4 document_chunk] shown nowhere", stored);
+   free(stored);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_prefix_get(unsent, s_user, &p));
    TEST_ASSERT_EQUAL_INT64(0, p.reasoning_floor_msg_id);
    conv_prefix_free(&p);

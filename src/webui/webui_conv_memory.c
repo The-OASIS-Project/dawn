@@ -315,9 +315,6 @@ static void *conv_memory_worker(void *arg) {
                                        rc == MEMORY_FORGET_BUSY
                                            ? "Memory is still being saved from this "
                                              "conversation; try again in a minute"
-                                       : rc == MEMORY_FORGET_TOO_LONG
-                                           ? "This conversation has too many continuations to "
-                                             "forget at once"
                                            : "Could not remove the memories; nothing was changed"));
          }
          OLOG_INFO("WebUI: user %d forget for conversation %lld: %s", job->user_id,
@@ -465,32 +462,18 @@ void handle_set_private(ws_connection_t *conn, struct json_object *payload) {
    json_object_object_add(resp_payload, "message",
                           json_object_new_string(is_private ? "Conversation marked private"
                                                             : "Conversation marked public"));
-   if (is_private) {
-      /* Continuations went private with it (conv_db_set_private). */
-      int64_t chain[CONV_CHAIN_MAX];
-      int n = 0;
-      if (conv_db_continuation_chain(conv_id, conn->auth_user_id, chain, CONV_CHAIN_MAX, &n) ==
-              AUTH_DB_SUCCESS &&
-          n > 1) {
-         json_object *also = json_object_new_array();
-         for (int i = 1; i < n; i++) {
-            json_object_array_add(also, json_object_new_int64(chain[i]));
-         }
-         json_object_object_add(resp_payload, "also_private", also);
-      }
-   }
    json_object_object_add(response, "payload", resp_payload);
    send_json_response(conn, response);
    json_object_put(response);
 
-   /* Its batches (and its continuations') went from the record: every tab drops them. */
+   /* Its batches (and its jobs') went from the record: every tab drops them. */
    for (int i = 0; i < batches.n; i++) {
       memory_consolidation_batch_notify(conn->auth_user_id, 0, batches.ids[i],
                                         MEMORY_CONSOLIDATION_FORGOTTEN);
    }
    memory_graph_changed_notify(conn->auth_user_id);
 
-   /* Going private stops future extraction (for its continuations too).  Report
+   /* Going private stops future extraction (for its jobs too).  Report
     * what was already learned, once any extraction in flight has finished, so the
     * client can offer to forget it (conversation_learned). */
    if (is_private) {

@@ -79,18 +79,6 @@ typedef struct {
 int summary_node_get(int64_t node_id, summary_node_t *node_out);
 
 /**
- * @brief Get the most recent summary node for a conversation
- *
- * Queries summary_nodes for the given conversation ID only (the
- * conversation it continues isn't searched).
- *
- * @param conv_id Conversation ID to query
- * @param node_out Output: latest node (summary_text is heap-allocated, caller frees)
- * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND, or AUTH_DB_FAILURE
- */
-int summary_node_get_latest(int64_t conv_id, summary_node_t *node_out);
-
-/**
  * @brief Free heap-allocated fields in a summary_node_t
  *
  * @param node The node (may be NULL)

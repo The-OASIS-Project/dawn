@@ -41,6 +41,21 @@
 #include "tools/tool_registry.h"
 #include "unity.h"
 
+/* The conversation's newest summary node (highest id), or AUTH_DB_NOT_FOUND. */
+static int newest_node(int64_t conv, summary_node_t *out) {
+   sqlite3_stmt *st = NULL;
+   int64_t id = 0;
+   if (sqlite3_prepare_v2(s_db.db, "SELECT MAX(id) FROM summary_nodes WHERE conversation_id = ?",
+                          -1, &st, NULL) == SQLITE_OK) {
+      sqlite3_bind_int64(st, 1, conv);
+      if (sqlite3_step(st) == SQLITE_ROW) {
+         id = sqlite3_column_int64(st, 0);
+      }
+   }
+   sqlite3_finalize(st);
+   return id > 0 ? summary_node_get(id, out) : AUTH_DB_NOT_FOUND;
+}
+
 /* ---- stubs: the session, the registry, the tool loop ---- */
 
 static int s_user;
@@ -424,8 +439,10 @@ static void test_time_window(void) {
    free(out);
 }
 
-/* A continued conversation searches itself, then the one it continues. */
-static void test_search_follows_the_lineage(void) {
+/* A conversation split from another before v67 is one of its own: a search
+ * and a time window read only it, and the one it was split from is read only
+ * when named, its private text never. */
+static void test_a_legacy_continuation_stands_alone(void) {
    const int64_t parent = new_conv(alice);
    const int64_t old = add(parent, alice, "user", "the Keen experiment began");
    const int64_t child = new_conv(alice);
@@ -439,66 +456,22 @@ static void test_search_follows_the_lineage(void) {
    char hit[64];
    snprintf(hit, sizeof(hit), "#%lld ", (long long)now);
    TEST_ASSERT_NOT_NULL(strstr(out, hit));
-   snprintf(hit, sizeof(hit), "#%lld (conversation %lld) ", (long long)old, (long long)parent);
-   TEST_ASSERT_NOT_NULL(strstr(out, hit));
-   free(out);
-}
-
-/* The continued conversation's strong match is ranked with the turn's, not
- * crowded out by its weaker ones. */
-static void test_search_ranks_across_the_lineage(void) {
-   const int64_t parent = new_conv(alice);
-   const int64_t both = add(parent, alice, "user", "the keen atari plan");
-   const int64_t child = new_conv(alice);
-   char sql[128];
-   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
-            (long long)parent, (long long)child);
-   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
-   for (int i = 0; i < 25; i++) {
-      add(child, alice, "user", "keen again");
-   }
-   s_turn_conv = child;
-   char *out = call("expand::query::keen atari");
-   char hit[64];
-   snprintf(hit, sizeof(hit), "#%lld (conversation %lld) ", (long long)both, (long long)parent);
-   const char *at = strstr(out, hit);
-   TEST_ASSERT_NOT_NULL(at);
-   TEST_ASSERT_EQUAL_PTR(strstr(out, "#"), at); /* first: it holds both words */
-   TEST_ASSERT_EQUAL_INT(20, count(out, " user: "));
-   free(out);
-}
-
-/* A time window over a continued conversation and its continuation: the
- * older one is read, and the continuation's messages there are named. */
-static void test_time_window_names_the_continuation(void) {
-   const int64_t parent = new_conv(alice);
-   const int64_t child = new_conv(alice);
-   char sql[160];
-   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
-            (long long)parent, (long long)child);
-   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
-   const time_t day = 1798761600; /* 2027-01-01 00:00 UTC */
-   const int64_t p = add(parent, alice, "user", "before the continuation");
-   const int64_t c = add(child, alice, "user", "after the continuation");
-   set_time(p, day + 3600);
-   set_time(c, day + 7200);
-   s_turn_conv = child;
-   char *out = call("expand::since::2027-01-01::until::2027-01-01");
-   TEST_ASSERT_NOT_NULL(strstr(out, "before the continuation"));
-   char note[96];
-   snprintf(note, sizeof(note), "Conversation %lld also has messages in that time, ids %lld-%lld",
-            (long long)child, (long long)c, (long long)c);
-   TEST_ASSERT_NOT_NULL(strstr(out, note));
+   TEST_ASSERT_NULL(strstr(out, "experiment began"));
    free(out);
 
-   /* A private parent can't be read into its public continuation: the
-    * continuation's messages are. */
+   out = expand(parent, old, old);
+   TEST_ASSERT_NOT_NULL(strstr(out, "experiment began"));
+   free(out);
+
+   /* Private, it stays in itself: not even its continuation reads it. */
    snprintf(sql, sizeof(sql), "UPDATE conversations SET is_private = 1 WHERE id = %lld",
             (long long)parent);
    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
-   out = call("expand::since::2027-01-01::until::2027-01-01");
-   TEST_ASSERT_NOT_NULL(strstr(out, "after the continuation"));
-   TEST_ASSERT_NULL(strstr(out, "before the continuation"));
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET is_private = 1 WHERE id = %lld",
+            (long long)child);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+   out = expand(parent, old, old);
+   TEST_ASSERT_NULL(strstr(out, "experiment began"));
    free(out);
 }
 
@@ -608,7 +581,7 @@ static int64_t compact(int64_t conv, int64_t first, int64_t last, const char *su
    const conv_turn_save_t save = { .compactions = &cp, .n_compactions = 1 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, alice, &save, NULL));
    summary_node_t n;
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &n));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &n));
    const int64_t id = n.id;
    summary_node_free(&n);
    return id;
@@ -691,7 +664,7 @@ static void test_a_condensed_node_drills_down_to_its_rows(void) {
    const conv_turn_save_t save = { .compactions = &cp, .n_compactions = 1 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, alice, &save, NULL));
    summary_node_t c;
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &c));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &c));
    const int64_t condensed = c.id;
    summary_node_free(&c);
 
@@ -740,6 +713,59 @@ static void test_a_condensed_node_drills_down_to_its_rows(void) {
    free(out);
 }
 
+/* A private conversation named from another private conversation gives
+ * nothing back: not its range, a time window or a search of it, nor its
+ * summary node.  Read from itself, the same calls show it. */
+static void test_private_conversation_stays_in_itself(void) {
+   const int64_t named = new_conv(alice);
+   const int64_t other = new_conv(alice);
+   const int64_t row = add(named, alice, "user", "the Keen secret plan");
+   add(named, alice, "assistant", "noted");
+   const int64_t node = compact(named, row, row, "the Keen secret summary");
+   add(other, alice, "user", "what was the plan?");
+   char sql[128];
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET is_private = 1 WHERE id IN (%lld, %lld)",
+            (long long)named, (long long)other);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
+
+   char window[128];
+   snprintf(window, sizeof(window), "expand::conversation_id::%lld::since::2000-01-01",
+            (long long)named);
+   char search[128];
+   snprintf(search, sizeof(search), "expand::conversation_id::%lld::query::keen", (long long)named);
+   char drill[64];
+   snprintf(drill, sizeof(drill), "expand::node_id::%lld", (long long)node);
+
+   s_turn_conv = other;
+   char *out = expand(named, row, row);
+   TEST_ASSERT_NULL(strstr(out, "secret"));
+   free(out);
+   out = call(window);
+   TEST_ASSERT_NULL(strstr(out, "secret"));
+   free(out);
+   out = call(search);
+   TEST_ASSERT_NULL(strstr(out, "secret"));
+   free(out);
+   out = call(drill);
+   TEST_ASSERT_NULL(strstr(out, "secret"));
+   TEST_ASSERT_NOT_NULL(strstr(out, "summary node not found"));
+   free(out);
+
+   s_turn_conv = named;
+   out = expand(named, row, row);
+   TEST_ASSERT_NOT_NULL(strstr(out, "secret plan"));
+   free(out);
+   out = call(window);
+   TEST_ASSERT_NOT_NULL(strstr(out, "secret plan"));
+   free(out);
+   out = call(search);
+   TEST_ASSERT_NOT_NULL(strstr(out, "secret plan"));
+   free(out);
+   out = call(drill);
+   TEST_ASSERT_NOT_NULL(strstr(out, "secret summary"));
+   free(out);
+}
+
 /* A hit from a stored email frames the result as this conversation's, not as
  * the email: the hits are the conversation's own lines. */
 static void test_search_frames_as_the_conversation(void) {
@@ -766,9 +792,7 @@ int main(void) {
    RUN_TEST(test_empty_range_says_none);
    RUN_TEST(test_search_finds_where_it_was_said);
    RUN_TEST(test_time_window);
-   RUN_TEST(test_search_follows_the_lineage);
-   RUN_TEST(test_search_ranks_across_the_lineage);
-   RUN_TEST(test_time_window_names_the_continuation);
+   RUN_TEST(test_a_legacy_continuation_stands_alone);
    RUN_TEST(test_voice_session_says_unsaved);
    RUN_TEST(test_search_of_other_users_refused);
    RUN_TEST(test_snippet_cut_on_characters);
@@ -777,5 +801,6 @@ int main(void) {
    RUN_TEST(test_search_frames_as_the_conversation);
    RUN_TEST(test_no_ids_lists_the_summaries);
    RUN_TEST(test_a_condensed_node_drills_down_to_its_rows);
+   RUN_TEST(test_private_conversation_stays_in_itself);
    return UNITY_END();
 }

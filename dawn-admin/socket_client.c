@@ -1142,8 +1142,8 @@ admin_resp_code_t admin_client_list_conversations(int fd,
       return ADMIN_RESP_FAILURE;
    }
 
-   /* Build filter payload: 4 bytes user_id, 4 bytes limit, 1 byte include_archived */
-   char payload[9] = { 0 };
+   /* Build filter payload: 4 bytes user_id, 4 bytes limit */
+   char payload[8] = { 0 };
 
    int32_t user_id = filter ? filter->user_id : 0;
    memcpy(payload, &user_id, 4);
@@ -1151,9 +1151,7 @@ admin_resp_code_t admin_client_list_conversations(int fd,
    int32_t limit = filter ? (filter->limit > 0 ? filter->limit : 20) : 20;
    memcpy(payload + 4, &limit, 4);
 
-   payload[8] = filter ? (filter->include_archived ? 1 : 0) : 0;
-
-   if (send_message(fd, ADMIN_MSG_LIST_CONVERSATIONS, payload, 9) != 0) {
+   if (send_message(fd, ADMIN_MSG_LIST_CONVERSATIONS, payload, 8) != 0) {
       return ADMIN_RESP_SERVICE_ERROR;
    }
 

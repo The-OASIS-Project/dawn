@@ -46,7 +46,7 @@ A terminal/VM sandbox where agents create files, compile, and test is coming. DA
 **Reuse — DAWN already owns these:**
 
 - Conversations are **session-independent**, durably persisted, created/loaded/searched/deleted by `(conv_id, user_id)` — `conv_db_*` in `src/auth/auth_db_conv.c`. A conversation exists with no live session.
-- A **self-FK precedent** exists: `continued_from INTEGER → conversations(id) ON DELETE SET NULL`. `parent_id` is a sibling edge (distinct — `continued_from` = compaction lineage).
+- A **self-FK precedent** exists: `continued_from INTEGER → conversations(id) ON DELETE SET NULL` (historical: compaction split conversations before v67, and nothing reads it now). `parent_id` is the job edge.
 - **Generation is bound to the session, not the fd**: the chunk callback captures a session pointer; the socket is resolved at emit time from `session->client_data`, so reconnect re-homes a live stream.
 - **No global gate on the WebUI path**: `llm_processing`/single `llm_thread` is voice/Session-0 only. WebUI/DAP2/messaging already spawn one detached worker per request keyed to a session.
 - The **ownership-JOIN authorization pattern**: `conv_db_get_messages` binds `user_id` via a JOIN; every WS conv handler binds `conn->auth_user_id`. New surfaces reuse this exactly.
@@ -74,11 +74,11 @@ A job is a `conversations` row with `parent_id` set (or, for a root user-initiat
 
 | Column | Type | Meaning |
 |---|---|---|
-| `parent_id` | INTEGER, FK → conversations(id) ON DELETE SET NULL | Who spawned me. NULL = root/user-initiated. Distinct from `continued_from`. |
+| `parent_id` | INTEGER, FK → conversations(id) ON DELETE SET NULL | Who spawned me. NULL = root/user-initiated. |
 | `spawn_mode` | TEXT | `detached` only in v1. (`awaited` is UI sugar over detached+reinvoke — §5.) |
 | `on_complete` | TEXT | `notify` \| `reinvoke_parent` \| `none`. |
 | `on_complete_fired` | INTEGER DEFAULT 0 | Follow-up idempotency flag (Odysseus `followed_up`). Set only after notify/reinvoke succeeds; cancel sets it to suppress follow-up. **Overloaded — see §14 known defects; splitting it is a Phase-3 prerequisite.** |
-| `job_status` | TEXT DEFAULT NULL | NULL = **not a job**. Else `queued` \| `running` \| `done` \| `failed` \| `interrupted` \| `cancelled`. Orthogonal to `is_archived`/`is_private`. |
+| `job_status` | TEXT DEFAULT NULL | NULL = **not a job**. Else `queued` \| `running` \| `done` \| `failed` \| `interrupted` \| `cancelled`. Orthogonal to `is_private`. |
 | `job_error` | TEXT DEFAULT NULL | Failure reason (sanitized — §8). |
 | `spawn_depth` | INTEGER DEFAULT 0 | 0 = root. **v1: hardcoded to 1 on create;** `= parent+1` propagation + depth/children caps are Phase 3. |
 | `reinvoke_count` | INTEGER DEFAULT 0 | Reinvoke re-dispatch counter (livelock guard, §5). |

@@ -3166,16 +3166,13 @@ static bool webui_conn_create_session(ws_connection_t *conn) {
       conversation_t conv;
       int rc = conv_db_get(conn->active_conversation_id, conn->auth_user_id, &conv);
       if (rc == AUTH_DB_SUCCESS) {
-         if (!conv.is_archived) {
-            int count = 0;
-            if (webui_restore_conversation_context(conn, &conv, conn->active_conversation_id,
-                                                   &count) == SUCCESS) {
-               restored = true;
-               OLOG_INFO("WebUI: Restored conversation %lld (%d messages) into new session %u",
-                         (long long)conn->active_conversation_id, count, conn->session->session_id);
-            }
+         int count = 0;
+         if (webui_restore_conversation_context(conn, &conv, conn->active_conversation_id,
+                                                &count) == SUCCESS) {
+            restored = true;
+            OLOG_INFO("WebUI: Restored conversation %lld (%d messages) into new session %u",
+                      (long long)conn->active_conversation_id, count, conn->session->session_id);
          }
-         conv_free(&conv);
       }
    }
 

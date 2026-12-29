@@ -112,12 +112,6 @@ int summary_node_get(int64_t node_id, summary_node_t *node_out) {
    return node_by("SELECT " NODE_COLUMNS " FROM summary_nodes WHERE id = ?", node_id, node_out);
 }
 
-int summary_node_get_latest(int64_t conv_id, summary_node_t *node_out) {
-   return node_by("SELECT " NODE_COLUMNS " FROM summary_nodes WHERE conversation_id = ? "
-                  "ORDER BY id DESC LIMIT 1",
-                  conv_id, node_out);
-}
-
 int summary_node_active_stack(int64_t conv_id, summary_node_t **nodes_out, int *n_out) {
    if (conv_id <= 0 || !nodes_out || !n_out) {
       return AUTH_DB_INVALID;

@@ -131,7 +131,6 @@ json_object *webui_turn_history_loader(int user_id,
    conversation_t conv;
    memset(&conv, 0, sizeof(conv));
    if (conv_db_get(conv_id, user_id, &conv) != AUTH_DB_SUCCESS) {
-      conv_free(&conv);
       return NULL;
    }
    int count = 0;
@@ -139,6 +138,5 @@ json_object *webui_turn_history_loader(int user_id,
    if (hist) {
       conversation_llm_config(&conv, cfg_out);
    }
-   conv_free(&conv);
    return hist;
 }

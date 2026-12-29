@@ -69,8 +69,8 @@ bool extraction_queue_take(bool (*ready)(int user_id, void *ctx),
                            void *ctx,
                            extraction_queue_entry_t *out);
 
-/** Drop the user's entries for the conversations in @p ids. */
-void extraction_queue_drop_conversations(int user_id, const int64_t *ids, int n);
+/** Drop the user's entries for conversation @p conv_id. */
+void extraction_queue_drop_conversation(int user_id, int64_t conv_id);
 
 /** Drop every entry of the user. */
 void extraction_queue_drop_user(int user_id);

@@ -24,7 +24,6 @@
  * - Create, get, list, rename, delete conversations
  * - Add and retrieve messages
  * - Search by title and content
- * - Conversation continuation (compaction)
  * - Context token tracking
  */
 
@@ -302,42 +301,36 @@ int conv_db_get(int64_t conv_id, int user_id, conversation_t *conv_out) {
    conv_out->created_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_get, 3);
    conv_out->updated_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_get, 4);
    conv_out->message_count = sqlite3_column_int(s_db.stmt_conv_get, 5);
-   conv_out->is_archived = sqlite3_column_int(s_db.stmt_conv_get, 6) != 0;
-   conv_out->context_tokens = sqlite3_column_int(s_db.stmt_conv_get, 7);
-   conv_out->context_max = sqlite3_column_int(s_db.stmt_conv_get, 8);
-
-   /* Continuation fields (schema v7+) */
-   conv_out->continued_from = sqlite3_column_int64(s_db.stmt_conv_get, 9);
-   const char *summary = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 10);
-   conv_out->compaction_summary = summary ? strdup(summary) : NULL;
+   conv_out->context_tokens = sqlite3_column_int(s_db.stmt_conv_get, 6);
+   conv_out->context_max = sqlite3_column_int(s_db.stmt_conv_get, 7);
 
    /* Per-conversation LLM settings (schema v11+) */
-   const char *llm_type = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 11);
+   const char *llm_type = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 8);
    if (llm_type) {
       safe_strscpy(conv_out->llm_type, llm_type);
    }
-   const char *cloud_provider = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 12);
+   const char *cloud_provider = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 9);
    if (cloud_provider) {
       safe_strscpy(conv_out->cloud_provider, cloud_provider);
    }
-   const char *model = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 13);
+   const char *model = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 10);
    if (model) {
       safe_strscpy(conv_out->model, model);
    }
-   const char *tools_mode = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 14);
+   const char *tools_mode = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 11);
    if (tools_mode) {
       safe_strscpy(conv_out->tools_mode, tools_mode);
    }
-   const char *thinking_mode = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 15);
+   const char *thinking_mode = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 12);
    if (thinking_mode) {
       safe_strscpy(conv_out->thinking_mode, thinking_mode);
    }
 
    /* Privacy flag (schema v16+) */
-   conv_out->is_private = sqlite3_column_int(s_db.stmt_conv_get, 16) != 0;
+   conv_out->is_private = sqlite3_column_int(s_db.stmt_conv_get, 13) != 0;
 
    /* Origin field (schema v17+) */
-   const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 17);
+   const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 14);
    if (origin) {
       safe_strscpy(conv_out->origin, origin);
    } else {
@@ -345,16 +338,16 @@ int conv_db_get(int64_t conv_id, int user_id, conversation_t *conv_out) {
    }
 
    /* Reasoning effort (schema v36+) */
-   const char *reasoning_effort = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 18);
+   const char *reasoning_effort = (const char *)sqlite3_column_text(s_db.stmt_conv_get, 15);
    if (reasoning_effort) {
       safe_strscpy(conv_out->reasoning_effort, reasoning_effort);
    }
 
    /* Compaction watermark (schema v67+) */
-   conv_out->context_watermark_msg_id = sqlite3_column_int64(s_db.stmt_conv_get, 19);
+   conv_out->context_watermark_msg_id = sqlite3_column_int64(s_db.stmt_conv_get, 16);
 
    /* Pinned flag (schema v69+) */
-   conv_out->is_pinned = sqlite3_column_int(s_db.stmt_conv_get, 20) != 0;
+   conv_out->is_pinned = sqlite3_column_int(s_db.stmt_conv_get, 17) != 0;
 
    sqlite3_reset(s_db.stmt_conv_get);
    AUTH_DB_UNLOCK();
@@ -362,190 +355,11 @@ int conv_db_get(int64_t conv_id, int user_id, conversation_t *conv_out) {
    return AUTH_DB_SUCCESS;
 }
 
-void conv_free(conversation_t *conv) {
-   if (!conv)
-      return;
-   if (conv->compaction_summary) {
-      free(conv->compaction_summary);
-      conv->compaction_summary = NULL;
-   }
-}
-
-static int create_continuation(int user_id,
-                               int64_t parent_id,
-                               const char *compaction_summary,
-                               int64_t *conv_id_out) {
-   if (user_id <= 0 || parent_id <= 0 || !conv_id_out) {
-      return AUTH_DB_INVALID;
-   }
-   AUTH_DB_LOCK_OR_FAIL();
-   const char *sql_archive = "UPDATE conversations SET is_archived = 1, updated_at = ? "
-                             "WHERE id = ? AND user_id = ?";
-   sqlite3_stmt *stmt = NULL;
-   int rc = sqlite3_prepare_v2(s_db.db, sql_archive, -1, &stmt, NULL);
-   if (rc != SQLITE_OK) {
-      OLOG_ERROR("conv_db_create_continuation: prepare archive failed: %s",
-                 sqlite3_errmsg(s_db.db));
-      AUTH_DB_UNLOCK();
-      return AUTH_DB_FAILURE;
-   }
-
-   time_t now = time(NULL);
-   sqlite3_bind_int64(stmt, 1, (int64_t)now);
-   sqlite3_bind_int64(stmt, 2, parent_id);
-   sqlite3_bind_int(stmt, 3, user_id);
-
-   rc = sqlite3_step(stmt);
-   if (rc != SQLITE_DONE) {
-      OLOG_ERROR("conv_db_create_continuation: archive failed: %s", sqlite3_errmsg(s_db.db));
-      sqlite3_finalize(stmt);
-      AUTH_DB_UNLOCK();
-      return AUTH_DB_FAILURE;
-   }
-
-   int changes = sqlite3_changes(s_db.db);
-   sqlite3_finalize(stmt);
-
-   if (changes == 0) {
-      /* Parent not found or doesn't belong to user */
-      AUTH_DB_UNLOCK();
-      return AUTH_DB_NOT_FOUND;
-   }
-
-   /* Get parent title and LLM settings for the continuation */
-   const char *sql_get_parent = "SELECT title, llm_type, cloud_provider, model, tools_mode, "
-                                "thinking_mode, reasoning_effort, "
-                                "is_private FROM conversations WHERE id = ?";
-   rc = sqlite3_prepare_v2(s_db.db, sql_get_parent, -1, &stmt, NULL);
-   if (rc != SQLITE_OK) {
-      AUTH_DB_UNLOCK();
-      return AUTH_DB_FAILURE;
-   }
-   sqlite3_bind_int64(stmt, 1, parent_id);
-
-   char parent_title[CONV_TITLE_MAX] = "Continued";
-   char parent_llm_type[16] = "";
-   char parent_cloud_provider[16] = "";
-   char parent_model[64] = "";
-   char parent_tools_mode[16] = "";
-   char parent_thinking_mode[16] = "";
-   char parent_reasoning_effort[16] = "";
-   /* A continuation carries the parent's compaction summary, so it must be at
-    * least as private as the parent; otherwise that summary reaches memory. */
-   int parent_private = 0;
-
-   if (sqlite3_step(stmt) == SQLITE_ROW) {
-      const char *title = (const char *)sqlite3_column_text(stmt, 0);
-      if (title) {
-         snprintf(parent_title, sizeof(parent_title), "%s (cont.)", title);
-      }
-      /* Copy parent LLM settings (explicit null termination for safety) */
-      const char *val;
-      if ((val = (const char *)sqlite3_column_text(stmt, 1)) != NULL) {
-         safe_strscpy(parent_llm_type, val);
-      }
-      if ((val = (const char *)sqlite3_column_text(stmt, 2)) != NULL) {
-         safe_strscpy(parent_cloud_provider, val);
-      }
-      if ((val = (const char *)sqlite3_column_text(stmt, 3)) != NULL) {
-         safe_strscpy(parent_model, val);
-      }
-      if ((val = (const char *)sqlite3_column_text(stmt, 4)) != NULL) {
-         safe_strscpy(parent_tools_mode, val);
-      }
-      if ((val = (const char *)sqlite3_column_text(stmt, 5)) != NULL) {
-         safe_strscpy(parent_thinking_mode, val);
-      }
-      if ((val = (const char *)sqlite3_column_text(stmt, 6)) != NULL) {
-         safe_strscpy(parent_reasoning_effort, val);
-      }
-      parent_private = sqlite3_column_int(stmt, 7);
-   }
-   sqlite3_finalize(stmt);
-
-   /* Create continuation conversation with inherited LLM settings.
-    * anchor_date (v42) is set to now() rather than inherited — relative phrases
-    * in the continuation should resolve against the continuation's start, not
-    * the parent's.  In the dominant case (compaction-driven continuation in the
-    * same session) the choice is functionally equivalent to inheriting because
-    * both anchors fall on the same calendar day; the divergence matters only
-    * for forks resumed days+ later, where time(NULL) is unambiguously correct. */
-   const char *sql_create =
-       "INSERT INTO conversations (user_id, title, created_at, updated_at, continued_from, "
-       "compaction_summary, llm_type, cloud_provider, model, tools_mode, thinking_mode, "
-       "reasoning_effort, anchor_date, is_private, outside) "
-       /* The parent's floor as it is now; a later rise reaches the child
-        * through the walk in conv_db_get_outside, and deleting the parent
-        * hands its floor down (continuations_take_floor_locked). */
-       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT outside FROM conversations "
-       "WHERE id = ?5))";
-   rc = sqlite3_prepare_v2(s_db.db, sql_create, -1, &stmt, NULL);
-   if (rc != SQLITE_OK) {
-      OLOG_ERROR("conv_db_create_continuation: prepare insert failed: %s", sqlite3_errmsg(s_db.db));
-      AUTH_DB_UNLOCK();
-      return AUTH_DB_FAILURE;
-   }
-
-   sqlite3_bind_int(stmt, 1, user_id);
-   sqlite3_bind_text(stmt, 2, parent_title, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_int64(stmt, 3, (int64_t)now);
-   sqlite3_bind_int64(stmt, 4, (int64_t)now);
-   sqlite3_bind_int64(stmt, 5, parent_id);
-   if (compaction_summary) {
-      sqlite3_bind_text(stmt, 6, compaction_summary, -1, SQLITE_TRANSIENT);
-   } else {
-      sqlite3_bind_null(stmt, 6);
-   }
-   /* Bind inherited LLM settings */
-   sqlite3_bind_text(stmt, 7, parent_llm_type, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(stmt, 8, parent_cloud_provider, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(stmt, 9, parent_model, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(stmt, 10, parent_tools_mode, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(stmt, 11, parent_thinking_mode, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_text(stmt, 12, parent_reasoning_effort, -1, SQLITE_TRANSIENT);
-   sqlite3_bind_int64(stmt, 13, (int64_t)now);
-   sqlite3_bind_int(stmt, 14, parent_private != 0);
-
-   rc = sqlite3_step(stmt);
-   sqlite3_finalize(stmt);
-
-   if (rc != SQLITE_DONE) {
-      OLOG_ERROR("conv_db_create_continuation: insert failed: %s", sqlite3_errmsg(s_db.db));
-      AUTH_DB_UNLOCK();
-      return AUTH_DB_FAILURE;
-   }
-
-   *conv_id_out = sqlite3_last_insert_rowid(s_db.db);
-
-   AUTH_DB_UNLOCK();
-
-   OLOG_INFO("Created continuation conversation %lld from parent %lld for user %d",
-             (long long)*conv_id_out, (long long)parent_id, user_id);
-   conversation_list_changed_notify(user_id, *conv_id_out, CONV_LIST_CHANGE_CREATED);
-   return AUTH_DB_SUCCESS;
-}
-
-int conv_db_create_continuation(int user_id,
-                                int64_t parent_id,
-                                const char *compaction_summary,
-                                int64_t *conv_id_out) {
-   /* Stored as it would be sent (a compaction summary is replayed verbatim,
-    * llm_history_summary_text): neutralized here, once. */
-   char *safe = compaction_summary ? llm_context_neutralize(compaction_summary) : NULL;
-   if (compaction_summary && !safe) {
-      return AUTH_DB_FAILURE;
-   }
-   const int rc = create_continuation(user_id, parent_id, safe, conv_id_out);
-   free(safe);
-   return rc;
-}
-
 /* =============================================================================
  * Conversation Listing Operations
  * ============================================================================= */
 
 int conv_db_list(int user_id,
-                 bool include_archived,
                  const conv_pagination_t *pagination,
                  conversation_callback_t callback,
                  void *ctx) {
@@ -566,9 +380,8 @@ int conv_db_list(int user_id,
 
    sqlite3_reset(s_db.stmt_conv_list);
    sqlite3_bind_int(s_db.stmt_conv_list, 1, user_id);
-   sqlite3_bind_int(s_db.stmt_conv_list, 2, include_archived ? 1 : 0);
-   sqlite3_bind_int(s_db.stmt_conv_list, 3, limit);
-   sqlite3_bind_int(s_db.stmt_conv_list, 4, offset);
+   sqlite3_bind_int(s_db.stmt_conv_list, 2, limit);
+   sqlite3_bind_int(s_db.stmt_conv_list, 3, offset);
 
    int rc;
    while ((rc = sqlite3_step(s_db.stmt_conv_list)) == SQLITE_ROW) {
@@ -585,19 +398,14 @@ int conv_db_list(int user_id,
       conv.created_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_list, 3);
       conv.updated_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_list, 4);
       conv.message_count = sqlite3_column_int(s_db.stmt_conv_list, 5);
-      conv.is_archived = sqlite3_column_int(s_db.stmt_conv_list, 6) != 0;
-      conv.context_tokens = sqlite3_column_int(s_db.stmt_conv_list, 7);
-      conv.context_max = sqlite3_column_int(s_db.stmt_conv_list, 8);
-
-      /* Continuation fields - only load continued_from for list view (chain indicator) */
-      conv.continued_from = sqlite3_column_int64(s_db.stmt_conv_list, 9);
-      conv.compaction_summary = NULL; /* Load on demand via conv_db_get */
+      conv.context_tokens = sqlite3_column_int(s_db.stmt_conv_list, 6);
+      conv.context_max = sqlite3_column_int(s_db.stmt_conv_list, 7);
 
       /* Privacy flag (schema v16+) */
-      conv.is_private = sqlite3_column_int(s_db.stmt_conv_list, 11) != 0;
+      conv.is_private = sqlite3_column_int(s_db.stmt_conv_list, 8) != 0;
 
       /* Origin field (schema v17+) */
-      const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_list, 12);
+      const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_list, 9);
       if (origin) {
          safe_strscpy(conv.origin, origin);
       } else {
@@ -605,7 +413,7 @@ int conv_db_list(int user_id,
       }
 
       /* Pinned flag (schema v69+) */
-      conv.is_pinned = sqlite3_column_int(s_db.stmt_conv_list, 13) != 0;
+      conv.is_pinned = sqlite3_column_int(s_db.stmt_conv_list, 10) != 0;
 
       if (callback(&conv, ctx) != 0) {
          break; /* Callback requested stop */
@@ -618,8 +426,7 @@ int conv_db_list(int user_id,
    return AUTH_DB_SUCCESS;
 }
 
-int conv_db_list_all(bool include_archived,
-                     const conv_pagination_t *pagination,
+int conv_db_list_all(const conv_pagination_t *pagination,
                      conversation_all_callback_t callback,
                      void *ctx) {
    if (!callback) {
@@ -638,9 +445,8 @@ int conv_db_list_all(bool include_archived,
    AUTH_DB_LOCK_OR_FAIL();
 
    sqlite3_reset(s_db.stmt_conv_list_all);
-   sqlite3_bind_int(s_db.stmt_conv_list_all, 1, include_archived ? 1 : 0);
-   sqlite3_bind_int(s_db.stmt_conv_list_all, 2, limit);
-   sqlite3_bind_int(s_db.stmt_conv_list_all, 3, offset);
+   sqlite3_bind_int(s_db.stmt_conv_list_all, 1, limit);
+   sqlite3_bind_int(s_db.stmt_conv_list_all, 2, offset);
 
    int rc;
    while ((rc = sqlite3_step(s_db.stmt_conv_list_all)) == SQLITE_ROW) {
@@ -658,30 +464,27 @@ int conv_db_list_all(bool include_archived,
       conv.created_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_list_all, 3);
       conv.updated_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_list_all, 4);
       conv.message_count = sqlite3_column_int(s_db.stmt_conv_list_all, 5);
-      conv.is_archived = sqlite3_column_int(s_db.stmt_conv_list_all, 6) != 0;
-      conv.context_tokens = sqlite3_column_int(s_db.stmt_conv_list_all, 7);
-      conv.context_max = sqlite3_column_int(s_db.stmt_conv_list_all, 8);
-      conv.continued_from = sqlite3_column_int64(s_db.stmt_conv_list_all, 9);
-      conv.compaction_summary = NULL;
+      conv.context_tokens = sqlite3_column_int(s_db.stmt_conv_list_all, 6);
+      conv.context_max = sqlite3_column_int(s_db.stmt_conv_list_all, 7);
 
       /* Privacy flag (schema v16+) */
-      conv.is_private = sqlite3_column_int(s_db.stmt_conv_list_all, 11) != 0;
+      conv.is_private = sqlite3_column_int(s_db.stmt_conv_list_all, 8) != 0;
 
       /* Origin field (schema v17+) */
-      const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_list_all, 12);
+      const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_list_all, 9);
       if (origin) {
          safe_strscpy(conv.origin, origin);
       } else {
          strcpy(conv.origin, "webui");
       }
 
-      const char *uname = (const char *)sqlite3_column_text(s_db.stmt_conv_list_all, 13);
+      const char *uname = (const char *)sqlite3_column_text(s_db.stmt_conv_list_all, 10);
       if (uname) {
          safe_strscpy(username, uname);
       }
 
       /* Pinned flag (schema v69+) */
-      conv.is_pinned = sqlite3_column_int(s_db.stmt_conv_list_all, 14) != 0;
+      conv.is_pinned = sqlite3_column_int(s_db.stmt_conv_list_all, 11) != 0;
 
       if (callback(&conv, username, ctx) != 0) {
          break;
@@ -834,7 +637,7 @@ int conv_db_set_private(int64_t conv_id,
 
    AUTH_DB_LOCK_OR_FAIL();
 
-   /* Going private updates the conversation and its continuations together. */
+   /* Going private updates the conversation and its jobs together. */
    const bool txn = is_private &&
                     auth_db_txn_begin_locked("conv_db_set_private") == AUTH_DB_SUCCESS;
    if (is_private && !txn) {
@@ -853,17 +656,15 @@ int conv_db_set_private(int64_t conv_id,
 
    int cascaded = 0;
    if (rc == SQLITE_DONE && changes > 0 && is_private) {
-      /* Continuations open with a summary of this conversation, and its jobs and
-       * research runs carry its work (and their results feed memory): all go
-       * private with it, and what they continued into or spawned in turn. */
+      /* Its jobs and research runs carry its work (and their results feed
+       * memory): they go private with it, and what they spawned in turn. */
       sqlite3_stmt *st = NULL;
       if (sqlite3_prepare_v2(s_db.db,
                              "WITH RECURSIVE chain(id) AS ("
-                             "  SELECT id FROM conversations WHERE (continued_from = ?1 OR "
-                             "  parent_id = ?1) AND user_id = ?2 "
+                             "  SELECT id FROM conversations WHERE parent_id = ?1 AND "
+                             "  user_id = ?2 "
                              "  UNION SELECT c.id FROM conversations c JOIN chain ON "
-                             "  (c.continued_from = chain.id OR c.parent_id = chain.id) "
-                             "  WHERE c.user_id = ?2) "
+                             "  c.parent_id = chain.id WHERE c.user_id = ?2) "
                              "UPDATE conversations SET is_private = 1 WHERE user_id = ?2 AND "
                              "is_private = 0 AND id IN (SELECT id FROM chain)",
                              -1, &st, NULL) == SQLITE_OK) {
@@ -878,7 +679,7 @@ int conv_db_set_private(int64_t conv_id,
    }
    if (rc == SQLITE_DONE && changes > 0 && is_private) {
       /* The per-call usage rows of the user's private conversations (this one and
-       * the continuations just made private) lose their conversation link. */
+       * the jobs just made private) lose their conversation link. */
       rc = unlink_usage_rows_locked("conversation_id IN (SELECT id FROM conversations WHERE "
                                     "user_id = ?1 AND is_private = 1)",
                                     (int64_t)user_id);
@@ -928,61 +729,11 @@ int conv_db_set_private(int64_t conv_id,
 
    if (changes > 0) {
       OLOG_INFO("Conversation %lld privacy set to %s%s", (long long)conv_id,
-                is_private ? "private" : "public",
-                cascaded > 0 ? " (with its continuations and jobs)" : "");
+                is_private ? "private" : "public", cascaded > 0 ? " (with its jobs)" : "");
    }
 
    /* No rows updated means either not found or forbidden */
    return (changes > 0) ? AUTH_DB_SUCCESS : AUTH_DB_NOT_FOUND;
-}
-
-int conv_db_continuation_chain(int64_t conv_id,
-                               int user_id,
-                               int64_t *ids_out,
-                               int max,
-                               int *count_out) {
-   if (count_out) {
-      *count_out = 0;
-   }
-   if (conv_id <= 0 || user_id <= 0 || !ids_out || max <= 0 || !count_out) {
-      return AUTH_DB_INVALID;
-   }
-   AUTH_DB_LOCK_OR_FAIL();
-   sqlite3_stmt *st = NULL;
-   if (sqlite3_prepare_v2(s_db.db,
-                          "WITH RECURSIVE chain(id, depth) AS ("
-                          "  SELECT id, 0 FROM conversations WHERE id = ?1 AND user_id = ?2 "
-                          "  UNION SELECT c.id, chain.depth + 1 FROM conversations c JOIN chain "
-                          "  ON c.continued_from = chain.id WHERE c.user_id = ?2) "
-                          "SELECT id FROM chain ORDER BY depth, id LIMIT ?3",
-                          -1, &st, NULL) != SQLITE_OK) {
-      OLOG_ERROR("conv_db_continuation_chain: prepare failed: %s", sqlite3_errmsg(s_db.db));
-      AUTH_DB_UNLOCK();
-      return AUTH_DB_FAILURE;
-   }
-   sqlite3_bind_int64(st, 1, conv_id);
-   sqlite3_bind_int(st, 2, user_id);
-   sqlite3_bind_int(st, 3, max + 1); /* one more, to tell "exactly max" from "more" */
-   int n = 0;
-   int rc;
-   bool too_long = false;
-   while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
-      if (n == max) {
-         too_long = true;
-         break;
-      }
-      ids_out[n++] = sqlite3_column_int64(st, 0);
-   }
-   sqlite3_finalize(st);
-   AUTH_DB_UNLOCK();
-   if (too_long) {
-      return AUTH_DB_LIMIT_EXCEEDED;
-   }
-   if (rc != SQLITE_DONE) {
-      return AUTH_DB_FAILURE;
-   }
-   *count_out = n;
-   return AUTH_DB_SUCCESS;
 }
 
 int conv_db_set_pinned(int64_t conv_id, int user_id, bool is_pinned) {
@@ -1054,42 +805,25 @@ int conv_db_get_outside(int64_t conv_id, int user_id, int *outside_out) {
       return AUTH_DB_FAILURE;
    }
    AUTH_DB_LOCK_OR_FAIL();
-   /* The conversation and those it continues, closest first: what a parent
-    * read shaped the continuation. */
    sqlite3_stmt *stmt = NULL;
    if (sqlite3_prepare_v2(s_db.db,
-                          "WITH RECURSIVE chain(id, d) AS (SELECT ?1, 0 UNION ALL SELECT "
-                          "c.continued_from, chain.d + 1 FROM chain JOIN conversations c ON "
-                          "c.id = chain.id WHERE c.continued_from IS NOT NULL AND chain.d "
-                          "< " CONV_CONTINUATION_DEPTH_MAX_SQL
-                          ") SELECT c.outside, c.user_id, chain.d "
-                          "FROM chain JOIN conversations c ON c.id = chain.id ORDER BY chain.d",
-                          -1, &stmt, NULL) != SQLITE_OK) {
+                          "SELECT outside FROM conversations WHERE id = ?1 AND user_id = ?2", -1,
+                          &stmt, NULL) != SQLITE_OK) {
       AUTH_DB_UNLOCK();
       return AUTH_DB_FAILURE;
    }
    sqlite3_bind_int64(stmt, 1, conv_id);
-   int rc, outside = OUTSIDE_NONE;
-   bool found = false;
-   while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-      if (sqlite3_column_int(stmt, 2) == 0) {
-         if (sqlite3_column_int(stmt, 1) != user_id) {
-            break; /* not this user's */
-         }
-         found = true;
-      }
-      outside = outside_combine(outside, sqlite3_column_int(stmt, 0));
+   sqlite3_bind_int(stmt, 2, user_id);
+   const int rc = sqlite3_step(stmt);
+   if (rc == SQLITE_ROW) {
+      *outside_out = sqlite3_column_int(stmt, 0);
    }
    sqlite3_finalize(stmt);
    AUTH_DB_UNLOCK();
-   if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
-      return AUTH_DB_FAILURE;
+   if (rc == SQLITE_ROW) {
+      return AUTH_DB_SUCCESS;
    }
-   if (!found) {
-      return AUTH_DB_NOT_FOUND;
-   }
-   *outside_out = outside;
-   return AUTH_DB_SUCCESS;
+   return rc == SQLITE_DONE ? AUTH_DB_NOT_FOUND : AUTH_DB_FAILURE;
 }
 
 int conv_db_raise_outside(int64_t conv_id, int user_id, int outside) {
@@ -1444,31 +1178,6 @@ static int clear_memory_provenance(int64_t conv_id, int user_id) {
    return AUTH_DB_SUCCESS;
 }
 
-/* Before @p conv_id goes: each conversation continuing it takes what it and
- * the conversations it continues read (as conv_db_get_outside combines them),
- * which its walk up continued_from no longer reaches once the delete sets
- * that NULL; a continuation's own taint stays.  Caller holds the lock. */
-static int continuations_take_floor_locked(int64_t conv_id) {
-   static const char sql[] =
-       "WITH RECURSIVE chain(id, d) AS (SELECT ?1, 0 UNION ALL SELECT c.continued_from, "
-       "chain.d + 1 FROM chain JOIN conversations c ON c.id = chain.id WHERE c.continued_from "
-       "IS NOT NULL AND chain.d < " CONV_CONTINUATION_DEPTH_MAX_SQL "), "
-       "eff(k) AS (SELECT COALESCE((SELECT c.outside FROM chain JOIN conversations c ON c.id = "
-       "chain.id WHERE c.outside NOT IN (" OUTSIDE_UNTAINTED_SQL ") ORDER BY chain.d LIMIT 1), "
-       "(SELECT c.outside FROM chain JOIN conversations c ON c.id = chain.id WHERE c.outside != 0 "
-       "LIMIT 1), 0)) "
-       "UPDATE conversations SET outside = (SELECT k FROM eff) WHERE continued_from = ?1 AND "
-       "outside IN (" OUTSIDE_UNTAINTED_SQL ") AND (SELECT k FROM eff) != 0";
-   sqlite3_stmt *st = NULL;
-   if (sqlite3_prepare_v2(s_db.db, sql, -1, &st, NULL) != SQLITE_OK) {
-      return SQLITE_ERROR;
-   }
-   sqlite3_bind_int64(st, 1, conv_id);
-   const int rc = sqlite3_step(st);
-   sqlite3_finalize(st);
-   return rc;
-}
-
 /* Caller holds the auth_db lock and has bound @p del.  Clears the owner's
  * (@p owner, 0 = not found or not theirs) memory provenance for the
  * conversation, then deletes it, in one transaction: a memory is never left
@@ -1497,9 +1206,6 @@ static int delete_conversation_locked(sqlite3_stmt *del,
    /* The batches the cascade takes (its own, and rows quoting it). */
    if (rc == SQLITE_DONE && owner > 0) {
       rc = batches_going_locked(owner, conv_id, "= ?2", batches);
-   }
-   if (rc == SQLITE_DONE && owner > 0) {
-      rc = continuations_take_floor_locked(conv_id);
    }
    /* The images it owns, before the cascade removes what names them. */
    if (rc == SQLITE_DONE &&
@@ -1665,19 +1371,14 @@ int conv_db_search(int user_id,
       conv.created_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_search, 3);
       conv.updated_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_search, 4);
       conv.message_count = sqlite3_column_int(s_db.stmt_conv_search, 5);
-      conv.is_archived = sqlite3_column_int(s_db.stmt_conv_search, 6) != 0;
-      conv.context_tokens = sqlite3_column_int(s_db.stmt_conv_search, 7);
-      conv.context_max = sqlite3_column_int(s_db.stmt_conv_search, 8);
-
-      /* Continuation fields - only load continued_from for search results (chain indicator) */
-      conv.continued_from = sqlite3_column_int64(s_db.stmt_conv_search, 9);
-      conv.compaction_summary = NULL; /* Load on demand via conv_db_get */
+      conv.context_tokens = sqlite3_column_int(s_db.stmt_conv_search, 6);
+      conv.context_max = sqlite3_column_int(s_db.stmt_conv_search, 7);
 
       /* Privacy flag (schema v16+) */
-      conv.is_private = sqlite3_column_int(s_db.stmt_conv_search, 11) != 0;
+      conv.is_private = sqlite3_column_int(s_db.stmt_conv_search, 8) != 0;
 
       /* Origin field (schema v17+) */
-      const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_search, 12);
+      const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_search, 9);
       if (origin) {
          safe_strscpy(conv.origin, origin);
       } else {
@@ -1741,19 +1442,14 @@ int conv_db_search_content(int user_id,
       conv.created_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_search_content, 3);
       conv.updated_at = (time_t)sqlite3_column_int64(s_db.stmt_conv_search_content, 4);
       conv.message_count = sqlite3_column_int(s_db.stmt_conv_search_content, 5);
-      conv.is_archived = sqlite3_column_int(s_db.stmt_conv_search_content, 6) != 0;
-      conv.context_tokens = sqlite3_column_int(s_db.stmt_conv_search_content, 7);
-      conv.context_max = sqlite3_column_int(s_db.stmt_conv_search_content, 8);
-
-      /* Continuation fields - only load continued_from for search results (chain indicator) */
-      conv.continued_from = sqlite3_column_int64(s_db.stmt_conv_search_content, 9);
-      conv.compaction_summary = NULL; /* Load on demand via conv_db_get */
+      conv.context_tokens = sqlite3_column_int(s_db.stmt_conv_search_content, 6);
+      conv.context_max = sqlite3_column_int(s_db.stmt_conv_search_content, 7);
 
       /* Privacy flag (schema v16+) */
-      conv.is_private = sqlite3_column_int(s_db.stmt_conv_search_content, 11) != 0;
+      conv.is_private = sqlite3_column_int(s_db.stmt_conv_search_content, 8) != 0;
 
       /* Origin field (schema v17+) */
-      const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_search_content, 12);
+      const char *origin = (const char *)sqlite3_column_text(s_db.stmt_conv_search_content, 9);
       if (origin) {
          safe_strscpy(conv.origin, origin);
       } else {
@@ -1873,7 +1569,7 @@ int conv_db_fill_llm_settings_if_empty(int64_t conv_id,
    AUTH_DB_LOCK_OR_FAIL();
 
    /* Fill ONLY the columns currently NULL/empty. Never overwrites a value the user
-    * chose or a continuation inherited from its parent, and has NO message_count
+    * chose, and has NO message_count
     * gate — so it's race-proof against the first-turn worker persisting the user
     * message (which would otherwise flip message_count to 1 and defeat the
     * lock-style guard). */
@@ -2219,43 +1915,6 @@ int conv_db_count(int user_id, int *count_out) {
    AUTH_DB_UNLOCK();
 
    return AUTH_DB_SUCCESS;
-}
-
-int conv_db_find_continuation(int64_t parent_id, int user_id, int64_t *continuation_id_out) {
-   if (parent_id <= 0 || user_id <= 0 || !continuation_id_out) {
-      return AUTH_DB_FAILURE;
-   }
-
-   *continuation_id_out = 0;
-
-   AUTH_DB_LOCK_OR_FAIL();
-
-   /* Find conversation where continued_from = parent_id and user_id matches */
-   const char *sql = "SELECT id FROM conversations "
-                     "WHERE continued_from = ? AND user_id = ? "
-                     "ORDER BY created_at DESC LIMIT 1";
-
-   sqlite3_stmt *stmt = NULL;
-   int rc = sqlite3_prepare_v2(s_db.db, sql, -1, &stmt, NULL);
-   if (rc != SQLITE_OK) {
-      OLOG_ERROR("auth_db: prepare find_continuation failed: %s", sqlite3_errmsg(s_db.db));
-      AUTH_DB_UNLOCK();
-      return AUTH_DB_FAILURE;
-   }
-
-   sqlite3_bind_int64(stmt, 1, parent_id);
-   sqlite3_bind_int(stmt, 2, user_id);
-
-   int result = AUTH_DB_NOT_FOUND;
-   if (sqlite3_step(stmt) == SQLITE_ROW) {
-      *continuation_id_out = sqlite3_column_int64(stmt, 0);
-      result = AUTH_DB_SUCCESS;
-   }
-
-   sqlite3_finalize(stmt);
-   AUTH_DB_UNLOCK();
-
-   return result;
 }
 
 void conv_generate_title(const char *content, char *title_out, size_t max_len) {

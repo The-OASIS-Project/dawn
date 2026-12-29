@@ -57,7 +57,6 @@ int job_selection_load(int64_t conv_id, int user_id, session_llm_config_t *out) 
    }
    llm_selection_from_row(conv.llm_type, conv.cloud_provider, conv.model, conv.thinking_mode,
                           conv.reasoning_effort, out);
-   conv_free(&conv);
    return AUTH_DB_SUCCESS;
 }
 

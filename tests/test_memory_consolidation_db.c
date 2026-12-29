@@ -436,8 +436,7 @@ void test_undo_pref_set_puts_the_old_source_back(void) {
    TEST_ASSERT_EQUAL_INT64(conv_a, q("SELECT source_conversation_id FROM memory_preferences WHERE "
                                      "user_id = ?1 AND category = ?2",
                                      s_user, "coffee"));
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_conversations_forget(s_user, &s_conv, 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, s_conv, NULL));
    memory_preference_t p;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_pref_get(s_user, "coffee", &p));
    TEST_ASSERT_EQUAL_STRING("espresso", p.value);
@@ -461,8 +460,7 @@ void test_undo_pref_after_forgetting_the_old_values_conversation(void) {
    const int64_t op = op_of(batch, "pref_set");
    TEST_ASSERT_TRUE(op > 0);
    /* Forget A: "oat latte" (taught by the batch's conversation) stays. */
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_conversations_forget(s_user, &conv_a, 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, conv_a, NULL));
    memory_preference_t p;
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_pref_get(s_user, "coffee", &p));
    TEST_ASSERT_EQUAL_STRING("oat latte", p.value);
@@ -561,8 +559,7 @@ void test_undo_pref_reinforcement_after_forgetting_one_source(void) {
    const int64_t batch = run(PREF_REPLY("oat latte"), 0);
    const int64_t op = op_of(batch, "pref_set");
    TEST_ASSERT_TRUE(op > 0);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_conversations_forget(s_user, &conv_a, 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, conv_a, NULL));
    /* The record keeps B alone. */
    TEST_ASSERT_EQUAL_INT64(conv_b, q("SELECT group_concat(j.value) FROM memory_consolidation_ops "
                                      "o, json_each(o.pre_image, '$.sources') j WHERE o.id = ?1",
@@ -652,8 +649,7 @@ void test_undo_pref_after_forget_then_delete_last_source(void) {
    script(NULL);
    const int64_t batch = run(PREF_REPLY("oat latte"), 0);
    const int64_t op = op_of(batch, "pref_set");
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_conversations_forget(s_user, &conv_a, 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, conv_a, NULL));
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_delete(conv_b, s_user));
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op));
    TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_preference_sources", 0, NULL));
@@ -843,7 +839,7 @@ void test_undo_reinforced_after_forgetting_the_old_source(void) {
    TEST_ASSERT_EQUAL_INT64(c[1], q("SELECT json_extract(pre_image, '$.source_conversation_id') "
                                    "FROM memory_consolidation_ops WHERE id = ?1",
                                    op, NULL));
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, &c[1], 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, c[1], NULL));
    TEST_ASSERT_EQUAL_INT64(0, q("SELECT json_extract(pre_image, '$.source_conversation_id') FROM "
                                 "memory_consolidation_ops WHERE id = ?1",
                                 op, NULL));
@@ -863,7 +859,7 @@ void test_undo_reinforced_after_forgetting_the_old_source(void) {
    const int64_t second = run(ONE_FACT("Jonathan Smith collects stamps"), 0);
    const int64_t op2 = op_of(second, "reinforced");
    TEST_ASSERT_TRUE(op2 > 0);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, &c[1], 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, c[1], NULL));
    TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_consolidation_ops WHERE id = ?1", op2,
                               NULL));
    TEST_ASSERT_EQUAL_INT64(other, current("Jonathan Smith collects stamps"));
@@ -897,10 +893,10 @@ void test_undo_reinforced_after_forgetting_both_teachers(void) {
    script(NULL);
    const int64_t batch = run(ONE_FACT(CELLO), 0);
    const int64_t op = op_of(batch, "reinforced");
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, &c[1], 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, c[1], NULL));
    TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_consolidation_ops WHERE id = ?1", op,
                               NULL));
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, &c[0], 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, c[0], NULL));
    TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_consolidation_ops WHERE id = ?1", op,
                               NULL));
    TEST_ASSERT_TRUE(current(CELLO) > 0); /* the batch's conversation still teaches it */
@@ -916,7 +912,7 @@ void test_undo_reinforced_after_forgetting_one_teacher_and_deleting_the_other(vo
    script(NULL);
    const int64_t batch = run(ONE_FACT(CELLO), 0);
    const int64_t op = op_of(batch, "reinforced");
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, &c[1], 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, c[1], NULL));
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_delete(c[0], s_user));
    TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, undo(batch, op));
    TEST_ASSERT_EQUAL_INT(1, q("SELECT source_conversation_id IS NULL AND origin_unsourced = 1 FROM "
@@ -936,7 +932,7 @@ void test_stale_reinforced_after_forgetting_the_old_source_with_a_later_teacher(
    int64_t later = 0;
    conv_db_create(s_user, "Later", &later);
    memory_db_fact_provenance_extend(fact, s_user, later, 7, 8);
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, &c[0], 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, c[0], NULL));
    TEST_ASSERT_EQUAL_INT(1, q("SELECT COUNT(*) FROM memory_consolidation_ops WHERE id = ?1", op,
                               NULL));
    assert_stale(batch, op);
@@ -1293,8 +1289,7 @@ void test_conversation_forget_notifies_a_batch_whose_pref_record_it_trims(void) 
    const int64_t batch = run(PREF_REPLY("oat latte"), 0);
    TEST_ASSERT_TRUE(op_of(batch, "pref_set") > 0);
    s_n_notified = 0;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS,
-                         memory_db_conversations_forget(s_user, &conv_a, 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, conv_a, NULL));
    TEST_ASSERT_TRUE(op_of(batch, "pref_set") > 0); /* trimmed, not removed */
    TEST_ASSERT_TRUE(notified(batch));
 }
@@ -1309,10 +1304,10 @@ void test_conversation_forget_notifies_a_batch_whose_reinforce_record_it_changes
    script(NULL);
    const int64_t batch = run(ONE_FACT(CELLO), 0);
    s_n_notified = 0;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, &c[1], 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, c[1], NULL));
    TEST_ASSERT_TRUE(notified(batch)); /* cleared */
    s_n_notified = 0;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, &c[0], 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, c[0], NULL));
    TEST_ASSERT_TRUE(notified(batch)); /* removed */
 }
 
@@ -1326,7 +1321,7 @@ void test_conversation_forget_notifies_the_batches_it_removes(void) {
    const int64_t removed = batch_with(gone, "dropped", 0, "Jonathan Smith hums");
    const int64_t other = batch_with(kept, "dropped", 0, "Jonathan Smith hums");
    s_n_notified = 0;
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, &gone, 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, gone, NULL));
    TEST_ASSERT_TRUE(notified(removed));
    TEST_ASSERT_FALSE(notified(other));
    memory_consolidation_batch_row_t b;

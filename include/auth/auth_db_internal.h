@@ -68,7 +68,7 @@
  * DAWN_ENABLE_MCP_BRIDGE_TOOL / DAWN_ENABLE_CODE_PROJECTS. Gating them on a
  * feature flag would fork the schema timeline across binaries; do not do it.
  * (arch-A2) */
-#define AUTH_DB_SCHEMA_VERSION 121
+#define AUTH_DB_SCHEMA_VERSION 122
 
 /* v90 llm_usage_log: in the base schema (created on every start) and repeated by
  * the v90 migration step, so the two can't drift.  The binding_* columns (v91)
@@ -1077,8 +1077,8 @@ _Static_assert(OUTSIDE_WEB == 1 && OUTSIDE_EMAIL == 2 && OUTSIDE_DOCUMENT == 5 &
    CONV_ROW_OUTSIDE_KIND_SQL("m") " IS NOT NULL)) THEN 7 ELSE outside END"
 /* clang-format on */
 
-/* How far a walk up conversations.continued_from goes (a cycle the schema
- * doesn't forbid stops here): the outside floor and its v113 fill. */
+/* How far the v113 and v122 migrations walk up conversations.continued_from (a cycle
+ * the schema doesn't forbid stops here). */
 #define CONV_CONTINUATION_DEPTH_MAX_SQL "64"
 
 /* The columns every fact read selects, in the order populate_fact_from_row
@@ -1416,6 +1416,10 @@ int auth_db_migrations_v120(sqlite3 *db);
 /** v121: summary_nodes.superseded_by; each compacted conversation's stack is
  *  the node it reloads with, labelled (auth_db_summary_nodes.h). */
 int auth_db_migrations_v121(sqlite3 *db);
+
+/** v122: a conversation split from another before v67 takes the first
+ *  tainted outside kind up its continued_from chain. */
+int auth_db_migrations_v122(sqlite3 *db);
 
 /**
  * @brief summary_node_span() on @p db: the caller holds the lock (or runs the

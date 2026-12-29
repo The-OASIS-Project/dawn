@@ -417,19 +417,6 @@
       DawnWS.send({ type: 'save_message', payload });
    }
 
-   function requestContinueConversation(convId, summary) {
-      if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) return;
-      if (!convId) return;
-
-      DawnWS.send({
-         type: 'continue_conversation',
-         payload: {
-            conversation_id: convId,
-            summary: summary || '',
-         },
-      });
-   }
-
    function requestLoadConversation(convId, opts) {
       if (typeof DawnWS === 'undefined' || !DawnWS.isConnected()) return;
 
@@ -701,14 +688,7 @@
          );
       }
 
-      // Track archived state and continuation
-      const isArchived = payload.is_archived || false;
-      const continuedBy = payload.continued_by || null;
-
       console.log(`Load conversation: id=${payload.conversation_id}, total=${payload.total}`);
-
-      // Update input area state based on archived status
-      setArchivedMode(isArchived);
 
       // Reset ephemeral UI state
       if (typeof DawnPlanOrchestrator !== 'undefined') {
@@ -734,47 +714,6 @@
          transcript.innerHTML = '';
          // Drop any open live tool-pill group whose DOM just got cleared (living tool pills).
          if (typeof DawnToolPills !== 'undefined') DawnToolPills.reset();
-
-         // Add archived notice at top for archived conversations
-         if (isArchived) {
-            const archivedBannerHtml = `
-          <div class="archived-notice" id="archived-notice">
-            <span class="archived-icon">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="21 8 21 21 3 21 3 8"/>
-                <rect x="1" y="3" width="22" height="5"/>
-                <line x1="10" y1="12" x2="14" y2="12"/>
-              </svg>
-            </span>
-            <span class="archived-label">Archived Conversation (Read Only)</span>
-          </div>
-        `;
-            transcript.insertAdjacentHTML('beforeend', archivedBannerHtml);
-         }
-
-         // Add continuation banner if this is a continued conversation
-         if (payload.continued_from) {
-            const summary =
-               payload.compaction_summary || 'Context from previous conversation was summarized.';
-            const bannerHtml = `
-          <div class="continuation-banner" id="continuation-banner">
-            <div class="continuation-header">
-              <span class="continuation-icon">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
-                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
-                </svg>
-              </span>
-              <span class="continuation-label">Continued from previous conversation</span>
-              <span class="continuation-toggle">▼</span>
-            </div>
-            <div class="continuation-content collapsed">
-              <div class="continuation-summary">${DawnFormat.escapeHtml(summary)}</div>
-            </div>
-          </div>
-        `;
-            transcript.insertAdjacentHTML('beforeend', bannerHtml);
-         }
 
          // Display messages (sequentially to preserve order with async image loading)
          const messages = payload.messages || [];
@@ -949,12 +888,6 @@
                );
             }
 
-            // Add continuation link at bottom for archived conversations (after all messages)
-            if (isArchived && continuedBy) {
-               console.log(`Adding continuation link to conversation ${continuedBy}`);
-               addContinuationLink(continuedBy);
-            }
-
             // CP4b: the message DOM is now complete — release any buffered
             // durable-event markers (e.g. a job's `complete` disposition) so they
             // append AFTER the last message rather than mid-render.
@@ -1025,11 +958,8 @@
       }
 
       renderConversationList();
-      const statusMsg = isArchived
-         ? `Loaded archived: ${payload.title}`
-         : `Loaded: ${payload.title}`;
       if (typeof DawnToast !== 'undefined') {
-         DawnToast.show(statusMsg, 'info');
+         DawnToast.show(`Loaded: ${payload.title}`, 'info');
       }
    }
 
@@ -1303,12 +1233,10 @@
       const tokensAfter = payload.tokens_after || 0;
       console.log(`Compaction: ${tokensBefore} -> ${tokensAfter} tokens`);
 
-      // v67: compaction no longer splits the conversation. The server records an
-      // in-conversation watermark + summary and bounds context on reload, so the
-      // conversation stays single and writable — no continuation, no archive/lock.
+      // Compaction keeps the conversation whole: the server records a watermark and
+      // summary in it and bounds context on reload.
       // We only reset the per-turn trust-tier surfaces so stale provenance and turn
-      // dedup don't carry across the compaction boundary. (requestContinueConversation
-      // / handleContinueConversationResponse remain for legacy already-split convs.)
+      // dedup don't carry across the compaction boundary.
       if (typeof DawnContextInjection !== 'undefined') {
          DawnContextInjection.reset();
       }
@@ -1317,103 +1245,9 @@
       }
    }
 
-   function handleContinueConversationResponse(payload) {
-      if (!payload.success) {
-         console.error('Failed to continue conversation:', payload.error);
-         if (typeof DawnToast !== 'undefined') {
-            DawnToast.show('Failed to archive conversation', 'error');
-         }
-         return;
-      }
-
-      const newId = payload.new_conversation_id;
-      if (newId) {
-         setActiveConversationId(newId);
-         console.log(`Conversation continued: old=${payload.old_conversation_id} -> new=${newId}`);
-
-         setArchivedMode(false);
-
-         const summary = payload.summary || 'Context from previous conversation was summarized.';
-         addContinuationBanner(summary);
-
-         requestListConversations();
-      }
-   }
-
    /* =============================================================================
     * UI Helpers
     * ============================================================================= */
-
-   function setArchivedMode(isArchived) {
-      const textInput = document.getElementById('text-input');
-      const actionBtn = document.getElementById('action-btn');
-      const actionDropdownBtn = document.getElementById('action-dropdown-btn');
-      const inputArea = document.getElementById('input-area');
-
-      if (textInput) {
-         textInput.disabled = isArchived;
-         textInput.placeholder = isArchived
-            ? 'This conversation is archived (read only)'
-            : 'Type a message...';
-      }
-      if (actionBtn) actionBtn.disabled = isArchived;
-      if (actionDropdownBtn && isArchived) actionDropdownBtn.disabled = true;
-      if (inputArea) {
-         inputArea.classList.toggle('archived', isArchived);
-      }
-   }
-
-   function addContinuationLink(continuedByConvId) {
-      const transcript = document.getElementById('transcript');
-      if (!transcript) return;
-
-      const linkHtml = `
-      <div class="continuation-footer" id="continuation-footer">
-        <button class="continuation-link" data-conv-id="${continuedByConvId}">
-          <span class="continuation-link-icon">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="5" y1="12" x2="19" y2="12"/>
-              <polyline points="12 5 19 12 12 19"/>
-            </svg>
-          </span>
-          View Continuation
-        </button>
-      </div>
-    `;
-      transcript.insertAdjacentHTML('beforeend', linkHtml);
-   }
-
-   function addContinuationBanner(summary) {
-      const transcript = document.getElementById('transcript');
-      if (!transcript) return;
-
-      const existing = document.getElementById('continuation-banner');
-      if (existing) existing.remove();
-
-      const bannerHtml = `
-      <div class="continuation-banner" id="continuation-banner">
-        <div class="continuation-header">
-          <span class="continuation-icon">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
-              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
-            </svg>
-          </span>
-          <span class="continuation-label">Context compacted</span>
-          <span class="continuation-toggle">▼</span>
-        </div>
-        <div class="continuation-content collapsed">
-          <div class="continuation-summary">${DawnFormat.escapeHtml(summary)}</div>
-        </div>
-      </div>
-    `;
-      const lastEntry = transcript.querySelector('.transcript-entry:last-child');
-      if (lastEntry) {
-         lastEntry.insertAdjacentHTML('beforebegin', bannerHtml);
-      } else {
-         transcript.insertAdjacentHTML('beforeend', bannerHtml);
-      }
-   }
 
    function generateTitleFromMessage(content) {
       if (!content) return 'New conversation';
@@ -1426,32 +1260,9 @@
     * Rendering
     * ============================================================================= */
 
-   function renderConversationItem(conv, isChainChild) {
+   function renderConversationItem(conv) {
       const isActive = conv.id === historyState.activeConversationId;
-      const isArchived = conv.is_archived;
       const time = DawnFormat.relativeTime(new Date(conv.updated_at * 1000));
-      const chainIcon = conv.continued_from
-         ? `
-      <span class="history-item-chain" title="Continued from previous conversation">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
-          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
-        </svg>
-      </span>
-    `
-         : '';
-      const archivedIcon = isArchived
-         ? `
-      <span class="history-item-archived" title="Archived (continued in another conversation)">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="21 8 21 21 3 21 3 8"/>
-          <rect x="1" y="3" width="22" height="5"/>
-          <line x1="10" y1="12" x2="14" y2="12"/>
-        </svg>
-      </span>
-    `
-         : '';
-
       const isPrivate = conv.is_private === true;
       const privateIcon = isPrivate ? PRIVATE_ICON_HTML : '';
 
@@ -1508,7 +1319,6 @@
 
       const classes = ['history-item'];
       if (isActive) classes.push('active');
-      if (isArchived) classes.push('archived');
       if (isPrivate) classes.push('private');
       if (isVoice) classes.push('voice');
       if (isBriefing) classes.push('briefing');
@@ -1519,7 +1329,6 @@
       // (see renderMessagingIcon).
       if (isUnread) classes.push('unread');
       if (isPinned) classes.push('pinned');
-      if (isChainChild) classes.push('chain-child');
       const isGenerating = historyState.generatingConvIds.has(String(conv.id));
       const isDoneUnread = !isGenerating && historyState.unreadConvIds.has(String(conv.id));
       if (isGenerating) classes.push('generating');
@@ -1545,7 +1354,7 @@
       return `
       <div class="${classes.join(' ')}" data-conv-id="${conv.id}"${isGenerating ? ' aria-busy="true"' : ''}>
         <div class="history-item-content">
-          <div class="history-item-title">${jobsBadge}${pinnedIcon}${privateIcon}${voiceIcon}${briefingIcon}${messagingIcon}${archivedIcon}${chainIcon}<span class="history-item-title-text">${DawnFormat.escapeHtml(conv.title)}</span><span class="history-item-live-status sr-only">${liveStatus}</span></div>
+          <div class="history-item-title">${jobsBadge}${pinnedIcon}${privateIcon}${voiceIcon}${briefingIcon}${messagingIcon}<span class="history-item-title-text">${DawnFormat.escapeHtml(conv.title)}</span><span class="history-item-live-status sr-only">${liveStatus}</span></div>
           <div class="history-item-meta">
             <span class="history-item-time">${time}</span>
             <span class="history-item-count">${conv.message_count} messages</span>
@@ -1591,57 +1400,10 @@
          return;
       }
 
-      // Build chain relationships
-      const childrenOf = {};
-      const isChild = {};
-      const convById = {};
-
-      conversations.forEach((conv) => {
-         convById[conv.id] = conv;
-      });
-
-      conversations.forEach((conv) => {
-         if (conv.continued_from && convById[conv.continued_from]) {
-            if (!childrenOf[conv.continued_from]) {
-               childrenOf[conv.continued_from] = [];
-            }
-            childrenOf[conv.continued_from].push(conv);
-            isChild[conv.id] = true;
-         }
-      });
-
-      // Render a top-level row plus its continuation chain (if any).  Pinning is
-      // partitioned at the top-level-row granularity so a pinned chain-parent
-      // carries its whole chain group into the Pinned section — rendering it flat
-      // would leave its children skipped-but-never-emitted (they vanish).
-      const renderTopLevel = (conv) => {
-         const children = childrenOf[conv.id] || [];
-         if (children.length > 0) {
-            const chainCount = children.length + 1;
-            return `
-            <div class="history-chain-group collapsed" data-chain-parent="${conv.id}">
-              <div class="history-chain-header">
-                <button class="history-chain-toggle" title="Expand chain">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="9 18 15 12 9 6"/>
-                  </svg>
-                </button>
-                <span class="history-chain-badge" title="${chainCount} linked conversations">${chainCount}</span>
-              </div>
-              ${renderConversationItem(conv, false)}
-              <div class="history-chain-children">
-                ${children.map((child) => renderConversationItem(child, true)).join('')}
-              </div>
-            </div>
-          `;
-         }
-         return renderConversationItem(conv, false);
-      };
-
       // Pinned browse-section is suppressed while searching (search is
       // find-not-browse; flat results are clearer).
       const searchActive = !!(historyState.searchQuery && historyState.searchQuery.length);
-      const isPinnedTop = (conv) => !searchActive && !isChild[conv.id] && conv.is_pinned === true;
+      const isPinnedTop = (conv) => !searchActive && conv.is_pinned === true;
 
       let html = '';
 
@@ -1655,7 +1417,7 @@
          // Decorative glyph (aria-hidden) — the visible "Pinned" text is the label.
          html += `<div class="history-date-group pinned-group"><span class="history-item-pinned" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3v2l-1 1v4l3 3v2h-5v5l-1 1-1-1v-5H5v-2l3-3V6L7 5V3h9z"/></svg></span><span>Pinned</span></div>`;
          pinned.forEach((conv) => {
-            html += renderTopLevel(conv);
+            html += renderConversationItem(conv);
          });
       }
 
@@ -1675,7 +1437,7 @@
       // groups below render in Object.entries (first-seen) order, an out-of-order
       // array would otherwise make that row's date-group heading jump above Today.
       const datedTopLevel = conversations
-         .filter((conv) => !isChild[conv.id] && !isPinnedTop(conv))
+         .filter((conv) => !isPinnedTop(conv))
          .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
 
       datedTopLevel.forEach((conv) => {
@@ -1706,22 +1468,11 @@
       for (const [groupName, convs] of Object.entries(groups)) {
          html += `<div class="history-date-group">${groupName}</div>`;
          convs.forEach((conv) => {
-            html += renderTopLevel(conv);
+            html += renderConversationItem(conv);
          });
       }
 
       historyElements.list.innerHTML = html;
-
-      // Add chain toggle event listeners
-      historyElements.list.querySelectorAll('.history-chain-toggle').forEach((toggle) => {
-         toggle.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const group = toggle.closest('.history-chain-group');
-            if (group) {
-               group.classList.toggle('collapsed');
-            }
-         });
-      });
 
       // Add event listeners for items
       historyElements.list.querySelectorAll('.history-item').forEach((item) => {
@@ -1740,7 +1491,7 @@
          if (pinBtn) {
             pinBtn.addEventListener('click', (e) => {
                e.stopPropagation();
-               const conv = convById[convId];
+               const conv = historyState.conversations.find((c) => c.id === convId);
                const nextPinned = !(conv && conv.is_pinned === true);
                // Remember which row to refocus after the re-render moves it between
                // the Pinned section and its date group.
@@ -2057,8 +1808,6 @@
       historyState.creatingConversation = false;
       loadedContextGuard = null;
 
-      setArchivedMode(false);
-
       const transcript = document.getElementById('transcript');
       if (transcript) {
          transcript.innerHTML = '';
@@ -2233,15 +1982,6 @@
    /* =============================================================================
     * Global Functions (for inline handlers)
     * ============================================================================= */
-
-   window.toggleContinuationBanner = function () {
-      const content = document.querySelector('.continuation-content');
-      const toggle = document.querySelector('.continuation-toggle');
-      if (content && toggle) {
-         content.classList.toggle('collapsed');
-         toggle.textContent = content.classList.contains('collapsed') ? '▼' : '▲';
-      }
-   };
 
    window.loadConversation = function (convId) {
       requestLoadConversation(convId);
@@ -2631,7 +2371,6 @@
       handleSearchResponse: handleSearchConversationsResponse,
       handleSaveResponse: handleSaveMessageResponse,
       handleContextCompacted: handleContextCompacted,
-      handleContinueResponse: handleContinueConversationResponse,
       updateConversationPrivacy: updateConversationPrivacy,
       // Export handler
       handleExportResponse: handleExportConversationResponse,

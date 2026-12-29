@@ -1054,6 +1054,7 @@ list(APPEND DAWN_SOURCES
     src/auth/auth_db_migrations_v119.c
     src/auth/auth_db_migrations_v120.c
     src/auth/auth_db_migrations_v121.c
+    src/auth/auth_db_migrations_v122.c
     src/auth/auth_db_messages.c
     src/auth/auth_db_conv_prefix.c
     src/auth/auth_db_conv_search.c

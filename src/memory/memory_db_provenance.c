@@ -581,17 +581,16 @@ int memory_db_fact_source_remove(int64_t fact_id, int user_id, int64_t conv_id) 
  *
  * Used when a user marks a conversation private and asks to forget what was
  * learned from it.  Rare, user-initiated calls, so ad-hoc prepares.  The
- * conversation set binds as a JSON array (json_each).
+ * conversation binds as ?2.
  * ============================================================================= */
 
-/* Run a single-int COUNT query bound to (user_id, conv_ids_json). */
-/* One-row count query bound as ?1 = user_id, ?2 = the conversation ids; the
+/* One-row count query bound as ?1 = user_id, ?2 = the conversation id; the
  * row's first column into @p out, and its second (when @p out2) into @p out2. */
-static int count_by_conversations2(const char *sql,
-                                   int user_id,
-                                   const char *ids,
-                                   int *out,
-                                   int *out2) {
+static int count_by_conversation(const char *sql,
+                                 int user_id,
+                                 int64_t conv_id,
+                                 int *out,
+                                 int *out2) {
    *out = 0;
    if (out2) {
       *out2 = 0;
@@ -602,7 +601,7 @@ static int count_by_conversations2(const char *sql,
       return MEMORY_DB_FAILURE;
    }
    sqlite3_bind_int(stmt, 1, user_id);
-   sqlite3_bind_text(stmt, 2, ids, -1, SQLITE_STATIC);
+   sqlite3_bind_int64(stmt, 2, conv_id);
    int rc = sqlite3_step(stmt);
    if (rc == SQLITE_ROW) {
       *out = sqlite3_column_int(stmt, 0);
@@ -614,39 +613,31 @@ static int count_by_conversations2(const char *sql,
    return (rc == SQLITE_ROW) ? MEMORY_DB_SUCCESS : MEMORY_DB_FAILURE;
 }
 
-int memory_db_conversations_learned_count(int user_id,
-                                          const int64_t *conv_ids,
-                                          int n_conv,
-                                          memory_conv_learned_t *out) {
-   if (!out || user_id <= 0 || !conv_ids || n_conv <= 0) {
+int memory_db_conversation_learned_count(int user_id, int64_t conv_id, memory_conv_learned_t *out) {
+   if (!out || user_id <= 0 || conv_id <= 0) {
       return MEMORY_DB_FAILURE;
    }
    memset(out, 0, sizeof(*out));
-   char ids[AUTH_DB_IDS_JSON_SIZE(CONV_CHAIN_MAX)];
-   if (n_conv > CONV_CHAIN_MAX ||
-       !auth_db_internal_ids_json_into(conv_ids, n_conv, ids, sizeof(ids))) {
-      return MEMORY_DB_FAILURE;
-   }
-#define IN_CONVS " WHERE user_id = ?1 AND source_conversation_id IN " MEMORY_FORGET_IN_SET
+#define IN_CONVS " WHERE user_id = ?1 AND source_conversation_id IN " MEMORY_FORGET_CONV
    AUTH_DB_LOCK_OR_FAIL();
    /* Current and outdated (superseded) facts in one evaluation of the set. */
-   int rc = count_by_conversations2("SELECT COALESCE(SUM(superseded_by IS NULL), 0), "
-                                    "COALESCE(SUM(superseded_by IS NOT NULL), 0) FROM "
-                                    "memory_facts WHERE user_id = ?1 AND id IN "
-                                    "(" MEMORY_FORGET_FACT_IDS ")",
-                                    user_id, ids, &out->facts, &out->outdated);
+   int rc = count_by_conversation("SELECT COALESCE(SUM(superseded_by IS NULL), 0), "
+                                  "COALESCE(SUM(superseded_by IS NOT NULL), 0) FROM "
+                                  "memory_facts WHERE user_id = ?1 AND id IN "
+                                  "(" MEMORY_FORGET_FACT_IDS ")",
+                                  user_id, conv_id, &out->facts, &out->outdated);
    if (rc == MEMORY_DB_SUCCESS) {
-      rc = count_by_conversations2("SELECT COUNT(*) FROM memory_summaries" IN_CONVS, user_id, ids,
-                                   &out->summaries, NULL);
+      rc = count_by_conversation("SELECT COUNT(*) FROM memory_summaries" IN_CONVS, user_id, conv_id,
+                                 &out->summaries, NULL);
    }
    if (rc == MEMORY_DB_SUCCESS) {
-      rc = count_by_conversations2("SELECT COUNT(*) FROM (" MEMORY_FORGET_RELATION_IDS ")", user_id,
-                                   ids, &out->relations, NULL);
+      rc = count_by_conversation("SELECT COUNT(*) FROM (" MEMORY_FORGET_RELATION_IDS ")", user_id,
+                                 conv_id, &out->relations, NULL);
    }
    if (rc == MEMORY_DB_SUCCESS) {
-      rc = count_by_conversations2(
-          "SELECT COUNT(*) FROM memory_preferences p WHERE " MEMORY_FORGET_PREF_WHERE, user_id, ids,
-          &out->preferences, NULL);
+      rc = count_by_conversation(
+          "SELECT COUNT(*) FROM memory_preferences p WHERE " MEMORY_FORGET_PREF_WHERE, user_id,
+          conv_id, &out->preferences, NULL);
    }
    /* The older values forgetting them would bring back (the same settle the
     * forget runs), so what the user confirms is what happens. */
@@ -657,7 +648,7 @@ int memory_db_conversations_learned_count(int user_id,
                                    &fill, NULL) == SQLITE_OK;
       if (ok) {
          sqlite3_bind_int(fill, 1, user_id);
-         sqlite3_bind_text(fill, 2, ids, -1, SQLITE_STATIC);
+         sqlite3_bind_int64(fill, 2, conv_id);
          ok = sqlite3_step(fill) == SQLITE_DONE;
       }
       sqlite3_finalize(fill);

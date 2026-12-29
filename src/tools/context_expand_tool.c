@@ -58,7 +58,7 @@
 #define EXPAND_NOTE_MAX 192
 /* Ends a row cut short because it alone is longer than a read (a message
  * carrying an attached document, a long report): a read always shows at least
- * one row, so following the continuation notes always reaches the end. */
+ * one row, so following the note each cut read ends with always reaches the end. */
 #define EXPAND_CUT_MARK " [... message cut: too long to show whole]"
 /* A row's time, as rows and hits show it ("2026-12-26 10:31"). */
 #define EXPAND_TIME_MAX 24
@@ -71,52 +71,22 @@
 /* A since/until text: a date, or a date and time. */
 #define SEARCH_TIME_TEXT_MAX 40
 
-/* Whether @p target is @p turn_conv or one it continues (following
- * continued_from up, as far as a continuation chain can go). */
-static bool in_turn_lineage(int64_t target, int64_t turn_conv, int user_id) {
-   int64_t c = turn_conv;
-   for (int i = 0; c > 0 && i < CONV_CHAIN_MAX; i++) {
-      if (c == target) {
-         return true;
-      }
-      conversation_t conv = { 0 };
-      if (conv_db_get(c, user_id, &conv) != AUTH_DB_SUCCESS) {
-         conv_free(&conv);
-         return false;
-      }
-      c = conv.continued_from;
-      conv_free(&conv);
-   }
-   return false;
-}
-
 /* Whether conversation @p conv_id's private text may come back into this turn
- * (in conversation @p turn_conv): only into the conversation itself or its
- * continuations; named from anywhere else it would carry private text into a
- * conversation that is not private (and on into memory).  A continuation made
- * public on its own must not pull its private parent's text into itself. */
-static bool private_readable(int64_t conv_id, int64_t turn_conv, int user_id) {
-   if (!in_turn_lineage(conv_id, turn_conv, user_id)) {
-      return false;
-   }
-   if (conv_id == turn_conv) {
-      return true;
-   }
-   bool target_private = false;
-   bool turn_private = false;
-   return conv_db_is_private(conv_id, user_id, &target_private) == AUTH_DB_SUCCESS &&
-          conv_db_is_private(turn_conv, user_id, &turn_private) == AUTH_DB_SUCCESS &&
-          (!target_private || turn_private);
+ * (in conversation @p turn_conv): only into the conversation itself.  Named
+ * from any other, a private one included, it would carry private text out of
+ * the conversation it was said in (and on into memory). */
+static bool private_readable(int64_t conv_id, int64_t turn_conv) {
+   return conv_id == turn_conv;
 }
 
 /* Whether a summary of conversation @p conv_id may be shown in this turn: the
- * user's, and not private text leaving its lineage. */
+ * user's, and not private text leaving its conversation. */
 static bool summary_readable(int64_t conv_id, int64_t turn_conv, int user_id) {
    bool is_private = false;
    if (conv_db_is_private(conv_id, user_id, &is_private) != AUTH_DB_SUCCESS) {
       return false; /* not the user's */
    }
-   return !is_private || private_readable(conv_id, turn_conv, user_id);
+   return !is_private || private_readable(conv_id, turn_conv);
 }
 
 /* This turn's conversation (not the one being viewed), or 0. */
@@ -157,7 +127,7 @@ static const treg_param_t context_expand_params[] = {
    {
        .name = "conversation_id",
        .description = "Conversation of the range. "
-                      "Omit to use the current conversation or its parent.",
+                      "Omit to use the current conversation.",
        .type = TOOL_PARAM_TYPE_INT,
        .required = false,
        .maps_to = TOOL_MAPS_TO_CUSTOM,
@@ -167,9 +137,8 @@ static const treg_param_t context_expand_params[] = {
        .name = "query",
        .description = "Words to find in the conversation's messages (any of them; the most "
                       "matching first). Returns each match's message ID and time, to expand "
-                      "a range around. Searches what this conversation's summaries replaced "
-                      "and the conversation it continues; messages still in view are left "
-                      "out unless start_id/end_id name them.",
+                      "a range around. Searches what this conversation's summaries replaced; "
+                      "messages still in view are left out unless start_id/end_id name them.",
        .type = TOOL_PARAM_TYPE_STRING,
        .required = false,
        .maps_to = TOOL_MAPS_TO_CUSTOM,
@@ -364,71 +333,64 @@ static void index_line(char *buf,
    *off += w > 0 && (size_t)w < cap - *off ? (size_t)w : 0;
 }
 
-/* The summaries of this turn's conversation (or, with none, of the one it
- * continues): each node's id, messages, times and size, the ones its requests
- * carry first.  Ids and ranges only: a node's text is read with node_id. */
+/* The summaries of this turn's conversation: each node's id, messages, times
+ * and size, the ones its requests carry first.  Ids and ranges only: a node's
+ * text is read with node_id. */
 static char *summary_index(void) {
-   int64_t conv_id = turn_conversation();
+   const int64_t conv_id = turn_conversation();
    const int user_id = tool_get_current_user_id();
    if (conv_id <= 0 || user_id <= 0) {
       return strdup("This conversation has no summary to expand.");
    }
    const tz_t *zone = user_tz(user_id); /* before the reads: it takes the database lock */
-   summary_node_info_t nodes[INDEX_MAX_NODES];
-   for (int hop = 0; hop < 2 && conv_id > 0; hop++) {
-      conversation_t conv = { 0 };
-      if (conv_db_get(conv_id, user_id, &conv) != AUTH_DB_SUCCESS) {
-         conv_free(&conv);
-         break; /* not the user's */
-      }
-      const int64_t parent = conv.continued_from;
-      const bool compacted = conv.context_watermark_msg_id > 0;
-      conv_free(&conv);
-      int n = 0;
-      int total = 0;
-      if (summary_node_index(conv_id, nodes, INDEX_MAX_NODES, &n, &total) != AUTH_DB_SUCCESS) {
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: failed to read the summaries.");
-      }
-      if (n == 0) {
-         conv_id = parent;
-         continue;
-      }
-      const size_t cap = (size_t)n * INDEX_LINE_MAX + 512;
-      char *buf = malloc(cap);
-      if (!buf) {
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
-      }
-      int w = snprintf(buf, cap, "Summaries of conversation %lld (times in %s).\n",
-                       (long long)conv_id, tz_name(zone));
-      size_t off = w > 0 ? (size_t)w : 0;
-      for (int pass = 0; pass < 2; pass++) {
-         bool heading = false;
-         for (int i = 0; i < n; i++) {
-            const bool in_view = compacted && nodes[i].superseded_by == 0;
-            if (in_view != (pass == 0)) {
-               continue;
-            }
-            if (!heading) {
-               w = snprintf(buf + off, cap - off, "%s\n",
-                            pass == 0 ? "In view (the summary this conversation carries):"
-                                      : "Not in view (replaced, or left before a compaction):");
-               off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
-               heading = true;
-            }
-            index_line(buf, cap, &off, &nodes[i], zone);
-         }
-      }
-      if (total > n) {
-         w = snprintf(buf + off, cap - off, "(%d older not listed)\n", total - n);
-         off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
-      }
-      snprintf(buf + off, cap - off,
-               "node_id reads a summary and names those it replaced; start_id/end_id (with "
-               "conversation_id %lld) shows the messages of a range.",
-               (long long)conv_id);
-      return buf;
+   conversation_t conv = { 0 };
+   if (conv_db_get(conv_id, user_id, &conv) != AUTH_DB_SUCCESS) {
+      return strdup("This conversation has no summary to expand."); /* not the user's */
    }
-   return strdup("This conversation has no summary to expand.");
+   const bool compacted = conv.context_watermark_msg_id > 0;
+   summary_node_info_t nodes[INDEX_MAX_NODES];
+   int n = 0;
+   int total = 0;
+   if (summary_node_index(conv_id, nodes, INDEX_MAX_NODES, &n, &total) != AUTH_DB_SUCCESS) {
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: failed to read the summaries.");
+   }
+   if (n == 0) {
+      return strdup("This conversation has no summary to expand.");
+   }
+   const size_t cap = (size_t)n * INDEX_LINE_MAX + 512;
+   char *buf = malloc(cap);
+   if (!buf) {
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
+   }
+   int w = snprintf(buf, cap, "Summaries of conversation %lld (times in %s).\n", (long long)conv_id,
+                    tz_name(zone));
+   size_t off = w > 0 ? (size_t)w : 0;
+   for (int pass = 0; pass < 2; pass++) {
+      bool heading = false;
+      for (int i = 0; i < n; i++) {
+         const bool in_view = compacted && nodes[i].superseded_by == 0;
+         if (in_view != (pass == 0)) {
+            continue;
+         }
+         if (!heading) {
+            w = snprintf(buf + off, cap - off, "%s\n",
+                         pass == 0 ? "In view (the summary this conversation carries):"
+                                   : "Not in view (replaced, or left before a compaction):");
+            off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
+            heading = true;
+         }
+         index_line(buf, cap, &off, &nodes[i], zone);
+      }
+   }
+   if (total > n) {
+      w = snprintf(buf + off, cap - off, "(%d older not listed)\n", total - n);
+      off += w > 0 && (size_t)w < cap - off ? (size_t)w : 0;
+   }
+   snprintf(buf + off, cap - off,
+            "node_id reads a summary and names those it replaced; start_id/end_id (with "
+            "conversation_id %lld) shows the messages of a range.",
+            (long long)conv_id);
+   return buf;
 }
 
 /* Text others wrote can sit in rows read back: a stored email or page (its own
@@ -436,20 +398,13 @@ static char *summary_index(void) {
  * paraphrased.  The whole result then goes in a frame, which also makes the
  * turn's memory treat it as outside text.  Nothing is refused; a conversation
  * that can't be judged (stored before the kind was recorded, or a failed read)
- * is framed.  @p convs are the conversations the rows came from. */
-static void frame_result(const char *frame,
-                         bool outside_row,
-                         const int64_t *convs,
-                         int n_convs,
-                         int user_id) {
-   for (int i = 0; !frame && i < n_convs; i++) {
-      int conv_outside = OUTSIDE_NONE;
-      const bool clean = !outside_row &&
-                         conv_db_get_outside(convs[i], user_id, &conv_outside) == AUTH_DB_SUCCESS &&
-                         outside_is_clean(conv_outside);
-      if (!clean) {
-         frame = TOOL_FRAME_CONVERSATION;
-      }
+ * is framed.  @p conv_id is the conversation the rows came from. */
+static void frame_result(const char *frame, bool outside_row, int64_t conv_id, int user_id) {
+   int conv_outside = OUTSIDE_NONE;
+   if (!frame &&
+       (outside_row || conv_db_get_outside(conv_id, user_id, &conv_outside) != AUTH_DB_SUCCESS ||
+        !outside_is_clean(conv_outside))) {
+      frame = TOOL_FRAME_CONVERSATION;
    }
    if (frame) {
       llm_tools_result_third_party(frame);
@@ -482,9 +437,9 @@ static char *expand_range(int64_t conv_id,
       header_len = ec.capacity - 1;
    ec.offset = header_len;
 
-   /* A private conversation's messages come back only into its own lineage
+   /* A private conversation's messages come back only into itself
     * (private_readable); ownership is checked either way. */
-   const bool include_private = private_readable(conv_id, turn_conv, user_id);
+   const bool include_private = private_readable(conv_id, turn_conv);
    int rc = conv_db_get_messages_by_range(conv_id, user_id, start_id, end_id, EXPAND_MAX_ROWS + 1,
                                           include_private, expand_message_cb, &ec);
 
@@ -514,7 +469,7 @@ static char *expand_range(int64_t conv_id,
    }
 
    OLOG_INFO("context_expand: returned %d messages (%d bytes)", ec.count, ec.offset);
-   frame_result(ec.frame, ec.outside_row, &conv_id, 1, user_id);
+   frame_result(ec.frame, ec.outside_row, conv_id, user_id);
 
    return ec.buf;
 }
@@ -531,27 +486,14 @@ static char *expand_ids(int64_t conv_id, int64_t start_id, int64_t end_id) {
    if (user_id <= 0)
       return strdup(TOOL_RESULT_ERROR_MARK "Error: no authenticated user.");
 
-   /* The conversation this turn belongs to, and whether the model named one. */
+   /* The conversation this turn belongs to (not the view): the default. */
    const int64_t turn_conv = turn_conversation();
-
-   /* If conversation_id not provided, use current or its parent */
    if (conv_id <= 0) {
-      session_t *session = session_get_command_context();
-      if (session) {
-         conv_id = session_turn_conversation(session); /* this turn's, not the view */
-         if (conv_id > 0) {
-            conversation_t conv = { 0 };
-            if (conv_db_get(conv_id, user_id, &conv) == AUTH_DB_SUCCESS) {
-               if (conv.continued_from > 0)
-                  conv_id = conv.continued_from;
-               conv_free(&conv);
-            }
-         }
-      }
-      if (conv_id <= 0)
-         return strdup(TOOL_RESULT_ERROR_MARK
-                       "Error: conversation_id required (could not determine from context).");
+      conv_id = turn_conv;
    }
+   if (conv_id <= 0)
+      return strdup(TOOL_RESULT_ERROR_MARK
+                    "Error: conversation_id required (could not determine from context).");
 
    return expand_range(conv_id, start_id, end_id, user_id, turn_conv);
 }
@@ -560,35 +502,17 @@ static char *expand_ids(int64_t conv_id, int64_t start_id, int64_t end_id) {
 
 /* One hit's line as listed ("#id (conversation n) time role: ...snippet..."). */
 #define SEARCH_LINE_MAX (SEARCH_SNIPPET_BEFORE + SEARCH_SNIPPET_AFTER + EXPAND_TIME_MAX + 96)
-/* Conversations one search reads: the turn's and the one it continues. */
-#define SEARCH_MAX_CONVS 2
-
-/* A hit, ranked with those of the other conversation searched before the cut. */
-typedef struct {
-   int64_t id;
-   int score; /* how many of the words it holds */
-   char line[SEARCH_LINE_MAX];
-} search_hit_t;
 
 typedef struct {
-   search_hit_t *hits;
+   char *buf;
+   size_t offset;
+   size_t capacity;
    int count;
-   int max;
    const tz_t *zone;
    const char *const *terms;
    int n_terms;
    bool outside_row;
 } search_ctx_t;
-
-/* The most words held first, then the newest (the order each read returns). */
-static int hit_order(const void *a, const void *b) {
-   const search_hit_t *x = a;
-   const search_hit_t *y = b;
-   if (x->score != y->score) {
-      return y->score - x->score;
-   }
-   return y->id > x->id ? 1 : (y->id < x->id ? -1 : 0);
-}
 
 /* Where in @p text the earliest of @p terms starts (ASCII case folded, as the
  * search matched), or 0. */
@@ -607,9 +531,6 @@ static size_t first_match(const char *text, const char *const *terms, int n_term
  * line, cut on whole characters. */
 static int search_hit_cb(const conversation_message_t *msg, void *ctx) {
    search_ctx_t *sc = (search_ctx_t *)ctx;
-   if (sc->count >= sc->max) {
-      return 1;
-   }
    const char *text = msg->content ? msg->content : "";
    const size_t len = strlen(text);
    const size_t at = first_match(text, sc->terms, sc->n_terms);
@@ -631,23 +552,22 @@ static int search_hit_cb(const conversation_message_t *msg, void *ctx) {
 
    char when[EXPAND_TIME_MAX];
    format_time(sc->zone, msg->created_at, when);
-   /* Every hit names its conversation: a read without one goes to the parent
-    * of a continued conversation (expand_ids), not the one searched first. */
-   search_hit_t *hit = &sc->hits[sc->count++];
-   hit->id = msg->id;
-   hit->score = 0;
-   for (int i = 0; i < sc->n_terms; i++) {
-      hit->score += strcasestr(text, sc->terms[i]) != NULL;
+   /* Every hit names its conversation, the one to read it in context with. */
+   const int written = snprintf(sc->buf + sc->offset, sc->capacity - sc->offset,
+                                "#%lld (conversation %lld) %s %s: %s%s%s\n", (long long)msg->id,
+                                (long long)msg->conversation_id, when, msg->role,
+                                from > 0 ? "..." : "", snippet, to < len ? "..." : "");
+   if (written < 0 || (size_t)written >= sc->capacity - sc->offset) {
+      return 1; /* sized for SEARCH_MAX_HITS: not reached */
    }
-   snprintf(hit->line, sizeof(hit->line), "#%lld (conversation %lld) %s %s: %s%s%s\n",
-            (long long)msg->id, (long long)msg->conversation_id, when, msg->role,
-            from > 0 ? "..." : "", snippet, to < len ? "..." : "");
+   sc->offset += (size_t)written;
+   sc->count++;
    /* A hit is a few lines of this conversation's own message, not the stored
     * page or email it may quote: outside text in it frames the whole result as
     * the conversation's (frame_result), never as the page's. */
    sc->outside_row = sc->outside_row || llm_third_party_present(text) != NULL ||
                      row_has_outside_marker(msg);
-   return 0;
+   return sc->count >= SEARCH_MAX_HITS;
 }
 
 /* @p query's words, lowercased (ASCII) in place, quotes around them dropped,
@@ -703,87 +623,35 @@ static bool parse_bound(const char *text, const tz_t *zone, bool until, time_t *
    return true;
 }
 
-/* This turn's conversation and the one it continues, or the one named. */
-static int lineage(int64_t named, int64_t turn_conv, int user_id, int64_t convs[2]) {
-   if (named > 0) {
-      convs[0] = named;
-      return 1;
-   }
-   if (turn_conv <= 0) {
-      return 0;
-   }
-   convs[0] = turn_conv;
-   conversation_t conv = { 0 };
-   int n = 1;
-   if (conv_db_get(turn_conv, user_id, &conv) == AUTH_DB_SUCCESS && conv.continued_from > 0) {
-      convs[n++] = conv.continued_from;
-   }
-   conv_free(&conv);
-   return n;
-}
-
-/* The messages of a time window, read as a range: the earliest conversation
- * of @p convs (the one continued comes before its continuation) with any
- * there that may be read into this turn, and a line naming the other's when
- * it has some too. */
-static char *expand_window(const int64_t *convs,
-                           int n_convs,
+/* The messages of a time window in conversation @p conv_id, read as a range. */
+static char *expand_window(int64_t conv_id,
                            int64_t start_id,
                            int64_t end_id,
                            time_t since,
                            time_t until,
                            int user_id,
                            int64_t turn_conv) {
-   int64_t first[SEARCH_MAX_CONVS] = { 0 };
-   int64_t last[SEARCH_MAX_CONVS] = { 0 };
-   for (int i = 0; i < n_convs && i < SEARCH_MAX_CONVS; i++) {
-      /* A private conversation outside this turn's lineage shows no rows
-       * (expand_range): never the window picked over one that would. */
-      bool is_private = false;
-      if (conv_db_is_private(convs[i], user_id, &is_private) == AUTH_DB_SUCCESS && is_private &&
-          !private_readable(convs[i], turn_conv, user_id)) {
-         continue;
-      }
-      const int rc = conv_db_ids_in_window(convs[i], user_id, since, until, &first[i], &last[i]);
-      if (rc == AUTH_DB_FORBIDDEN) {
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: access denied to that conversation.");
-      }
-      if (rc != AUTH_DB_SUCCESS) {
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: failed to retrieve messages.");
-      }
-      first[i] = start_id > first[i] ? start_id : first[i];
-      last[i] = end_id > 0 && end_id < last[i] ? end_id : last[i];
+   int64_t first = 0;
+   int64_t last = 0;
+   const int rc = conv_db_ids_in_window(conv_id, user_id, since, until, &first, &last);
+   if (rc == AUTH_DB_FORBIDDEN) {
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: access denied to that conversation.");
    }
-   for (int i = n_convs - 1; i >= 0; i--) {
-      if (i >= SEARCH_MAX_CONVS || first[i] <= 0 || last[i] < first[i]) {
-         continue;
-      }
-      char *read = expand_range(convs[i], first[i], last[i], user_id, turn_conv);
-      const int other = i - 1; /* the continuation, read after */
-      if (!read || other < 0 || first[other] <= 0 || last[other] < first[other]) {
-         return read;
-      }
-      char note[192];
-      const int n = snprintf(note, sizeof(note),
-                             "\n[Conversation %lld also has messages in that time, ids "
-                             "%lld-%lld: read them with its conversation_id.]",
-                             (long long)convs[other], (long long)first[other],
-                             (long long)last[other]);
-      const size_t len = strlen(read);
-      char *both = n > 0 ? realloc(read, len + (size_t)n + 1) : NULL;
-      if (!both) {
-         return read;
-      }
-      memcpy(both + len, note, (size_t)n + 1);
-      return both;
+   if (rc != AUTH_DB_SUCCESS) {
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: failed to retrieve messages.");
+   }
+   first = start_id > first ? start_id : first;
+   last = end_id > 0 && end_id < last ? end_id : last;
+   if (first > 0 && last >= first) {
+      return expand_range(conv_id, first, last, user_id, turn_conv);
    }
    char none[256];
    snprintf(none, sizeof(none), "No messages in that time.%s", unsaved_note());
    return strdup(none);
 }
 
-/* Search (query) or a time window (since/until) over this turn's conversation
- * and the one it continues, or the one named. */
+/* Search (query) or a time window (since/until) over this turn's conversation,
+ * or the one named. */
 static char *locate(int64_t conv_id,
                     int64_t start_id,
                     int64_t end_id,
@@ -803,9 +671,10 @@ static char *locate(int64_t conv_id,
                                            "date and time (YYYY-MM-DD HH:MM).");
    }
    const int64_t turn_conv = turn_conversation();
-   int64_t convs[2];
-   const int n_convs = lineage(conv_id, turn_conv, user_id, convs);
-   if (n_convs == 0) {
+   if (conv_id <= 0) {
+      conv_id = turn_conv;
+   }
+   if (conv_id <= 0) {
       return strdup(TOOL_RESULT_ERROR_MARK
                     "Error: conversation_id required (could not determine from context).");
    }
@@ -815,69 +684,59 @@ static char *locate(int64_t conv_id,
    const char *terms[CONV_SEARCH_MAX_TERMS] = { 0 };
    const int n_terms = split_terms(query, terms);
    if (n_terms == 0) {
-      return expand_window(convs, n_convs, start_id, end_id, since, until, user_id, turn_conv);
+      return expand_window(conv_id, start_id, end_id, since, until, user_id, turn_conv);
    }
 
    /* What follows the turn's compaction point is in view: a search that names
     * no ids looks where the model can't see, what the summaries replaced. */
    int64_t in_view_after = 0;
-   bool turn_searched = false;
-   for (int i = 0; i < n_convs; i++) {
-      turn_searched = turn_searched || convs[i] == turn_conv;
-   }
-   if (start_id <= 0 && end_id <= 0 && turn_conv > 0 && turn_searched) {
+   if (start_id <= 0 && end_id <= 0 && conv_id == turn_conv) {
       conversation_t tc = { 0 };
       if (conv_db_get(turn_conv, user_id, &tc) == AUTH_DB_SUCCESS) {
          in_view_after = tc.context_watermark_msg_id;
       }
-      conv_free(&tc);
       /* A compaction this turn applied is saved with the turn: until then the
        * database's point is behind what the model sees. */
       const int64_t live = session_prefix_compacted_through(session_get_command_context(),
                                                             turn_conv);
       in_view_after = live > in_view_after ? live : in_view_after;
    }
-   /* Each conversation's best SEARCH_MAX_HITS, ranked together before the cut:
-    * a strong match in the one continued is never crowded out. */
-   search_hit_t *hits = calloc((size_t)SEARCH_MAX_HITS * SEARCH_MAX_CONVS, sizeof(*hits));
-   if (!hits) {
-      return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
-   }
    search_ctx_t sc = {
-      .hits = hits,
-      .max = SEARCH_MAX_HITS * SEARCH_MAX_CONVS,
+      .capacity = (size_t)SEARCH_MAX_HITS * SEARCH_LINE_MAX + SEARCH_QUERY_MAX + 512,
       .zone = zone,
       .terms = terms,
       .n_terms = n_terms,
    };
-   int64_t searched[SEARCH_MAX_CONVS];
-   int n_searched = 0;
-   for (int i = 0; i < n_convs && i < SEARCH_MAX_CONVS; i++) {
-      conv_search_t s = {
-         .n_terms = n_terms,
-         .start_id = start_id,
-         .end_id = convs[i] == turn_conv && in_view_after > 0 ? in_view_after : end_id,
-         .since = since,
-         .until = until,
-         .limit = SEARCH_MAX_HITS,
-         .include_private = private_readable(convs[i], turn_conv, user_id),
-         .skip_tool = "context_expand",
-      };
-      memcpy(s.terms, terms, sizeof(s.terms));
-      const int rc = conv_db_search_messages(convs[i], user_id, &s, search_hit_cb, &sc);
-      if (rc == AUTH_DB_FORBIDDEN) {
-         free(hits);
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: access denied to that conversation.");
-      }
-      if (rc != AUTH_DB_SUCCESS) {
-         free(hits);
-         return strdup(TOOL_RESULT_ERROR_MARK "Error: failed to search messages.");
-      }
-      searched[n_searched++] = convs[i];
+   sc.buf = malloc(sc.capacity);
+   if (!sc.buf) {
+      return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
+   }
+   const int header = snprintf(
+       sc.buf, sc.capacity, "Messages matching \"%s\" (the most matching first; times in %s)%s:\n",
+       shown, tz_name(zone), in_view_after > 0 ? ", from what the summaries replaced" : "");
+   sc.offset = header > 0 ? (size_t)header : 0;
+
+   conv_search_t s = {
+      .n_terms = n_terms,
+      .start_id = start_id,
+      .end_id = in_view_after > 0 ? in_view_after : end_id,
+      .since = since,
+      .until = until,
+      .limit = SEARCH_MAX_HITS,
+      .include_private = private_readable(conv_id, turn_conv),
+      .skip_tool = "context_expand",
+   };
+   memcpy(s.terms, terms, sizeof(s.terms));
+   const int rc = conv_db_search_messages(conv_id, user_id, &s, search_hit_cb, &sc);
+   if (rc != AUTH_DB_SUCCESS) {
+      free(sc.buf);
+      return strdup(rc == AUTH_DB_FORBIDDEN
+                        ? TOOL_RESULT_ERROR_MARK "Error: access denied to that conversation."
+                        : TOOL_RESULT_ERROR_MARK "Error: failed to search messages.");
    }
    OLOG_INFO("context_expand: search of %d term(s) found %d message(s)", n_terms, sc.count);
    if (sc.count == 0) {
-      free(hits);
+      free(sc.buf);
       char none[SEARCH_QUERY_MAX + 256];
       snprintf(none, sizeof(none), "No messages match \"%s\"%s.%s", shown,
                in_view_after > 0 ? " in what the summaries replaced (messages still in view "
@@ -886,31 +745,12 @@ static char *locate(int64_t conv_id,
                unsaved_note());
       return strdup(none);
    }
-   qsort(hits, (size_t)sc.count, sizeof(*hits), hit_order);
-   const int shown_hits = sc.count < SEARCH_MAX_HITS ? sc.count : SEARCH_MAX_HITS;
-   const size_t capacity = (size_t)shown_hits * SEARCH_LINE_MAX + SEARCH_QUERY_MAX + 512;
-   char *buf = malloc(capacity);
-   if (!buf) {
-      free(hits);
-      return strdup(TOOL_RESULT_ERROR_MARK "Error: memory allocation failed.");
-   }
-   int w = snprintf(buf, capacity,
-                    "Messages matching \"%s\" (the most matching first; times in %s)%s:\n", shown,
-                    tz_name(zone), in_view_after > 0 ? ", from what the summaries replaced" : "");
-   size_t off = w > 0 ? (size_t)w : 0;
-   for (int i = 0; i < shown_hits && off < capacity; i++) {
-      w = snprintf(buf + off, capacity - off, "%s", hits[i].line);
-      off += w > 0 ? (size_t)w : 0;
-   }
-   free(hits);
-   if (off < capacity) {
-      snprintf(buf + off, capacity - off,
-               "\nTo read one in context, expand a range around its ID (start_id/end_id, with "
-               "its conversation_id).%s",
-               unsaved_note());
-   }
-   frame_result(NULL, sc.outside_row, searched, n_searched, user_id);
-   return buf;
+   snprintf(sc.buf + sc.offset, sc.capacity - sc.offset,
+            "\nTo read one in context, expand a range around its ID (start_id/end_id, with "
+            "its conversation_id).%s",
+            unsaved_note());
+   frame_result(NULL, sc.outside_row, conv_id, user_id);
+   return sc.buf;
 }
 
 /* Summary node @p node_id: its text, and the nodes it replaced (ids and
@@ -922,7 +762,7 @@ static char *node_read(int64_t node_id) {
    }
    summary_node_t node = { 0 };
    /* One answer for a node that isn't there and one that isn't the user's (or
-    * is private text leaving its lineage): node ids are sequential, and whose
+    * is private text leaving its conversation): node ids are sequential, and whose
     * exist is not the model's to learn. */
    if (summary_node_get(node_id, &node) != AUTH_DB_SUCCESS ||
        !summary_readable(node.conversation_id, turn_conversation(), user_id)) {
@@ -970,7 +810,7 @@ static char *node_read(int64_t node_id) {
     * result, as a read of its rows would. */
    const int64_t source = node.conversation_id;
    summary_node_free(&node);
-   frame_result(NULL, false, &source, 1, user_id);
+   frame_result(NULL, false, source, user_id);
    return buf;
 }
 

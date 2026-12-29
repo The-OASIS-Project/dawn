@@ -683,7 +683,6 @@ static void test_voice_save_writes_a_leaf_per_compaction(void) {
    conversation_t conv_row;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, 1, &conv_row));
    TEST_ASSERT_EQUAL_INT64(stack[1].msg_id_end, conv_row.context_watermark_msg_id);
-   conv_free(&conv_row);
    summary_nodes_free(stack, n);
 
    json_object_put(c->voice_removed);
@@ -740,7 +739,6 @@ static void test_voice_save_writes_a_condensed_node_over_its_leaves(void) {
    conversation_t conv_row;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, 1, &conv_row));
    TEST_ASSERT_EQUAL_INT64(stack[1].msg_id_end, conv_row.context_watermark_msg_id);
-   conv_free(&conv_row);
    summary_nodes_free(stack, n);
 
    json_object_put(c->voice_removed);

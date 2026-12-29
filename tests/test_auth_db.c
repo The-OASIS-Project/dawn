@@ -519,24 +519,19 @@ static void test_unpin_default_llm_rows(void) {
    TEST_ASSERT_EQUAL_STRING("", c.llm_type);
    TEST_ASSERT_EQUAL_STRING("", c.model);
    TEST_ASSERT_EQUAL_STRING("enabled", c.thinking_mode); /* reasoning kept */
-   conv_free(&c);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(other, user_id, &c));
    TEST_ASSERT_EQUAL_STRING("openai", c.cloud_provider);
-   conv_free(&c);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(channel, user_id, &c));
    TEST_ASSERT_EQUAL_STRING("claude", c.cloud_provider); /* a channel's pick stays */
-   conv_free(&c);
 
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(local, user_id, &c));
    TEST_ASSERT_EQUAL_STRING("local", c.llm_type); /* a local row stays local */
-   conv_free(&c);
 
    /* Once only: a later default doesn't unpin anything. */
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_unpin_default_llm("local", "none", "", &changed));
    TEST_ASSERT_EQUAL_INT(0, changed);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(local, user_id, &c));
    TEST_ASSERT_EQUAL_STRING("local", c.llm_type);
-   conv_free(&c);
 }
 
 static void test_get_conversation(void) {
@@ -551,7 +546,6 @@ static void test_get_conversation(void) {
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_STRING("My Conversation", conv.title);
    TEST_ASSERT_EQUAL_INT(user_id, conv.user_id);
-   conv_free(&conv);
 }
 
 static void test_delete_conversation(void) {
@@ -567,7 +561,6 @@ static void test_delete_conversation(void) {
    memset(&conv, 0, sizeof(conv));
    rc = conv_db_get(conv_id, user_id, &conv);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_NOT_FOUND, rc);
-   conv_free(&conv);
 }
 
 static int64_t insert_fact(int user_id, int64_t source_conv) {
@@ -650,14 +643,12 @@ static void test_conversation_user_isolation(void) {
    memset(&conv, 0, sizeof(conv));
    rc = conv_db_get(conv_id, user2, &conv);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_FORBIDDEN, rc);
-   conv_free(&conv);
 
    /* user1 can still access their own conversation */
    memset(&conv, 0, sizeof(conv));
    rc = conv_db_get(conv_id, user1, &conv);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_STRING("User1 Private", conv.title);
-   conv_free(&conv);
 }
 
 /* Memory extraction verifies, from the message rows themselves, which
@@ -703,70 +694,38 @@ static void test_messages_ownership(void) {
    TEST_ASSERT_EQUAL_INT(1, own.matched);
 }
 
-/* A continuation carries its parent's compaction summary, so a private
- * parent must yield a private continuation. */
-static void test_continuation_inherits_private(void) {
-   int user_id = create_and_get_id("cont_user", "hash", false);
-
-   int64_t parent = 0, child = 0, pub_parent = 0, pub_child = 0;
-   conv_db_create(user_id, "Private parent", &parent);
-   conv_db_set_private(parent, user_id, true, NULL);
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_create_continuation(user_id, parent, "summary", &child));
-   bool is_private = false;
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_is_private(child, user_id, &is_private));
-   TEST_ASSERT_TRUE(is_private);
-
-   conv_db_create(user_id, "Public parent", &pub_parent);
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_create_continuation(user_id, pub_parent, "summary", &pub_child));
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_is_private(pub_child, user_id, &is_private));
-   TEST_ASSERT_FALSE(is_private);
-}
-
-/* Going private later reaches every continuation (their context opens with a
- * summary of the parent); going public changes only the one conversation. */
-static void test_set_private_cascades_to_continuations(void) {
+/* Going private reaches the conversation's jobs (they carry its work); a
+ * legacy conversation split from it before v67 is a conversation of its own
+ * and keeps its setting.  Going public changes only the one conversation. */
+static void test_set_private_cascades_to_jobs(void) {
    int user_id = create_and_get_id("cascade_user", "hash", false);
    int other = create_and_get_id("cascade_other", "hash", false);
 
-   int64_t root = 0, child = 0, grandchild = 0, unrelated = 0;
+   int64_t root = 0, legacy = 0, unrelated = 0;
    conv_db_create(user_id, "Root", &root);
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_create_continuation(user_id, root, "summary", &child));
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_create_continuation(user_id, child, "summary", &grandchild));
+   conv_db_create(user_id, "Root (cont.)", &legacy);
+   char sql[128];
+   snprintf(sql, sizeof(sql), "UPDATE conversations SET continued_from = %lld WHERE id = %lld",
+            (long long)root, (long long)legacy);
+   TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(s_db.db, sql, NULL, NULL, NULL));
    conv_db_create(user_id, "Unrelated", &unrelated);
    int64_t job = 0; /* a job (or research run) the root spawned while public */
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_create_job(user_id, "Job", root, "detached",
                                                              "notify", NULL, 1, NULL, &job));
 
-   int64_t chain[CONV_CHAIN_MAX];
-   int n = 0;
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_continuation_chain(root, user_id, chain, CONV_CHAIN_MAX, &n));
-   TEST_ASSERT_EQUAL_INT(3, n);
-   TEST_ASSERT_EQUAL_INT64(root, chain[0]);
-   /* Another user sees none of it. */
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS,
-                         conv_db_continuation_chain(root, other, chain, CONV_CHAIN_MAX, &n));
-   TEST_ASSERT_EQUAL_INT(0, n);
-
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_set_private(root, user_id, true, NULL));
    bool p = false;
-   conv_db_is_private(child, user_id, &p);
-   TEST_ASSERT_TRUE(p);
-   conv_db_is_private(grandchild, user_id, &p);
-   TEST_ASSERT_TRUE(p);
    conv_db_is_private(job, user_id, &p);
    TEST_ASSERT_TRUE(p);
+   conv_db_is_private(legacy, user_id, &p);
+   TEST_ASSERT_FALSE(p);
    conv_db_is_private(unrelated, user_id, &p);
    TEST_ASSERT_FALSE(p);
 
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_set_private(root, user_id, false, NULL));
    conv_db_is_private(root, user_id, &p);
    TEST_ASSERT_FALSE(p);
-   conv_db_is_private(child, user_id, &p);
+   conv_db_is_private(job, user_id, &p);
    TEST_ASSERT_TRUE(p);
 
    /* Not the owner: nothing changes. */
@@ -793,7 +752,6 @@ static void test_conversation_add_message(void) {
    rc = conv_db_get(conv_id, user_id, &conv);
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, rc);
    TEST_ASSERT_EQUAL_INT(2, conv.message_count);
-   conv_free(&conv);
 }
 
 /* E3: pin the messages.reasoning column round-trip + the canonical projection order
@@ -864,8 +822,8 @@ static void test_message_reasoning_null(void) {
 
 /* v81 messages.is_error round-trip: a role='tool' row's failure flag persists and reads back on
  * the correct column, and the neutral case reads 0.  Pins the INSERT bind (is_error at bind 8) +
- * SELECT projection (is_error at column 8) invariant against a future reader/writer of stmt_msg_add
- * — a wrong index would silently corrupt content/tool_call_id/is_error. */
+ * SELECT projection (is_error at column 8) invariant against a future reader/writer of
+ * stmt_msg_add — a wrong index would silently corrupt content/tool_call_id/is_error. */
 struct tool_err_rt_ctx {
    int count;
    char content[2][64];
@@ -1049,15 +1007,12 @@ static void test_compaction_watermark_monotonic(void) {
    memset(&conv, 0, sizeof(conv));
    conv_db_get(conv_id, user_id, &conv);
    TEST_ASSERT_EQUAL_INT64(100, conv.context_watermark_msg_id);
-   TEST_ASSERT_NULL(conv.compaction_summary); /* the node is the record */
-   conv_free(&conv);
    assert_stack_is(conv_id, 1, "summary v1");
 
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, compact(conv_id, user_id, "summary v2", 200));
    memset(&conv, 0, sizeof(conv));
    conv_db_get(conv_id, user_id, &conv);
    TEST_ASSERT_EQUAL_INT64(200, conv.context_watermark_msg_id);
-   conv_free(&conv);
    assert_stack_is(conv_id, 2, "summary v2");
 
    /* Stale rewind: 150 < 200 -> benign no-op (success), watermark + stack unchanged. */
@@ -1065,7 +1020,6 @@ static void test_compaction_watermark_monotonic(void) {
    memset(&conv, 0, sizeof(conv));
    conv_db_get(conv_id, user_id, &conv);
    TEST_ASSERT_EQUAL_INT64(200, conv.context_watermark_msg_id);
-   conv_free(&conv);
    assert_stack_is(conv_id, 2, "summary v2");
 }
 
@@ -1829,8 +1783,7 @@ int main(void) {
    RUN_TEST(test_delete_conversation_keeps_its_memories);
    RUN_TEST(test_conversation_user_isolation);
    RUN_TEST(test_messages_ownership);
-   RUN_TEST(test_continuation_inherits_private);
-   RUN_TEST(test_set_private_cascades_to_continuations);
+   RUN_TEST(test_set_private_cascades_to_jobs);
    RUN_TEST(test_conversation_add_message);
    RUN_TEST(test_message_reasoning_round_trip);
    RUN_TEST(test_message_reasoning_null);

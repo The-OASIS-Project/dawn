@@ -1876,7 +1876,7 @@ void test_its_source_made_private_removes_a_row_quoting_a_set_aside_candidate(vo
 void test_its_source_forgotten_removes_a_row_quoting_a_set_aside_candidate(void) {
    drop_a_candidate_from_b();
    const int64_t ids[1] = { s_private_conv };
-   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversations_forget(s_user, ids, 1, NULL));
+   TEST_ASSERT_EQUAL_INT(MEMORY_DB_SUCCESS, memory_db_conversation_forget(s_user, ids[0], NULL));
    TEST_ASSERT_EQUAL_INT(0, q("SELECT COUNT(*) FROM memory_consolidation_ops WHERE user_id = ?1 "
                               "AND text = ?2",
                               s_user, LISBON));

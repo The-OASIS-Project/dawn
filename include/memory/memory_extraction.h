@@ -129,9 +129,9 @@ bool memory_extraction_wait_idle(int user_id, int timeout_sec);
 /** memory_trigger_extraction(): refused for now (queued, or recovery retries it). */
 #define MEMORY_EXTRACTION_BUSY 2
 
-/** Drop the user's queued extractions of the conversations in @p ids (a forget,
+/** Drop the user's queued extraction of conversation @p conv_id (a forget,
  *  while it holds the user, so none runs again after it). */
-void memory_extraction_unqueue_conversations(int user_id, const int64_t *ids, int n);
+void memory_extraction_unqueue_conversation(int user_id, int64_t conv_id);
 
 /** Drop every queued extraction of the user (forgetting all of their memories). */
 void memory_extraction_unqueue_user(int user_id);

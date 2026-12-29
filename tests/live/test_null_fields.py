@@ -90,14 +90,6 @@ class TestNullFields(LiveTestCase):
     def test_contacts_update_null_value(self):
         self.refused("contacts_update", {"contact_id": 1, "field_type": "email", "value": None})
 
-    def test_continue_conversation_null_summary(self):
-        conv = self.client.new_conversation()
-        self.client.turn("hello there")
-        reply = self.ask("continue_conversation", {"conversation_id": conv, "summary": None},
-                         "continue_conversation_response")
-        self.assertTrue(reply.get("success"), reply)
-        self.assertEqual(reply.get("summary"), "")
-
     def test_delete_all_memories_null_confirm(self):
         self.refused("delete_all_memories", {"confirm": None})
 

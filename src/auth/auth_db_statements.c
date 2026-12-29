@@ -193,41 +193,37 @@ static const auth_db_stmt_def_t s_stmts[] = {
     * logical anchor timestamp so memory_extraction.c can resolve relative
     * temporal phrases.  Production passes time(NULL); bench passes session date. */
    { "conv_get",
-     "SELECT id, user_id, title, created_at, updated_at, message_count, is_archived, "
-     "context_tokens, context_max, continued_from, compaction_summary, "
+     "SELECT id, user_id, title, created_at, updated_at, message_count, "
+     "context_tokens, context_max, "
      "llm_type, cloud_provider, model, tools_mode, thinking_mode, is_private, origin, "
      "reasoning_effort, context_watermark_msg_id, is_pinned "
      "FROM conversations WHERE id = ?",
      &s_db.stmt_conv_get },
    { "conv_list",
-     "SELECT id, user_id, title, created_at, updated_at, message_count, is_archived, "
-     "context_tokens, context_max, continued_from, compaction_summary, is_private, origin, "
-     "is_pinned "
+     "SELECT id, user_id, title, created_at, updated_at, message_count, "
+     "context_tokens, context_max, is_private, origin, is_pinned "
      /* job_status IS NULL: hide background-job conversations from the sidebar
       * (they are surfaced via the `job` tool / the Phase-2 jobs panel). */
-     "FROM conversations WHERE user_id = ? AND (is_archived = 0 OR ? = 1) AND job_status IS NULL "
+     "FROM conversations WHERE user_id = ? AND job_status IS NULL "
      "ORDER BY is_pinned DESC, updated_at DESC LIMIT ? OFFSET ?",
      &s_db.stmt_conv_list },
 
    /* Admin-only: list all conversations across all users */
    { "conv_list_all",
      "SELECT c.id, c.user_id, c.title, c.created_at, c.updated_at, c.message_count, "
-     "c.is_archived, c.context_tokens, c.context_max, c.continued_from, "
-     "c.compaction_summary, c.is_private, c.origin, u.username, c.is_pinned "
+     "c.context_tokens, c.context_max, c.is_private, c.origin, u.username, c.is_pinned "
      "FROM conversations c LEFT JOIN users u ON c.user_id = u.id "
-     "WHERE (c.is_archived = 0 OR ? = 1) "
      "ORDER BY c.updated_at DESC LIMIT ? OFFSET ?",
      &s_db.stmt_conv_list_all },
    { "conv_search",
-     "SELECT id, user_id, title, created_at, updated_at, message_count, is_archived, "
-     "context_tokens, context_max, continued_from, compaction_summary, is_private, origin "
+     "SELECT id, user_id, title, created_at, updated_at, message_count, "
+     "context_tokens, context_max, is_private, origin "
      "FROM conversations WHERE user_id = ? AND title LIKE ? "
      "ORDER BY updated_at DESC LIMIT ? OFFSET ?",
      &s_db.stmt_conv_search },
    { "conv_search_content",
      "SELECT DISTINCT c.id, c.user_id, c.title, c.created_at, c.updated_at, "
-     "c.message_count, c.is_archived, c.context_tokens, c.context_max, "
-     "c.continued_from, c.compaction_summary, c.is_private, c.origin "
+     "c.message_count, c.context_tokens, c.context_max, c.is_private, c.origin "
      "FROM conversations c "
      "INNER JOIN messages m ON m.conversation_id = c.id "
      "WHERE c.user_id = ? AND m.content LIKE ? AND m.kind IS NULL "

@@ -274,7 +274,6 @@ static void *queued_extraction_thread(void *arg) {
    conversation_t conv;
    if (conv_db_get(e->conversation_id, e->user_id, &conv) == AUTH_DB_SUCCESS) {
       message_count = conv.message_count;
-      conv_free(&conv);
    }
    if (message_count >= 2) {
       history = memory_history_load_from_db(e->conversation_id, e->user_id, NULL);
@@ -327,9 +326,9 @@ static void queue_dispatch(void) {
    }
 }
 
-void memory_extraction_unqueue_conversations(int user_id, const int64_t *ids, int n) {
+void memory_extraction_unqueue_conversation(int user_id, int64_t conv_id) {
    pthread_mutex_lock(&s_extraction_mutex);
-   extraction_queue_drop_conversations(user_id, ids, n);
+   extraction_queue_drop_conversation(user_id, conv_id);
    pthread_mutex_unlock(&s_extraction_mutex);
 }
 

@@ -229,23 +229,20 @@ typedef struct {
 } memory_conv_learned_t;
 
 /**
- * @brief Count the memory rows learned from any of @p conv_ids
+ * @brief Count the memory rows learned from conversation @p conv_id
  *
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
  */
-int memory_db_conversations_learned_count(int user_id,
-                                          const int64_t *conv_ids,
-                                          int n_conv,
-                                          memory_conv_learned_t *out);
+int memory_db_conversation_learned_count(int user_id, int64_t conv_id, memory_conv_learned_t *out);
 
 /**
- * @brief Delete every memory row learned from any of @p conv_ids
+ * @brief Delete every memory row learned from conversation @p conv_id
  *
  * In one transaction (all or nothing):
- *  - facts learned only from these conversations (memory_fact_sources); a fact
+ *  - facts learned only from this conversation (memory_fact_sources); a fact
  *    another conversation also taught stays, pointed at that conversation;
  *  - their relations, and relations not tied to a fact whose source is here;
- *  - summaries of these conversations and preferences they last set;
+ *  - summaries of this conversation and preferences it last set;
  *  - any named entity those rows referenced that nothing references afterwards
  *    (not the user, no contact details, no other fact or relation, no alias).
  * The duplicates merged into a deleted fact go with it.  A fact it replaced
@@ -256,10 +253,7 @@ int memory_db_conversations_learned_count(int user_id,
  * @param deleted_out Rows deleted per table (may be NULL)
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE (nothing deleted)
  */
-int memory_db_conversations_forget(int user_id,
-                                   const int64_t *conv_ids,
-                                   int n_conv,
-                                   memory_conv_learned_t *deleted_out);
+int memory_db_conversation_forget(int user_id, int64_t conv_id, memory_conv_learned_t *deleted_out);
 
 #ifdef __cplusplus
 }

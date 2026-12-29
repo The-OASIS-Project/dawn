@@ -36,6 +36,21 @@
 #include "test_tmp.h"
 #include "unity.h"
 
+/* The conversation's newest summary node (highest id), or AUTH_DB_NOT_FOUND. */
+static int newest_node(int64_t conv, summary_node_t *out) {
+   sqlite3_stmt *st = NULL;
+   int64_t id = 0;
+   if (sqlite3_prepare_v2(s_db.db, "SELECT MAX(id) FROM summary_nodes WHERE conversation_id = ?",
+                          -1, &st, NULL) == SQLITE_OK) {
+      sqlite3_bind_int64(st, 1, conv);
+      if (sqlite3_step(st) == SQLITE_ROW) {
+         id = sqlite3_column_int64(st, 0);
+      }
+   }
+   sqlite3_finalize(st);
+   return id > 0 ? summary_node_get(id, out) : AUTH_DB_NOT_FOUND;
+}
+
 static char TEST_DB[TEST_TMP_PATH_MAX];
 static int alice_id = 0;
 static int bob_id = 0;
@@ -81,11 +96,11 @@ static int64_t compacted(int user, int64_t nodes[2], int64_t *watermark, int64_t
    }
    compact(conv, user, ids[0], ids[1], "old one");
    summary_node_t n;
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &n));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &n));
    nodes[0] = n.id;
    summary_node_free(&n);
    compact(conv, user, ids[2], ids[3], "old two");
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &n));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &n));
    nodes[1] = n.id;
    summary_node_free(&n);
    *watermark = ids[3];
@@ -133,7 +148,6 @@ static void test_every_summary_is_replaced_together(void) {
    conversation_t c;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, alice_id, &c));
    TEST_ASSERT_EQUAL_INT64(mark, c.context_watermark_msg_id);
-   conv_free(&c);
    /* Reasoning replayed after the old summary is left behind: the floor is
     * past every row the conversation has. */
    int64_t newest = 0;
@@ -325,7 +339,7 @@ static int64_t with_leaves(int user, int n, int64_t *ids, int64_t *nodes) {
    for (int i = 0; i < n; i++) {
       compact(conv, user, ids[2 * i], ids[2 * i + 1], "leaf");
       summary_node_t node;
-      TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &node));
+      TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &node));
       nodes[i] = node.id;
       summary_node_free(&node);
    }
@@ -336,7 +350,6 @@ static int64_t watermark_of(int64_t conv, int user) {
    conversation_t c;
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_get(conv, user, &c));
    const int64_t mark = c.context_watermark_msg_id;
-   conv_free(&c);
    return mark;
 }
 
@@ -400,7 +413,7 @@ static void test_a_condensed_stack_rebuilds_its_leaves_then_condenses(void) {
    const conv_turn_save_t save = { .compactions = &old, .n_compactions = 1 };
    TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, conv_db_save_turn(conv, alice_id, &save, NULL));
    summary_node_t latest;
-   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, summary_node_get_latest(conv, &latest));
+   TEST_ASSERT_EQUAL_INT(AUTH_DB_SUCCESS, newest_node(conv, &latest));
    const int64_t old_id = latest.id;
    summary_node_free(&latest);
 

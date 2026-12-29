@@ -120,7 +120,7 @@ Layers 1 and 2 hold whatever the model does. Layers 3 to 5 lower the odds that i
 - **Attached documents.** An uploaded document's text goes into the user's message
   (`[ATTACHED DOCUMENT: ...]`, neutralized), not a tool result, and the turn is an ordinary one.
 - **Reading another conversation.** `context_expand` reads any conversation of the user's
-  (ownership checked; a private one only into its own lineage), and a recall or memory result
+  (ownership checked; a private one only into itself), and a recall or memory result
   names the source conversation of a summary so the model can. The read is framed when that
   conversation read outside text, so the turn's memory treats it as outside text, but the turn
   stays an ordinary one: an action later in it isn't limited, as with "Outside text the user asked

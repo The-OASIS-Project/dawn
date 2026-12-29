@@ -298,15 +298,15 @@ void memory_consolidation_touched_notify(int user_id,
 
 /**
  * @brief In a forget's transaction (lock held): remove the batches (and with
- *        them their ops) of the conversations in @p ids_json (a JSON array),
- *        and the rows other batches made quoting what they taught
+ *        them their ops) of conversation @p conv_id, and the rows other
+ *        batches made quoting what it taught
  * @param touched The batches removed and the others whose rows changed,
  *                added to (may be NULL)
  * @return MEMORY_DB_SUCCESS or MEMORY_DB_FAILURE
  */
-int memory_db_consolidation_drop_conversations_locked(int user_id,
-                                                      const char *ids_json,
-                                                      memory_consolidation_touched_t *touched);
+int memory_db_consolidation_drop_conversation_locked(int user_id,
+                                                     int64_t conv_id,
+                                                     memory_consolidation_touched_t *touched);
 
 /**
  * @brief In a forget's transaction or an entity delete (lock held), after its

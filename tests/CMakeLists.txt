@@ -167,6 +167,7 @@ set(AUTH_DB_SOURCES
     ${SRC_ROOT}/src/auth/auth_db_migrations_v119.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v120.c
     ${SRC_ROOT}/src/auth/auth_db_migrations_v121.c
+    ${SRC_ROOT}/src/auth/auth_db_migrations_v122.c
     ${SRC_ROOT}/src/core/tz.c
     ${SRC_ROOT}/src/core/user_tz.c
     ${SRC_ROOT}/src/core/iso8601.c
@@ -2435,6 +2436,13 @@ dawn_add_unit_test(test_auth_db_migrations_v114
 # v121: each compacted conversation's summary stack, labelled, from its nodes.
 dawn_add_unit_test(test_auth_db_migrations_v121
    SOURCES test_auth_db_migrations_v121.c
+           ${AUTH_DB_SOURCES}
+   LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
+   LABEL   ci)
+
+# v122: a pre-v67 continuation takes the first tainted outside kind up its chain.
+dawn_add_unit_test(test_auth_db_migrations_v122
+   SOURCES test_auth_db_migrations_v122.c
            ${AUTH_DB_SOURCES}
    LIBS    dawn_common unity sqlite3 pthread m stemmer ${JSONC_LIBRARIES}
    LABEL   ci)
