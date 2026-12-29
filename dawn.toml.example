@@ -208,8 +208,12 @@
                                   # internet can make DAWN use it: prefer https or 127.0.0.1.
 # compact_soft_threshold = 0.60   # Async background compaction trigger
 # compact_hard_threshold = 0.85   # Blocking compaction trigger (safety net)
-# compact_use_session = true      # Use session's LLM for compaction. Set false to compact with a
-                                  # dedicated (cheaper) model instead of your chat model — RECOMMENDED.
+# compact_use_session = true      # Compact with the conversation's own model. On Claude's API, on a
+                                  # model that takes a per-message effort change (models.toml
+                                  # [effort_per_message]), a summary is made at low effort on the
+                                  # conversation's own request while its prompt cache is warm (a
+                                  # cache read, not a fresh prompt), else as a separate request.
+                                  # Set false to compact with the dedicated model below.
 # compact_provider = "claude"     # Dedicated compaction provider: claude/openai/gemini/openrouter/local
                                   # (used only when compact_use_session = false).
 # compact_model = "claude-haiku-5-5"  # Dedicated compaction model. RECOMMENDED: claude-haiku-5-5 —

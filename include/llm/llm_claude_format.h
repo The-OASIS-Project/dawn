@@ -63,4 +63,29 @@ json_object *convert_to_claude_format(struct json_object *openai_conversation,
                                       bool inline_tools,
                                       bool streamed);
 
+/**
+ * @brief The conversation's next request, with @p message as its next user
+ *        message: convert_to_claude_format() of @p history and that message,
+ *        as a turn's first call builds it (iteration 0, the conversation
+ *        breakpoint on its last block), not streamed
+ *
+ * On the calling thread's state: built on a turn's thread, everything before
+ * @p message reads as the turn's own requests did (a compaction's leaf on the
+ * conversation's cached prompt).
+ *
+ * @param effort When set, the reply to @p message is at this effort: an
+ *        effort-only system message (Anthropic per-message effort, beta
+ *        mid-conversation-output-config-2026-07-01) goes after everything the
+ *        conversation sent and before @p message, its own user message; the
+ *        top-level effort is unchanged, so the cached prefix still reads
+ * @return The request (caller puts), or NULL on error or when @p effort is set
+ *         and the request can't take it (its thinking isn't adaptive)
+ */
+json_object *llm_claude_next_request(struct json_object *history,
+                                     const char *message,
+                                     const char *effort,
+                                     const char *model,
+                                     const char *carrier,
+                                     bool inline_tools);
+
 #endif  // LLM_CLAUDE_FORMAT_H

@@ -41,6 +41,15 @@ struct json_object;
 char *llm_claude_content_text(struct json_object *part);
 
 /**
+ * @brief The text of a Claude response that is text alone: it ended its turn
+ *        (stop_reason "end_turn") and called no tool
+ *
+ * @return A new string (caller frees), or NULL when it was refused, called a
+ *         tool, stopped short, has no text, or on allocation failure
+ */
+char *llm_claude_text_reply(struct json_object *message);
+
+/**
  * @brief A Claude base64 image part as a data URL ("data:<type>;base64,...")
  *
  * Only an image type every provider accepts (JPEG, PNG, GIF, WebP).

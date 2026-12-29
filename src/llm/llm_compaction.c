@@ -22,12 +22,14 @@
 
 #include "llm/llm_compaction.h"
 
+#include <ctype.h>
 #include <json-c/json.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/random.h>
 #include <sys/types.h>
 
@@ -316,6 +318,137 @@ static char *made_safe(char *summary, const char *tag) {
    return summary;
 }
 
+/* A summary's tokens in the history: its text and the CONVERSATION SUMMARY
+ * framing around it (llm_history_summary_text, ~120 chars with the tag), +20
+ * for the message, at the /4 heuristic. */
+static int summary_estimate(const char *summary) {
+   return ((int)strlen(summary) + 120 + 20) / 4;
+}
+
+int llm_compaction_leaf_words(struct json_object *range) {
+   const int len = json_object_is_type(range, json_type_array)
+                       ? (int)json_object_array_length(range)
+                       : 0;
+   return llm_compaction_level_words(LLM_COMPACT_NORMAL, estimate_range(range, 0, len, false));
+}
+
+char *llm_compaction_leaf_taken(char *reply,
+                                int kept_tokens,
+                                int target_tokens,
+                                const char *tag,
+                                bool *over) {
+   *over = false;
+   char *summary = reply ? made_safe(reply, tag) : NULL;
+   if (!summary) {
+      return NULL;
+   }
+   const int total = kept_tokens + summary_estimate(summary);
+   OLOG_INFO("llm_compaction: L1 summary (cached): ~%d tokens, total ~%d (target %d)",
+             summary_estimate(summary), total, target_tokens);
+   if (total <= target_tokens || kept_tokens >= target_tokens) {
+      return summary;
+   }
+   free(summary);
+   *over = true;
+   return NULL;
+}
+
+/* How much of a message the instruction quotes. */
+#define QUOTE_WORDS 12
+
+/* The opening words of @p text into @p out: up to QUOTE_WORDS, white space
+ * as single spaces, "..." when cut ("" when none fit). */
+static void opening_words(const char *text, char *out, size_t out_len) {
+   size_t off = 0;
+   out[0] = '\0';
+   const char *p = text;
+   for (int n = 0; n < QUOTE_WORDS; n++) {
+      while (*p && isspace((unsigned char)*p)) {
+         p++;
+      }
+      const char *word = p;
+      while (*p && !isspace((unsigned char)*p)) {
+         p++;
+      }
+      const size_t len = (size_t)(p - word);
+      /* Room for a space before it and "..." after. */
+      if (len == 0 || off + len + 5 > out_len) {
+         break;
+      }
+      if (off > 0) {
+         out[off++] = ' ';
+      }
+      memcpy(out + off, word, len);
+      off += len;
+      out[off] = '\0';
+   }
+   while (*p && isspace((unsigned char)*p)) {
+      p++;
+   }
+   if (off > 0 && *p) {
+      memcpy(out + off, "...", 4);
+   }
+}
+
+/* Whether @p c continues a word: an ASCII letter or digit, or any byte of a
+ * UTF-8 sequence. */
+static bool word_byte(char c) {
+   const unsigned char u = (unsigned char)c;
+   return u >= 0x80 || isalnum(u);
+}
+
+bool llm_compaction_kept_quote(struct json_object *hist, int kept_at, char *out, size_t out_len) {
+   out[0] = '\0';
+   const int len = json_object_is_type(hist, json_type_array) ? (int)json_object_array_length(hist)
+                                                              : 0;
+   struct json_object *kept = kept_at >= 0 && kept_at < len
+                                  ? json_object_array_get_idx(hist, (size_t)kept_at)
+                                  : NULL;
+   /* The user's own words: an envelope's are someone else's, and outside text
+    * never shares a message with DAWN's. */
+   const char *words = kept && llm_history_is_question(kept) &&
+                               llm_history_kind_of(kept) == MESSAGE_KIND_NONE
+                           ? llm_history_question_text(kept)
+                           : NULL;
+   opening_words(words ? words : "", out, out_len);
+   if (!out[0]) {
+      return false;
+   }
+   /* The words without the "..." of a cut: another question that opens with
+    * them (a repeated "Thanks") would leave the model two places to stop. */
+   size_t stem = strlen(out);
+   if (stem > 3 && strcmp(out + stem - 3, "...") == 0) {
+      stem -= 3;
+   }
+   /* Compared as words: trailing punctuation off ("Yes!" is "Yes"), and a
+    * match ends where a word does (any byte not a letter or digit; a UTF-8
+    * byte counts as part of a word). */
+   while (stem > 0 && !word_byte(out[stem - 1])) {
+      stem--;
+   }
+   if (stem == 0) {
+      out[0] = '\0';
+      return false;
+   }
+   char other[LLM_COMPACTION_QUOTE_MAX];
+   for (int i = 0; i < len; i++) {
+      struct json_object *msg = json_object_array_get_idx(hist, (size_t)i);
+      const char *text = i != kept_at && llm_history_is_question(msg)
+                             ? llm_history_question_text(msg)
+                             : NULL;
+      if (!text) {
+         continue;
+      }
+      opening_words(text, other, sizeof(other));
+      if (strncasecmp(other, out, stem) == 0 && !word_byte(other[stem])) {
+         OLOG_INFO("llm_compaction: the first kept question opens as another does; not quoted");
+         out[0] = '\0';
+         return false;
+      }
+   }
+   return true;
+}
+
 char *llm_compaction_summarize(struct json_object *to_summarize,
                                const char *context,
                                int kept_tokens,
@@ -341,7 +474,7 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
    const int text_tokens = estimate_range(to_summarize, 0, len, false);
 
    char *summary = NULL;
-   llm_compaction_level_t level = LLM_COMPACT_NORMAL;
+   llm_compaction_level_t level = level_out ? *level_out : LLM_COMPACT_NORMAL;
    for (; level <= LLM_COMPACT_MAX_LEVEL; level++) {
       free(summary);
       summary = NULL;
@@ -372,10 +505,7 @@ char *llm_compaction_summarize(struct json_object *to_summarize,
          return NULL;
       }
 
-      /* Estimate includes the CONVERSATION SUMMARY framing around it
-       * (llm_history_summary_text, ~120 chars with the tag). */
-      int summary_chars = (int)strlen(summary) + 120;
-      int summary_tokens = (summary_chars + 20) / 4; /* +20 for message overhead, /4 heuristic */
+      const int summary_tokens = summary_estimate(summary);
       int estimated_total = kept_tokens + summary_tokens;
 
       OLOG_INFO("llm_compaction: L%d summary: ~%d tokens, total ~%d (target %d)", level + 1,

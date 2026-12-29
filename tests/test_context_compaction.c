@@ -436,7 +436,7 @@ static struct json_object *two_messages(void) {
 static void test_summarize_uses_a_fitting_l1(void) {
    struct json_object *h = two_messages();
    fake_summarizer_t f = { .reply = { "short summary", "bullets" } };
-   llm_compaction_level_t level = LLM_COMPACT_MAX_LEVEL;
+   llm_compaction_level_t level = LLM_COMPACT_NORMAL;
    char *s = llm_compaction_summarize(h, NULL, 0, 10000, NULL, fake_summarize, &f, NULL, &level);
    TEST_ASSERT_EQUAL_STRING("short summary", s);
    TEST_ASSERT_EQUAL_INT(LLM_COMPACT_NORMAL, level);
@@ -521,7 +521,7 @@ static void test_the_summaries_so_far_are_context(void) {
 static void test_a_kept_part_over_the_target_takes_the_first_summary(void) {
    struct json_object *h = two_messages();
    fake_summarizer_t f = { .reply = { "a summary", "bullets" } };
-   llm_compaction_level_t level = LLM_COMPACT_MAX_LEVEL;
+   llm_compaction_level_t level = LLM_COMPACT_NORMAL;
    char *s = llm_compaction_summarize(h, NULL, 20000, 10000, NULL, fake_summarize, &f, NULL,
                                       &level);
    TEST_ASSERT_EQUAL_STRING("a summary", s);
@@ -1060,6 +1060,92 @@ static void test_compaction_input_skips_a_summary_alone(void) {
 
 /* A condensed summary keeps half the words it replaces, within the L1 bounds:
  * four full leaves come out as one full summary, never a sliver. */
+/* A leaf made on the cached prompt is kept as the ladder would keep its L1:
+ * fitting the target with what is kept, or what is kept past it alone;
+ * neutralized as every summary is. */
+static void test_a_cached_leaf_is_kept_as_l1_would_be(void) {
+   bool over = true;
+   char *kept = llm_compaction_leaf_taken(strdup("Short."), 100, 1000, NULL, &over);
+   TEST_ASSERT_EQUAL_STRING("Short.", kept);
+   TEST_ASSERT_FALSE(over);
+   free(kept);
+   char *long_text = malloc(8001);
+   TEST_ASSERT_NOT_NULL(long_text);
+   memset(long_text, 'a', 8000);
+   long_text[8000] = '\0';
+   TEST_ASSERT_NULL(llm_compaction_leaf_taken(strdup(long_text), 100, 1000, NULL, &over));
+   TEST_ASSERT_TRUE(over); /* the ladder goes on from L2 */
+   char *past = llm_compaction_leaf_taken(long_text, 1000, 1000, NULL,
+                                          &over); /* the kept part is past it */
+   TEST_ASSERT_NOT_NULL(past);
+   TEST_ASSERT_FALSE(over);
+   free(past);
+   TEST_ASSERT_NULL(llm_compaction_leaf_taken(NULL, 0, 1000, NULL, &over));
+   TEST_ASSERT_FALSE(over); /* no summary at all: the ladder from L1 */
+}
+
+/* The ladder starts where it is told: after an L1 made elsewhere was too
+ * long, at L2. */
+static void test_summarize_starts_at_the_level_given(void) {
+   struct json_object *h = two_messages();
+   fake_summarizer_t f = { .reply = { "short summary", "bullets" } };
+   llm_compaction_level_t level = LLM_COMPACT_AGGRESSIVE;
+   char *s = llm_compaction_summarize(h, NULL, 0, 10000, NULL, fake_summarize, &f, NULL, &level);
+   TEST_ASSERT_EQUAL_STRING("bullets", s);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACT_AGGRESSIVE, level);
+   TEST_ASSERT_EQUAL_INT(1, f.calls);
+   free(s);
+   json_object_put(h);
+}
+
+/* The instruction names the first kept question by its opening words, the
+ * user's own only, and only when no other question opens with them. */
+static void test_the_kept_question_is_quoted_when_it_is_one_place(void) {
+   struct json_object *h = json_object_new_array();
+   json_object_array_add(h, make_msg("user", "Thanks"));
+   json_object_array_add(h, make_msg("assistant", "Any time."));
+   json_object_array_add(h, make_msg("user", "What's   the weather\nin Atlanta tomorrow?"));
+   json_object_array_add(h, make_msg("assistant", "Rain."));
+   json_object_array_add(h, make_msg("user", "Thanks"));
+   char quote[LLM_COMPACTION_QUOTE_MAX];
+   TEST_ASSERT_TRUE(llm_compaction_kept_quote(h, 2, quote, sizeof(quote)));
+   TEST_ASSERT_EQUAL_STRING("What's the weather in Atlanta tomorrow?", quote);
+   /* A repeated short question: two places it could stop. */
+   TEST_ASSERT_FALSE(llm_compaction_kept_quote(h, 4, quote, sizeof(quote)));
+   TEST_ASSERT_EQUAL_STRING("", quote);
+   TEST_ASSERT_FALSE(llm_compaction_kept_quote(h, 0, quote, sizeof(quote)));
+   /* Another that opens with the same words, any case, reads the same. */
+   json_object_array_add(h,
+                         make_msg("user", "what's the weather in Atlanta tomorrow? And Friday?"));
+   TEST_ASSERT_FALSE(llm_compaction_kept_quote(h, 2, quote, sizeof(quote)));
+   /* Punctuation doesn't hide a match: "Yes" against "Yes, please" or "Yes!". */
+   struct json_object *y = json_object_new_array();
+   json_object_array_add(y, make_msg("user", "Yes, please"));
+   json_object_array_add(y, make_msg("user", "Yes!"));
+   json_object_array_add(y, make_msg("user", "Yesterday was fine"));
+   TEST_ASSERT_FALSE(llm_compaction_kept_quote(y, 1, quote, sizeof(quote)));
+   /* ...but a longer word that starts the same isn't one. */
+   struct json_object *z = json_object_new_array();
+   json_object_array_add(z, make_msg("user", "Yesterday was fine"));
+   json_object_array_add(z, make_msg("user", "Yes"));
+   TEST_ASSERT_TRUE(llm_compaction_kept_quote(z, 1, quote, sizeof(quote)));
+   json_object_put(y);
+   json_object_put(z);
+   /* A reply is no question; past the end is none. */
+   TEST_ASSERT_FALSE(llm_compaction_kept_quote(h, 3, quote, sizeof(quote)));
+   TEST_ASSERT_FALSE(llm_compaction_kept_quote(h, 9, quote, sizeof(quote)));
+   /* A long one is cut; one that shares only its first words doesn't count. */
+   struct json_object *g = json_object_new_array();
+   json_object_array_add(g, make_msg("user", "one two three four five six seven eight nine ten "
+                                             "eleven twelve thirteen"));
+   json_object_array_add(g, make_msg("user", "one two three"));
+   TEST_ASSERT_TRUE(llm_compaction_kept_quote(g, 0, quote, sizeof(quote)));
+   TEST_ASSERT_EQUAL_STRING("one two three four five six seven eight nine ten eleven twelve...",
+                            quote);
+   json_object_put(g);
+   json_object_put(h);
+}
+
 static void test_condensed_words_keep_half(void) {
    const int full_leaf_tokens = LLM_COMPACTION_SUMMARY_WORDS_MAX * LLM_COMPACTION_CHARS_PER_WORD /
                                 4;
@@ -1112,6 +1198,9 @@ int main(void) {
    RUN_TEST(test_fanin_picks_the_oldest_at_the_lowest_depth);
    RUN_TEST(test_condense_repeats_while_over_budget);
    RUN_TEST(test_summarize_texts_is_one_normal_summary);
+   RUN_TEST(test_a_cached_leaf_is_kept_as_l1_would_be);
+   RUN_TEST(test_summarize_starts_at_the_level_given);
+   RUN_TEST(test_the_kept_question_is_quoted_when_it_is_one_place);
    RUN_TEST(test_compaction_input_skips_a_summary_alone);
    return UNITY_END();
 }

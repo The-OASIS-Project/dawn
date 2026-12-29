@@ -353,6 +353,7 @@ static void load_model_registry(void) {
    llm_capabilities_load_registry(llm_models_toml_root_for(&m, "thinking"));
    llm_capabilities_load_mid_system(llm_models_toml_root_for(&m, "mid_system"));
    llm_capabilities_load_inline_tools(llm_models_toml_root_for(&m, "inline_tools"));
+   llm_capabilities_load_effort_per_message(llm_models_toml_root_for(&m, "effort_per_message"));
    llm_capabilities_load_image_limits(llm_models_toml_root_for(&m, "max_request_images"));
    llm_model_retire_load(llm_models_toml_root_for(&m, "retired"));
    warn_retired_models();

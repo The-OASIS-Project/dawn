@@ -64,6 +64,7 @@
 #include "image_store.h"
 #include "llm/llm_claude_format.h"
 #include "llm/llm_compaction.h"
+#include "llm/llm_compaction_cached.h"
 #include "llm/llm_context.h"
 #include "llm/llm_history_kind.h"
 #include "llm/llm_history_rows.h"
@@ -211,6 +212,11 @@ static void run_tool_exchange(struct json_object *history, const script_t *sc) {
    free(results);
 }
 
+/* No compaction at a turn's end here (llm_interface.c). */
+void llm_turn_compaction_run(struct json_object *conversation_history,
+                             const llm_resolved_config_t *config) {
+   (void)conversation_history, (void)config;
+}
 char *llm_chat_completion_streaming_with_config(struct json_object *conversation_history,
                                                 const char *input_text,
                                                 llm_text_chunk_callback chunk_callback,
@@ -654,6 +660,33 @@ char *llm_context_summarize(struct json_object *to_summarize,
    (void)config, (void)cancel;
    *level_out = LLM_COMPACT_NORMAL;
    return s_summary ? strdup(s_summary) : NULL;
+}
+/* No leaf on a cached prompt here (llm_compaction_cached.c). */
+bool llm_compaction_cached_applies(const session_llm_config_t *config) {
+   (void)config;
+   return false;
+}
+bool llm_compaction_cached_request(session_t *session,
+                                   struct json_object *hist,
+                                   int kept_at,
+                                   struct json_object *range,
+                                   const session_llm_config_t *config,
+                                   bool on_turn,
+                                   llm_claude_prebuilt_t *out) {
+   (void)session, (void)hist, (void)kept_at, (void)range, (void)config, (void)on_turn;
+   memset(out, 0, sizeof(*out));
+   return false;
+}
+char *llm_compaction_cached_summary(const llm_claude_prebuilt_t *request,
+                                    int kept_tokens,
+                                    int window_tokens,
+                                    const llm_compaction_calibration_t *cal,
+                                    const char *tag,
+                                    const session_llm_config_t *config,
+                                    bool *over) {
+   (void)request, (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag, (void)config;
+   *over = false;
+   return NULL;
 }
 char *llm_context_condense(struct json_object *texts,
                            const char *context,

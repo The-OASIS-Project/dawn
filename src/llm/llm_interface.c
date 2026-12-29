@@ -1106,6 +1106,36 @@ typedef struct {
    int error;               /* out: llm_last_error() as the loop returned */
 } turn_run_t;
 
+/* The compaction the calling thread's last turn called for at its end, run
+ * once its reply is out (llm_turn_compaction_run). */
+static __thread struct {
+   bool due;
+   uint32_t session_id;
+   llm_type_t type;
+   cloud_provider_t provider;
+   char model[LLM_MODEL_NAME_MAX];
+} t_compaction_due;
+
+void llm_turn_compaction_run(struct json_object *conversation_history,
+                             const llm_resolved_config_t *config) {
+   if (!t_compaction_due.due) {
+      return;
+   }
+   t_compaction_due.due = false;
+   session_t *session = session_get(t_compaction_due.session_id);
+   if (!session) {
+      return;
+   }
+   /* The turn's state, as its tool loop ran (a summary on its cached prompt
+    * is built here, on the turn's thread). */
+   llm_tools_set_current_config(config);
+   session_compaction_trigger(session, conversation_history, t_compaction_due.type,
+                              t_compaction_due.provider,
+                              t_compaction_due.model[0] ? t_compaction_due.model : NULL);
+   llm_tools_set_current_config(NULL);
+   session_release(session);
+}
+
 /* One turn's tool loop on @p config (resolved). */
 static char *run_tool_loop(struct json_object *conversation_history,
                            const char *input_text,
@@ -1179,18 +1209,18 @@ static char *run_tool_loop(struct json_object *conversation_history,
    run->error = llm_last_error();
 
    /* The turn ended: a history nearing its window is summarized ahead, applied
-    * at the next turn's seam (session_compaction.h).  Not after a turn the local
-    * LLM answered for a cloud conversation (it would be sized to the local window),
-    * nor after a cloud call that couldn't be made (its summary would go nowhere). */
-   if (loop_params.has_session && !run->skip_compaction &&
-       (response || !llm_error_is_transient(run->error))) {
-      session_t *trigger_session = session_get(loop_params.session_id);
-      if (trigger_session) {
-         session_compaction_trigger(trigger_session, loop_params.conversation_history,
-                                    loop_params.llm_type, loop_params.cloud_provider,
-                                    loop_params.model);
-         session_release(trigger_session);
-      }
+    * at the next turn's seam (session_compaction.h), once the reply is out
+    * (llm_turn_compaction_run).  Not after a turn the local LLM answered for a
+    * cloud conversation (it would be sized to the local window), nor after a
+    * cloud call that couldn't be made (its summary would go nowhere). */
+   t_compaction_due.due = loop_params.has_session && !run->skip_compaction &&
+                          (response || !llm_error_is_transient(run->error));
+   if (t_compaction_due.due) {
+      t_compaction_due.session_id = loop_params.session_id;
+      t_compaction_due.type = loop_params.llm_type;
+      t_compaction_due.provider = loop_params.cloud_provider;
+      snprintf(t_compaction_due.model, sizeof(t_compaction_due.model), "%s",
+               loop_params.model ? loop_params.model : "");
    }
 
    // Clear thread-local config
@@ -1283,6 +1313,7 @@ char *llm_chat_completion_streaming_with_config(struct json_object *conversation
    llm_set_last_error(LLM_ERR_NONE); /* see contract on llm_chat_completion_with_config */
    // Clear any previous interrupt flag from cancelled requests
    llm_clear_interrupt();
+   t_compaction_due.due = false; /* an earlier turn's, never run */
 
    if (!config) {
       llm_set_last_error(LLM_ERR_NOT_SELECTED); /* nothing to send it to */
@@ -1396,6 +1427,9 @@ char *llm_chat_completion_streaming_tts_with_config(struct json_object *conversa
 
    // Flush any remaining sentence
    sentence_buffer_flush(ctx.sentence_buffer);
+   /* Then the compaction the turn's end called for: the last sentence isn't
+    * held behind its build. */
+   llm_turn_compaction_run(conversation_history, config);
 
    // Cleanup
    sentence_buffer_free(ctx.sentence_buffer);

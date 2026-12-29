@@ -53,8 +53,9 @@ dawn_config_t g_config;
 const char *llm_get_default_claude_model(void) {
    return MID_SYSTEM_MODEL;
 }
+static const char *s_thinking_mode = "adaptive";
 const char *llm_get_current_thinking_mode(void) {
-   return "adaptive";
+   return s_thinking_mode;
 }
 const char *llm_get_current_reasoning_effort(void) {
    return "medium";
@@ -538,6 +539,124 @@ static void test_openai_folds_a_tool_change(void) {
    json_object_put(h);
 }
 
+/* A compaction's leaf on the conversation's cached prompt: the conversation's
+ * next request with the instruction as its next message.  Byte for byte, it
+ * is what the next turn would send with that message, and up to and
+ * including the last turn's breakpoint, what that turn sent (the breakpoint
+ * moves on to the instruction); its tools, system, thinking and effort are
+ * the turn's. */
+static void test_a_cached_summary_request_is_the_next_request(void) {
+   s_tools_on = true;
+   const char *reply = "{\"role\":\"assistant\",\"content\":\"Nothing yet.\"}";
+   const char *instruction = "Summarize the conversation above.";
+   const char *last[] = { TOOLED_PREFIX, QUESTION, DIRECTIVE, ANSWER, NEXT };
+   const char *after[] = { TOOLED_PREFIX, QUESTION, DIRECTIVE, ANSWER, NEXT, reply };
+   struct json_object *h_last = history(last, 5);
+   struct json_object *h_after = history(after, 6);
+   char next_turn[256];
+   snprintf(next_turn, sizeof(next_turn), "{\"role\":\"user\",\"content\":\"%s\"}", instruction);
+   struct json_object *h_next = history(after, 6);
+   json_object_array_add(h_next, parse(next_turn));
+
+   struct json_object *sent = render_tools(h_last, true); /* the last turn's call */
+   struct json_object *turn = render_tools(h_next, true); /* the next turn's */
+   struct json_object *cached = llm_claude_next_request(h_after, instruction, NULL,
+                                                        MID_SYSTEM_MODEL, CARRIER, true);
+   TEST_ASSERT_NOT_NULL(cached);
+
+   /* The next turn's request, but for max_tokens (it streams) and stream. */
+   json_object_object_del(turn, "max_tokens");
+   json_object_object_del(cached, "max_tokens");
+   TEST_ASSERT_EQUAL_STRING(str(turn), str(cached));
+
+   /* What the last turn sent, through its breakpoint. */
+   const char *keys[] = { "tools", "system", "thinking", "output_config" };
+   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+      TEST_ASSERT_EQUAL_STRING(str(field(sent, keys[i])), str(field(cached, keys[i])));
+   }
+   TEST_ASSERT_FALSE(json_object_object_get_ex(cached, "tool_choice", NULL));
+   struct json_object *a = field(sent, "messages");
+   struct json_object *b = field(cached, "messages");
+   const size_t k = json_object_array_length(a);
+   TEST_ASSERT_EQUAL_INT((int)k + 2, (int)json_object_array_length(b));
+   struct json_object *mark = json_object_array_get_idx(a, k - 1);
+   TEST_ASSERT_NOT_NULL(strstr(str(mark), "\"cache_control\""));
+   drop_breakpoints(mark);
+   for (size_t i = 0; i < k; i++) {
+      TEST_ASSERT_EQUAL_STRING(str(json_object_array_get_idx(a, i)),
+                               str(json_object_array_get_idx(b, i)));
+   }
+   /* Then the reply, and the instruction carrying the one conversation breakpoint. */
+   TEST_ASSERT_EQUAL_STRING("{\"role\":\"assistant\",\"content\":\"Nothing yet.\"}",
+                            str(json_object_array_get_idx(b, k)));
+   TEST_ASSERT_EQUAL_STRING("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":"
+                            "\"Summarize the conversation above.\",\"cache_control\":{\"type\":"
+                            "\"ephemeral\"}}]}",
+                            str(json_object_array_get_idx(b, k + 1)));
+   const char *wire = str(b);
+   TEST_ASSERT_NULL(strstr(strstr(wire, "cache_control") + 1, "cache_control"));
+   /* The history is left as it was. */
+   TEST_ASSERT_EQUAL_INT(6, (int)json_object_array_length(h_after));
+   json_object_put(sent);
+   json_object_put(turn);
+   json_object_put(cached);
+   json_object_put(h_last);
+   json_object_put(h_after);
+   json_object_put(h_next);
+   s_tools_on = false;
+}
+
+/* At another effort: an effort-only system message after everything the
+ * conversation sent, then the instruction as its own user message (split off
+ * the turn it would join), the top-level effort as it was.  A request whose
+ * thinking isn't adaptive can't change its effort: none is built. */
+static void test_a_cached_summary_request_lowers_its_effort(void) {
+   const char *instruction = "Summarize the conversation above.";
+   const char *after[] = { QUESTION, ANSWER, NEXT };
+   struct json_object *h = history(after, 3); /* ends on the user's question */
+   struct json_object *plain = llm_claude_next_request(h, instruction, NULL, MID_SYSTEM_MODEL,
+                                                       CARRIER, false);
+   struct json_object *low = llm_claude_next_request(h, instruction, "low", MID_SYSTEM_MODEL,
+                                                     CARRIER, false);
+   TEST_ASSERT_NOT_NULL(plain);
+   TEST_ASSERT_NOT_NULL(low);
+   TEST_ASSERT_EQUAL_STRING(str(field(plain, "output_config")), str(field(low, "output_config")));
+   TEST_ASSERT_EQUAL_STRING(str(field(plain, "thinking")), str(field(low, "thinking")));
+   struct json_object *a = field(plain, "messages");
+   struct json_object *b = field(low, "messages");
+   const size_t k = json_object_array_length(a);
+   TEST_ASSERT_EQUAL_INT((int)k + 2, (int)json_object_array_length(b));
+   /* The question and the instruction were one user turn; the question reads
+    * as the conversation sent it (no breakpoint), the instruction follows. */
+   struct json_object *joined = json_object_array_get_idx(a, k - 1);
+   struct json_object *blocks = field(joined, "content");
+   const size_t nb = json_object_array_length(blocks);
+   TEST_ASSERT_TRUE(nb > 1);
+   for (size_t i = 0; i + 1 < k; i++) {
+      TEST_ASSERT_EQUAL_STRING(str(json_object_array_get_idx(a, i)),
+                               str(json_object_array_get_idx(b, i)));
+   }
+   struct json_object *question = json_object_array_get_idx(b, k - 1);
+   TEST_ASSERT_EQUAL_INT((int)nb - 1, (int)json_object_array_length(field(question, "content")));
+   TEST_ASSERT_NULL(strstr(str(question), "cache_control"));
+   TEST_ASSERT_EQUAL_STRING("{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":"
+                            "\"low\"}}",
+                            str(json_object_array_get_idx(b, k)));
+   TEST_ASSERT_EQUAL_STRING("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":"
+                            "\"Summarize the conversation above.\",\"cache_control\":{\"type\":"
+                            "\"ephemeral\"}}]}",
+                            str(json_object_array_get_idx(b, k + 1)));
+   json_object_put(plain);
+   json_object_put(low);
+
+   s_thinking_mode = "disabled";
+   struct json_object *off = llm_claude_next_request(h, instruction, "low", "claude-haiku-5-5",
+                                                     CARRIER, false);
+   s_thinking_mode = "adaptive";
+   TEST_ASSERT_NULL(off);
+   json_object_put(h);
+}
+
 /* ---- A tool's images (a camera capture), per provider ---- */
 
 #define PNG_DATA "iVBORw0KGgoAAAANSUhEUgAAAAE="
@@ -864,6 +983,8 @@ int main(void) {
    RUN_TEST(test_claude_sends_a_tool_change_in_place);
    RUN_TEST(test_claude_folds_a_tool_change_elsewhere);
    RUN_TEST(test_openai_folds_a_tool_change);
+   RUN_TEST(test_a_cached_summary_request_is_the_next_request);
+   RUN_TEST(test_a_cached_summary_request_lowers_its_effort);
    RUN_TEST(test_tool_image_in_its_result_and_stays_put);
    RUN_TEST(test_second_capture_leaves_the_first);
    RUN_TEST(test_chat_image_message_follows_all_tool_messages);

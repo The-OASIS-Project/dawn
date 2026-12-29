@@ -607,7 +607,8 @@ char *llm_chat_completion_with_config(struct json_object *conversation_history,
  * @brief Chat completion with explicit configuration (streaming)
  *
  * Streams the reply to @p chunk_callback; runs the tool loop.  A NULL config is
- * refused.
+ * refused.  A compaction the turn's end calls for waits for the caller's
+ * llm_turn_compaction_run(), once the reply is out.
  *
  * @param conversation_history JSON array of conversation messages (OpenAI format)
  * @param input_text User's input text
@@ -623,10 +624,27 @@ char *llm_chat_completion_streaming_with_config(struct json_object *conversation
                                                 const llm_resolved_config_t *config);
 
 /**
+ * @brief After a turn's reply is out (its last sentence flushed, its stream
+ *        ended): start the compaction its end called for
+ *        (session_compaction_trigger), on the turn's thread in its state
+ *
+ * A turn's end may summarize ahead, and on Claude build the summary's request
+ * on the turn's own state (llm_compaction_cached.h): done after the reply so
+ * the user never waits on it.  Nothing when the calling thread's last turn
+ * called for none; the next turn's call forgets one never run.
+ *
+ * @param conversation_history The history the turn ran on
+ * @param config The configuration it ran on
+ */
+void llm_turn_compaction_run(struct json_object *conversation_history,
+                             const llm_resolved_config_t *config);
+
+/**
  * @brief Chat completion with explicit configuration (streaming TTS)
  *
  * As llm_chat_completion_streaming_with_config(), with the reply buffered into
- * whole sentences for TTS.
+ * whole sentences for TTS, and the turn's compaction run after the last one
+ * (llm_turn_compaction_run).
  *
  * @param conversation_history JSON array of conversation messages (OpenAI format)
  * @param input_text User's input text

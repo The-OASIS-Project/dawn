@@ -188,10 +188,12 @@ static void free_rows(caps_row_t **arr) {
 }
 
 /* Anthropic model-id prefixes that take a mid-conversation system message
- * (models.toml [mid_system]), and those that take a tool defined in one
- * ([inline_tools]); NULL-terminated, loaded once, read-only after. */
+ * (models.toml [mid_system]), those that take a tool defined in one
+ * ([inline_tools]), and those that take an effort change in one
+ * ([effort_per_message]); NULL-terminated, loaded once, read-only after. */
 static char **s_mid_system;
 static char **s_inline_tools;
+static char **s_effort_per_message;
 
 static void free_thinking_rows(void) {
    free_rows(&s_anthropic_rows);
@@ -210,6 +212,7 @@ static void free_prefixes(char ***list) {
 static void free_mid_system(void) {
    free_prefixes(&s_mid_system);
    free_prefixes(&s_inline_tools);
+   free_prefixes(&s_effort_per_message);
 }
 
 /* models.toml [<table>] anthropic = [prefix, ...] into @p out. */
@@ -270,6 +273,14 @@ void llm_capabilities_load_inline_tools(struct toml_table_t *root) {
 
 bool llm_model_inline_tools(const char *model) {
    return has_prefix(s_inline_tools, model);
+}
+
+void llm_capabilities_load_effort_per_message(struct toml_table_t *root) {
+   load_prefixes(root, "effort_per_message", &s_effort_per_message);
+}
+
+bool llm_model_effort_per_message(const char *model) {
+   return has_prefix(s_effort_per_message, model);
 }
 
 /* models.toml [max_request_images]: one row per vendor key.  Loaded once,

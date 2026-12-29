@@ -47,6 +47,7 @@
 #include "core/session_prefix.h"
 #include "dawn_error.h"
 #include "llm/llm_compaction.h"
+#include "llm/llm_compaction_cached.h"
 #include "llm/llm_context.h"
 #include "llm/llm_context_text.h"
 #include "llm/llm_history_kind.h"
@@ -68,6 +69,52 @@ static char s_context[16384];                           /* the summaries it was 
 static uint32_t s_usage_session = LLM_USAGE_NO_SESSION; /* whose tokens the call books */
 static uint32_t s_summary_usage_session;                /* ... while summarizing */
 static int s_noted_tokens = -1;                         /* the tracked count after a compaction */
+static int s_summarize_calls;                           /* llm_context_summarize calls */
+/* The leaf on the conversation's cached prompt (llm_compaction_cached.c). */
+static bool s_cached_warm;         /* its request is built (the cache is warm) */
+static const char *s_cached_reply; /* what it gives (NULL: no summary) */
+static int s_cached_builds;
+static int s_cached_sends;
+static bool s_cached_on_turn;
+static char s_cached_model[LLM_MODEL_NAME_MAX];
+static cloud_provider_t s_provider = CLOUD_PROVIDER_CLAUDE; /* the session's model's */
+static bool s_cached_over; /* its summary is too long (the ladder goes on from L2) */
+static int s_start_level;  /* the level llm_context_summarize was asked to start at */
+/* As llm_compaction_cached.c's, for the settings this test changes. */
+bool llm_compaction_cached_applies(const session_llm_config_t *config) {
+   (void)config;
+   return g_config.llm.compact_use_session && s_provider == CLOUD_PROVIDER_CLAUDE;
+}
+bool llm_compaction_cached_request(session_t *session,
+                                   struct json_object *hist,
+                                   int kept_at,
+                                   struct json_object *range,
+                                   const session_llm_config_t *config,
+                                   bool on_turn,
+                                   llm_claude_prebuilt_t *out) {
+   (void)session, (void)range;
+   memset(out, 0, sizeof(*out));
+   s_cached_builds++;
+   s_cached_on_turn = on_turn;
+   snprintf(s_cached_model, sizeof(s_cached_model), "%s", config->model);
+   /* What the instruction quotes: the first kept question. */
+   TEST_ASSERT_TRUE(llm_history_is_question(json_object_array_get_idx(hist, (size_t)kept_at)));
+   out->body = s_cached_warm ? strdup("{}") : NULL;
+   return out->body != NULL;
+}
+char *llm_compaction_cached_summary(const llm_claude_prebuilt_t *request,
+                                    int kept_tokens,
+                                    int window_tokens,
+                                    const llm_compaction_calibration_t *cal,
+                                    const char *tag,
+                                    const session_llm_config_t *config,
+                                    bool *over) {
+   (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag, (void)config;
+   TEST_ASSERT_NOT_NULL(request->body);
+   s_cached_sends++;
+   *over = s_cached_over;
+   return s_cached_reply && !s_cached_over ? llm_context_neutralize(s_cached_reply) : NULL;
+}
 int llm_context_estimate_tokens(struct json_object *history) {
    return llm_compaction_estimate_range(history, 0, (int)json_object_array_length(history));
 }
@@ -101,6 +148,8 @@ char *llm_context_summarize(struct json_object *to_summarize,
                             const atomic_bool *cancel,
                             llm_compaction_level_t *level_out) {
    (void)kept_tokens, (void)window_tokens, (void)cal, (void)tag, (void)config, (void)cancel;
+   s_summarize_calls++;
+   s_start_level = (int)*level_out;
    snprintf(s_summarized, sizeof(s_summarized), "%s",
             json_object_to_json_string_ext(to_summarize, JSON_C_TO_STRING_PLAIN));
    snprintf(s_context, sizeof(s_context), "%s", context ? context : "");
@@ -135,7 +184,7 @@ int llm_resolve_config(const session_llm_config_t *session_config,
    (void)session_config;
    memset(resolved, 0, sizeof(*resolved));
    resolved->type = LLM_CLOUD;
-   resolved->cloud_provider = CLOUD_PROVIDER_CLAUDE;
+   resolved->cloud_provider = s_provider;
    resolved->model = "m";
    return 0;
 }
@@ -318,6 +367,16 @@ void setUp(void) {
    s_summary = NULL;
    s_summarized[0] = '\0';
    s_noted_tokens = -1;
+   s_summarize_calls = 0;
+   s_cached_warm = false;
+   s_cached_reply = NULL;
+   s_cached_builds = 0;
+   s_cached_sends = 0;
+   s_cached_model[0] = '\0';
+   s_provider = CLOUD_PROVIDER_CLAUDE;
+   s_cached_over = false;
+   s_start_level = -1;
+   g_config.llm.compact_use_session = false;
    s_rewritten = 0;
    s_compaction_notices = 0;
    s_panel_n = -1;
@@ -2487,6 +2546,110 @@ static void test_a_switch_summarizes_again(void) {
    db_close();
 }
 
+/* A summary ready (or none) is dropped, for the next compaction to start. */
+static void drop_ready(void) {
+   pthread_mutex_lock(&s->history_mutex);
+   session_compaction_drop_locked(s);
+   pthread_mutex_unlock(&s->history_mutex);
+}
+
+/* On Claude with compact_use_session, a leaf is made on the conversation's own
+ * request while its cache is warm, built on the turn's thread: at a turn's end
+ * in its tool loop's state, at its seam in the config it runs on.  Cold, or
+ * when that gives no summary, it is made the usual way; another provider, or
+ * a dedicated compaction model, never builds one. */
+static void test_a_leaf_on_the_cached_prompt(void) {
+   const int64_t conv = db_open_conv();
+   for (int i = 0; i < 4; i++) {
+      char q[8], a[8];
+      snprintf(q, sizeof(q), "Q%d", i);
+      snprintf(a, sizeof(a), "A%d", i);
+      run_turn(conv, q, a, "P");
+   }
+   add("user", "Qn");
+   save_question(conv, count() - 1);
+   g_config.llm.compact_use_session = true;
+   s_over = true;
+   s_summary = "Made apart.";
+
+   /* Warm, at a turn's end: the cached prompt's summary. */
+   s_cached_warm = true;
+   s_cached_reply = "On the cached prompt.";
+   compact_ahead();
+   TEST_ASSERT_EQUAL_INT(1, s_cached_builds);
+   TEST_ASSERT_TRUE(s_cached_on_turn);
+   TEST_ASSERT_EQUAL_INT(1, s_cached_sends);
+   TEST_ASSERT_EQUAL_INT(0, s_summarize_calls);
+   TEST_ASSERT_NOT_NULL(strstr(s->compaction.summary, "]\nOn the cached prompt."));
+   drop_ready();
+
+   /* Warm at a seam, no summary from it (a tool call, a refusal, ...): made apart. */
+   s_cached_reply = NULL;
+   session_compaction_prepare(s, 0);
+   TEST_ASSERT_EQUAL_INT(2, s_cached_builds);
+   TEST_ASSERT_FALSE(s_cached_on_turn);
+   TEST_ASSERT_EQUAL_INT(2, s_cached_sends);
+   TEST_ASSERT_EQUAL_INT(1, s_summarize_calls);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACT_NORMAL, s_start_level);
+   TEST_ASSERT_NOT_NULL(strstr(s->compaction.summary, "]\nMade apart."));
+   drop_ready();
+
+   /* Its L1 too long: made apart from L2, not L1 again. */
+   s_cached_reply = "Too long.";
+   s_cached_over = true;
+   session_compaction_prepare(s, 0);
+   TEST_ASSERT_EQUAL_INT(3, s_cached_sends);
+   TEST_ASSERT_EQUAL_INT(2, s_summarize_calls);
+   TEST_ASSERT_EQUAL_INT(LLM_COMPACT_AGGRESSIVE, s_start_level);
+   drop_ready();
+   s_cached_over = false;
+   s_cached_reply = NULL;
+
+   /* Cold: nothing is sent on it. */
+   s_cached_warm = false;
+   session_compaction_prepare(s, 0);
+   TEST_ASSERT_EQUAL_INT(4, s_cached_builds);
+   TEST_ASSERT_EQUAL_INT(3, s_cached_sends);
+   TEST_ASSERT_EQUAL_INT(3, s_summarize_calls);
+   drop_ready();
+
+   /* A dedicated compaction model, or another provider: never built. */
+   s_cached_warm = true;
+   g_config.llm.compact_use_session = false;
+   session_compaction_prepare(s, 0);
+   drop_ready();
+   g_config.llm.compact_use_session = true;
+   s_provider = CLOUD_PROVIDER_OPENAI;
+   session_compaction_prepare(s, 0);
+   TEST_ASSERT_EQUAL_INT(4, s_cached_builds);
+   TEST_ASSERT_EQUAL_INT(5, s_summarize_calls);
+   db_close();
+}
+
+/* A turn after a switch summarizes on the prompt of the model switched from. */
+static void test_a_switch_builds_with_the_old_model(void) {
+   const int64_t conv = db_open_conv();
+   for (int i = 0; i < 4; i++) {
+      char q[8], a[8];
+      snprintf(q, sizeof(q), "Q%d", i);
+      snprintf(a, sizeof(a), "A%d", i);
+      run_turn(conv, q, a, "P");
+   }
+   add("user", "Qn");
+   save_question(conv, count() - 1);
+   g_config.llm.compact_use_session = true;
+   s_over = true;
+   s_cached_warm = true;
+   s_cached_reply = "On the old model's prompt.";
+   session_llm_config_t from = { .type = LLM_CLOUD, .cloud_provider = CLOUD_PROVIDER_CLAUDE };
+   snprintf(from.model, sizeof(from.model), "%s", "old-model");
+   session_compaction_note_switch(s, &from);
+   session_compaction_prepare(s, 0);
+   TEST_ASSERT_EQUAL_STRING("old-model", s_cached_model);
+   TEST_ASSERT_NOT_NULL(strstr(s->compaction.summary, "]\nOn the old model's prompt."));
+   db_close();
+}
+
 /* ---- a conversation's tools, by value (prefix_tools.h) ---- */
 
 static composed_prompt_t tooled(const char *defs, bool inline_tools) {
@@ -3161,6 +3324,8 @@ int main(void) {
    RUN_TEST(test_a_summary_follows_its_history_when_frozen);
    RUN_TEST(test_a_closed_or_reset_session_keeps_no_summary);
    RUN_TEST(test_a_switch_summarizes_again);
+   RUN_TEST(test_a_leaf_on_the_cached_prompt);
+   RUN_TEST(test_a_switch_builds_with_the_old_model);
    RUN_TEST(test_a_stopped_turn_stops_waiting);
    RUN_TEST(test_a_tool_added_after_freeze_goes_in_place);
    RUN_TEST(test_a_tool_added_elsewhere_folds_with_a_boundary);

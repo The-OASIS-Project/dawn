@@ -27,14 +27,6 @@
 
 #include "llm/llm_cache_monitor.h"
 
-/** A request's cacheable prefix, hashed by part so a change can be named. */
-typedef struct {
-   uint32_t tools;    /**< The tools JSON and tool_choice (0 = neither) */
-   uint32_t system;   /**< The stable system text */
-   uint32_t model;    /**< The model name */
-   uint32_t thinking; /**< The thinking / effort settings */
-   bool has_images;   /**< Any message carries an image */
-} llm_cache_prefix_t;
 
 /**
  * @brief The tokens a conversation call should find cached, then remember it
@@ -55,6 +47,16 @@ int llm_cache_monitor_expected_read_at(uint32_t session_id,
                                        uint64_t now,
                                        uint64_t *gap_ms,
                                        llm_cache_state_t *state);
+
+/**
+ * @brief llm_cache_monitor_warm() at @p now, for a request whose prefix is
+ *        @p prefix (NULL: by its time alone), on a cache that lives @p ttl_ms
+ */
+bool llm_cache_monitor_warm_at(uint32_t session_id,
+                               int64_t conversation_id,
+                               const llm_cache_prefix_t *prefix,
+                               int ttl_ms,
+                               uint64_t now);
 
 /**
  * @brief A warm call that read less than it should: under WARM_MISS_RATIO of

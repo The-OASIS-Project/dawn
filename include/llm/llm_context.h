@@ -350,7 +350,8 @@ int llm_context_request_tokens(uint32_t session_id,
  * @param tag The conversation's tag (masked in the summary)
  * @param config The summarizer's model (its session's settings, resolved)
  * @param cancel Set when it is no longer wanted (NULL: never)
- * @param level_out The level used
+ * @param level_out In: the level to start at; out: the level used
+ *        (llm_compaction_summarize)
  * @return The summary (heap), or NULL
  */
 char *llm_context_summarize(struct json_object *to_summarize,

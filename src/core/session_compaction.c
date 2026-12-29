@@ -36,6 +36,7 @@
 #include "core/session_prefix.h"
 #include "core/user_tz.h"
 #include "llm/llm_compaction.h"
+#include "llm/llm_compaction_cached.h"
 #include "llm/llm_compaction_range.h"
 #include "llm/llm_context.h"
 #include "llm/llm_history_kind.h"
@@ -155,6 +156,8 @@ typedef struct {
    int64_t kept_first_id;
    llm_condensed_t *condensed; /* the stack condensed with the summary */
    int n_condensed;
+   int kept_at;                  /* the first kept message, in the history planned from */
+   llm_claude_prebuilt_t cached; /* the leaf's request on the conversation's cached prompt */
 } compaction_run_t;
 
 static void run_free(compaction_run_t *run) {
@@ -167,6 +170,7 @@ static void run_free(compaction_run_t *run) {
       free(run->stack);
       json_object_put(run->tail_calls);
       llm_condensed_free(run->condensed, run->n_condensed);
+      free(run->cached.body);
       free(run);
    }
 }
@@ -380,6 +384,7 @@ static bool plan_locked(session_t *session, struct json_object *hist, compaction
    }
    const int stack_tokens = context ? (int)((strlen(context) + 20) / 4) : 0;
    run->input = input;
+   run->kept_at = end;
    run->context = context;
    if (!session_saved_whole(session)) {
       run->tail_calls = llm_compaction_tail_call_ids(hist, start, end);
@@ -550,12 +555,25 @@ static char *summarize(const session_t *session,
                        const atomic_bool *cancel,
                        int *level_out) {
    llm_compaction_level_t level = LLM_COMPACT_NORMAL;
+   const char *tag = run->tag[0] ? run->tag : NULL;
    /* The summary's tokens are this session's, though it runs on none. */
    const uint32_t usage_prev = llm_context_set_usage_session(session->session_id);
-   char *summary = llm_context_summarize(run->input, run->context, run->kept_tokens,
-                                         run->window_tokens, &run->cal,
-                                         run->tag[0] ? run->tag : NULL, &run->config, cancel,
-                                         &level);
+   /* L1 on the conversation's cached prompt when its request was built; when
+    * that gives none, the usual way (and its ladder, from L2 when the L1 it
+    * gave was too long). */
+   bool over = false;
+   char *summary = run->cached.body ? llm_compaction_cached_summary(&run->cached, run->kept_tokens,
+                                                                    run->window_tokens, &run->cal,
+                                                                    tag, &run->config, &over)
+                                    : NULL;
+   if (over) {
+      level = LLM_COMPACT_AGGRESSIVE;
+   }
+   if (!summary && !(cancel && atomic_load(cancel))) {
+      summary = llm_context_summarize(run->input, run->context, run->kept_tokens,
+                                      run->window_tokens, &run->cal, tag, &run->config, cancel,
+                                      &level);
+   }
    llm_context_set_usage_session(usage_prev);
    *level_out = (int)level;
    return summary;
@@ -600,6 +618,21 @@ static void finish(session_t *session,
       c->last_at = time(NULL);
    }
    pthread_mutex_unlock(&session->history_mutex);
+}
+
+/* On the turn's thread, no lock held (the builder takes the settings' and the
+ * tools' locks, as the turn's own requests do; the history doesn't change
+ * under the turn's thread): the leaf's request on the conversation's cached
+ * prompt, built from @p hist, the history planned from (none when it can't
+ * be made there).  @p on_turn: the thread is in the turn's state (at its end). */
+static void cached_build(session_t *session,
+                         struct json_object *hist,
+                         compaction_run_t *run,
+                         bool on_turn) {
+   if (llm_compaction_cached_applies(&run->config)) {
+      (void)llm_compaction_cached_request(session, hist, run->kept_at, run->input, &run->config,
+                                          on_turn, &run->cached);
+   }
 }
 
 static void *worker(void *arg) {
@@ -711,7 +744,14 @@ void session_compaction_trigger(session_t *session,
    /* Planned and started under the lock, so a teardown either sees the worker
     * (and joins it) or closes before it starts. */
    pthread_mutex_lock(&session->history_mutex);
-   if (!start_locked(session, hist, run)) {
+   bool planned = start_locked(session, hist, run);
+   if (planned && llm_compaction_cached_applies(&run->config)) {
+      pthread_mutex_unlock(&session->history_mutex);
+      cached_build(session, hist, run, true);
+      pthread_mutex_lock(&session->history_mutex);
+      planned = !c->closed; /* a teardown meanwhile: nothing starts */
+   }
+   if (!planned) {
       pthread_mutex_unlock(&session->history_mutex);
       run_free(run);
       return;
@@ -823,6 +863,9 @@ void session_compaction_prepare(session_t *session, int extra_tokens) {
    const bool planned = start_locked(session, hist, run);
    const int count = c->count;
    pthread_mutex_unlock(&session->history_mutex);
+   if (planned) {
+      cached_build(session, hist, run, false);
+   }
    session_release_ref(session, hist);
    if (!planned) {
       run_free(run);

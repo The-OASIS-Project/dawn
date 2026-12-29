@@ -359,6 +359,39 @@ char *llm_compaction_prompt(struct json_object *clean,
                             llm_compaction_level_t level,
                             int words);
 
+/** The word budget of a normal (L1) summary of @p range (its text, reasoning left out). */
+int llm_compaction_leaf_words(struct json_object *range);
+
+/**
+ * @brief A normal (L1) summary made elsewhere (@p reply, taken),
+ *        neutralized and @p tag masked, when llm_compaction_summarize() would
+ *        keep it at L1: with @p kept_tokens it fits @p target_tokens, or what
+ *        is kept is past the target on its own
+ * @param over Set when there was a summary and it was over the target (the
+ *        ladder goes on from L2)
+ * @return The summary (heap), or NULL (freed) when there was none or it would
+ *         escalate
+ */
+char *llm_compaction_leaf_taken(char *reply,
+                                int kept_tokens,
+                                int target_tokens,
+                                const char *tag,
+                                bool *over);
+
+/** Room for llm_compaction_kept_quote()'s quote. */
+#define LLM_COMPACTION_QUOTE_MAX 256
+
+/**
+ * @brief The opening words of @p hist's message @p kept_at, the first one a
+ *        compaction keeps, for an instruction that names where the summary
+ *        stops (white space as single spaces, "..." when cut)
+ * @param out At least LLM_COMPACTION_QUOTE_MAX bytes
+ * @return false ("" in @p out) when that message isn't the user's own question
+ *         (an envelope, a tool result, no text), or when another question in
+ *         @p hist opens with the same words: the quote wouldn't name one place
+ */
+bool llm_compaction_kept_quote(struct json_object *hist, int kept_at, char *out, size_t out_len);
+
 /**
  * @brief Summarize @p to_summarize, escalating until the history fits
  *
@@ -375,7 +408,8 @@ char *llm_compaction_prompt(struct json_object *clean,
  *        @p summarize to read, never part of the range or its size
  * @param cancel Set when the summary is no longer wanted (NULL: never): a
  *        failed call then ends it, without the mechanical fallback
- * @param level_out The level used
+ * @param level_out In: the level to start at (L2 after an L1 made elsewhere
+ *        was too long; NULL: L1); out: the level used
  * @return The summary (heap, caller frees), or NULL if every level failed or
  *         it was cancelled
  */

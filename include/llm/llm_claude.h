@@ -23,7 +23,11 @@
 #define LLM_CLAUDE_H
 
 #include <json-c/json.h>
+#include <stdbool.h>
 #include <stddef.h>
+
+#include "llm/llm_cache_monitor.h"
+#include "llm/llm_claude_betas.h"
 
 /* Forward declaration for single-shot result type (defined in llm_tools.h) */
 struct llm_tool_response;
@@ -92,5 +96,53 @@ int llm_claude_streaming_single_shot(struct json_object *conversation_history,
                                      void *callback_userdata,
                                      int iteration,
                                      struct llm_tool_response *result);
+
+/**
+ * @brief A request built on one thread and sent from another: its bytes, so
+ *        the history it was built from is never touched off its own thread
+ */
+typedef struct llm_claude_prebuilt {
+   char *body;             /**< The serialized request (heap; NULL: none) */
+   claude_betas_t betas;   /**< The betas it carries, for its header */
+   llm_cache_note_t noted; /**< It as the cache monitor notes it */
+} llm_claude_prebuilt_t;
+
+/**
+ * @brief The conversation's next request with @p message as its next user
+ *        message (llm_claude_next_request, @p effort for its reply), its reply
+ *        held to @p max_tokens
+ *
+ * Built on the calling thread's state (a turn's: its tools, reasoning
+ * settings and command context), with the betas and diagnostics the turn's
+ * requests carry.
+ *
+ * @param effort NULL: the conversation's; else the reply's (per-message effort)
+ * @param max_tokens The reply's limit, thinking included (0: the turn's)
+ * @param out Filled when it returns true (free out->body)
+ * @return false on error, or when the request can't take @p effort
+ */
+bool llm_claude_prebuild(struct json_object *history,
+                         const char *message,
+                         const char *effort,
+                         int max_tokens,
+                         const char *base_url,
+                         const char *api_key,
+                         const char *model,
+                         llm_claude_prebuilt_t *out);
+
+/**
+ * @brief Send @p request (not streamed) and take its reply's text
+ *
+ * Its usage is recorded on the calling thread's tag; its output and thinking
+ * tokens are logged.  Sent once: a beta the API rejects is not retried.
+ *
+ * @param timeout_ms The transfer's limit (0: the call's effective timeout)
+ * @return The text (caller frees), or NULL when the call failed or the reply
+ *         was refused, called a tool, stopped short or said nothing
+ */
+char *llm_claude_send_prebuilt(const llm_claude_prebuilt_t *request,
+                               const char *base_url,
+                               const char *api_key,
+                               int timeout_ms);
 
 #endif  // LLM_CLAUDE_H

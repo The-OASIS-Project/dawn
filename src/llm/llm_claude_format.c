@@ -1252,3 +1252,90 @@ json_object *convert_to_claude_format(struct json_object *openai_conversation,
 
    return claude_request;
 }
+
+/* An effort-only system message (Anthropic per-message effort) in front of
+ * @p request's last message, @p message, made its own user message when it
+ * joined the turn before it: the reply to it is at @p effort, and everything
+ * the conversation sent before it stays as sent.  false (the request as it
+ * was, or with the message split off) when the request can't take it: its
+ * thinking isn't adaptive (with thinking off the effort can't change) or its
+ * last block isn't @p message. */
+static bool add_message_effort(json_object *request, const char *message, const char *effort) {
+   json_object *thinking = NULL;
+   json_object *type = NULL;
+   json_object *messages = NULL;
+   if (!json_object_object_get_ex(request, "thinking", &thinking) ||
+       !json_object_object_get_ex(thinking, "type", &type) ||
+       strcmp(json_object_get_string(type), "adaptive") != 0 ||
+       !json_object_object_get_ex(request, "messages", &messages)) {
+      return false;
+   }
+   const size_t n = json_object_array_length(messages);
+   json_object *last = n ? json_object_array_get_idx(messages, n - 1) : NULL;
+   json_object *blocks = last ? content_blocks(last) : NULL;
+   const size_t nb = blocks ? json_object_array_length(blocks) : 0;
+   json_object *text = NULL;
+   if (nb == 0 || !msg_role(last) || strcmp(msg_role(last), "user") != 0 ||
+       !json_object_object_get_ex(json_object_array_get_idx(blocks, nb - 1), "text", &text) ||
+       strcmp(json_object_get_string(text), message) != 0) {
+      return false;
+   }
+   json_object *change = json_object_new_object();
+   json_object *config = json_object_new_object();
+   json_object *own = nb > 1 ? json_object_new_object() : json_object_get(last);
+   json_object *own_blocks = nb > 1 ? json_object_new_array() : NULL;
+   if (!change || !config || !own || (nb > 1 && !own_blocks)) {
+      json_object_put(change);
+      json_object_put(config);
+      json_object_put(own);
+      json_object_put(own_blocks);
+      return false;
+   }
+   json_object_object_add(change, "role", json_object_new_string("system"));
+   json_object_object_add(change, "content", json_object_new_array());
+   json_object_object_add(config, "effort", json_object_new_string(effort));
+   json_object_object_add(change, "output_config", config);
+   if (nb > 1) {
+      json_object_array_add(own_blocks, json_object_get(json_object_array_get_idx(blocks, nb - 1)));
+      json_object_array_del_idx(blocks, nb - 1, 1);
+      json_object_object_add(own, "role", json_object_new_string("user"));
+      json_object_object_add(own, "content", own_blocks);
+      json_object_array_add(messages, change);
+   } else {
+      json_object_array_put_idx(messages, n - 1, change);
+   }
+   json_object_array_add(messages, own);
+   return true;
+}
+
+json_object *llm_claude_next_request(struct json_object *history,
+                                     const char *message,
+                                     const char *effort,
+                                     const char *model,
+                                     const char *carrier,
+                                     bool inline_tools) {
+   json_object *next = json_object_is_type(history, json_type_array) ? json_object_new_array()
+                                                                     : NULL;
+   json_object *msg = next ? json_object_new_object() : NULL;
+   if (!msg) {
+      json_object_put(next);
+      return NULL;
+   }
+   const size_t n = json_object_array_length(history);
+   for (size_t i = 0; i < n; i++) {
+      json_object_array_add(next, json_object_get(json_object_array_get_idx(history, i)));
+   }
+   json_object_object_add(msg, "role", json_object_new_string("user"));
+   json_object_object_add(msg, "content", json_object_new_string(message ? message : ""));
+   json_object_array_add(next, msg);
+   json_object *request = convert_to_claude_format(next, NULL, model, carrier, 0, inline_tools,
+                                                   false);
+   json_object_put(next);
+   if (request && effort && !add_message_effort(request, message ? message : "", effort)) {
+      OLOG_INFO("Claude: the next request can't take a per-message effort change (its "
+                "thinking isn't adaptive, or its last block isn't the instruction)");
+      json_object_put(request);
+      request = NULL;
+   }
+   return request;
+}

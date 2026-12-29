@@ -3819,6 +3819,7 @@ dawn_add_unit_test(test_memory_extraction_run
            ${SRC_ROOT}/src/llm/llm_tool_history.c
            ${SRC_ROOT}/src/llm/llm_tools_results.c
            ${SRC_ROOT}/src/llm/llm_tool_images.c
+           ${SRC_ROOT}/src/llm/llm_compaction_cached.c
            ${SESSION_UNIT_TEST_SOURCES}
    LIBS    dawn_common sqlite3 pthread m ssl crypto stemmer ${JSONC_LIBRARIES} sodium
            unity ${CURL_LIBRARIES} ${JSONC_LIBRARIES}

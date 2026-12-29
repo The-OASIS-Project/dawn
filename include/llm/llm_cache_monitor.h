@@ -37,18 +37,19 @@ struct json_object;
 
 /** What an LLM call is for; tags the usage record. */
 typedef enum {
-   LLM_CALL_TURN = 0,      /**< A turn's first provider call */
-   LLM_CALL_TOOL_ITER,     /**< A later call in a turn's tool loop */
-   LLM_CALL_JOB,           /**< A background job's call */
-   LLM_CALL_RESEARCH,      /**< A deep-research run's call */
-   LLM_CALL_EXTRACTION,    /**< Memory extraction / summarization */
-   LLM_CALL_COMPACTION,    /**< Conversation compaction */
-   LLM_CALL_BRIEFING,      /**< A scheduled briefing */
-   LLM_CALL_OBSERVE,       /**< Silent observation */
-   LLM_CALL_SUMMARIZER,    /**< A tool's own helper call (search summarizer) */
-   LLM_CALL_SYNTHESIS,     /**< A research run's synthesis, critic or completion take */
-   LLM_CALL_CONSOLIDATION, /**< Memory extraction read back by its consolidation reply */
-   LLM_CALL_OTHER,         /**< No session and no tag */
+   LLM_CALL_TURN = 0,          /**< A turn's first provider call */
+   LLM_CALL_TOOL_ITER,         /**< A later call in a turn's tool loop */
+   LLM_CALL_JOB,               /**< A background job's call */
+   LLM_CALL_RESEARCH,          /**< A deep-research run's call */
+   LLM_CALL_EXTRACTION,        /**< Memory extraction / summarization */
+   LLM_CALL_COMPACTION,        /**< Conversation compaction */
+   LLM_CALL_COMPACTION_CACHED, /**< A compaction's leaf on the conversation's own request */
+   LLM_CALL_BRIEFING,          /**< A scheduled briefing */
+   LLM_CALL_OBSERVE,           /**< Silent observation */
+   LLM_CALL_SUMMARIZER,        /**< A tool's own helper call (search summarizer) */
+   LLM_CALL_SYNTHESIS,         /**< A research run's synthesis, critic or completion take */
+   LLM_CALL_CONSOLIDATION,     /**< Memory extraction read back by its consolidation reply */
+   LLM_CALL_OTHER,             /**< No session and no tag */
    LLM_CALL_KIND_COUNT
 } llm_call_kind_t;
 
@@ -92,6 +93,25 @@ const char *llm_cache_state_name(llm_cache_state_t state);
 
 #define LLM_CACHE_MODEL_MAX 64
 #define LLM_CACHE_THINKING_MAX 32
+
+/** A request's cacheable prefix, hashed by part so a change can be named. */
+typedef struct {
+   uint32_t tools;    /**< The tools JSON and tool_choice (0 = neither) */
+   uint32_t system;   /**< The stable system text */
+   uint32_t model;    /**< The model name */
+   uint32_t thinking; /**< The thinking / effort settings */
+   bool has_images;   /**< Any message carries an image */
+} llm_cache_prefix_t;
+
+/** What a request is noted as, for the usage record of its call. */
+typedef struct {
+   bool valid;
+   llm_cache_prefix_t prefix;
+   char model[LLM_CACHE_MODEL_MAX];
+   char thinking[LLM_CACHE_THINKING_MAX];
+   bool images;
+   uint64_t sent_ms; /**< When it was sent: a cache's life runs from the request */
+} llm_cache_note_t;
 
 /** One LLM call's normalized usage: what the "LLM cache:" line reports. */
 typedef struct {
@@ -155,6 +175,28 @@ bool llm_cache_monitor_one_off_call(void);
  *        both start again from zero
  */
 void llm_cache_monitor_take_usage(int *prompt_out, int *output_out);
+
+/**
+ * @brief Whether a request (a conversation's next request, built and noted as
+ *        @p note) would read what the conversation's last call on its cache key
+ *        left: that call read or wrote the cache within its TTL, with the same
+ *        model, tools, system text and thinking, and the history wasn't
+ *        rewritten since
+ * @param note The request as noted (llm_cache_monitor_note_of); NULL: by the
+ *        last call's time alone, before a request is built
+ */
+bool llm_cache_monitor_warm(uint32_t session_id,
+                            int64_t conversation_id,
+                            const llm_cache_note_t *note);
+
+/** @brief @p request (not NULL) as noted into @p out, sent now. */
+void llm_cache_monitor_note_of(struct json_object *request, llm_cache_note_t *out);
+
+/**
+ * @brief Note a request built earlier (llm_cache_monitor_note_of) as the one
+ *        the calling thread sends now (llm_cache_monitor_note_request)
+ */
+void llm_cache_monitor_note_set(const llm_cache_note_t *note);
 
 /**
  * @brief The tool-loop iteration the calling thread's next call belongs to
