@@ -36,6 +36,7 @@
 #include "logging.h"
 #include "tools/tool_registry.h"
 #include "tools/youtube_internal.h"
+#include "utils/string_utils.h"
 
 /* First day YouTube Analytics has creatorContentType data */
 #define YT_CONTENT_TYPE_SINCE "2019-01-01"
@@ -279,18 +280,18 @@ yt_rc_t yt_analytics(const yt_auth_t *a,
    strbuf_init(&sb, 512);
    strbuf_appendf(&sb, YT_ANALYTICS_BASE "/reports?ids=channel%%3D%%3DMINE&startDate=%s&endDate=%s",
                   start, end);
-   yt_url_encode(metrics, enc, sizeof(enc));
+   str_url_encode(metrics, enc, sizeof(enc));
    strbuf_appendf(&sb, "&metrics=%s", enc);
    if (dims && dims[0]) {
-      yt_url_encode(dims, enc, sizeof(enc));
+      str_url_encode(dims, enc, sizeof(enc));
       strbuf_appendf(&sb, "&dimensions=%s", enc);
    }
    if (filters && filters[0]) {
-      yt_url_encode(filters, enc, sizeof(enc));
+      str_url_encode(filters, enc, sizeof(enc));
       strbuf_appendf(&sb, "&filters=%s", enc);
    }
    if (sort && sort[0]) {
-      yt_url_encode(sort, enc, sizeof(enc));
+      str_url_encode(sort, enc, sizeof(enc));
       strbuf_appendf(&sb, "&sort=%s", enc);
    }
    if (max_results > 0) {
@@ -308,8 +309,8 @@ void yt_label_types(const yt_auth_t *a, yt_video_t *v, int n, const char *since)
    }
    char today[YT_DATE_LEN];
    yt_today(today);
-   /* creatorContentType has data only from 2019-01-01; an earlier start
-    * makes Analytics refuse the whole query */
+   /* Days before creatorContentType has data come back Unspecified and say
+    * nothing about a video's type */
    if (strcmp(since, YT_CONTENT_TYPE_SINCE) < 0) {
       since = YT_CONTENT_TYPE_SINCE;
    }
@@ -342,10 +343,11 @@ void yt_label_types(const yt_auth_t *a, yt_video_t *v, int n, const char *since)
             json_object *row = json_object_array_get_idx(rows, r);
             int c_views;
             double views = yt_report_col(res, "views", &c_views) ? yt_row_num(row, c_views) : 0;
-            if (strcmp(yt_row_str(row, c_vid), v[i].id) == 0 && views > best) {
+            const char *raw = yt_row_str(row, c_type);
+            if (strcmp(yt_row_str(row, c_vid), v[i].id) == 0 && views > best &&
+                !yt_content_type_unspecified(raw)) {
                best = views;
-               snprintf(v[i].type, sizeof(v[i].type), "%s",
-                        yt_content_type_label(yt_row_str(row, c_type)));
+               snprintf(v[i].type, sizeof(v[i].type), "%s", yt_content_type_label(raw));
             }
          }
       }
@@ -876,7 +878,7 @@ static yt_rc_t resolve_channel(const yt_auth_t *a,
    yt_rc_t rc;
    if (kind == YT_CHANNEL_REF_NAME) {
       /* search.list costs 100 quota units; the reply names the channel ID. */
-      yt_url_encode(val, enc, sizeof(enc));
+      str_url_encode(val, enc, sizeof(enc));
       snprintf(url, sizeof(url), YT_DATA_BASE "/search?part=snippet&type=channel&maxResults=1&q=%s",
                enc);
       rc = yt_get_json(a, url, YT_TTL_CLOSED, &root, err, err_len);
@@ -896,7 +898,7 @@ static yt_rc_t resolve_channel(const yt_auth_t *a,
       }
       kind = YT_CHANNEL_REF_ID;
    }
-   yt_url_encode(val, enc, sizeof(enc));
+   str_url_encode(val, enc, sizeof(enc));
    snprintf(url, sizeof(url), YT_DATA_BASE "/channels?part=snippet,statistics,contentDetails&%s=%s",
             kind == YT_CHANNEL_REF_ID ? "id" : "forHandle", enc);
    rc = yt_get_json(a, url, YT_TTL_SHORT, &root, err, err_len);

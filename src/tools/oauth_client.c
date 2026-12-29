@@ -39,6 +39,7 @@
 #include "core/crypto_store.h"
 #include "core/curl_buffer.h"
 #include "logging.h"
+#include "utils/string_utils.h"
 
 /* =============================================================================
  * Constants
@@ -121,28 +122,6 @@ static size_t base64url_encode(const unsigned char *data, size_t len, char *out,
          out[pos++] = BASE64URL_CHARS[(triple >> 6) & 0x3F];
       if (remaining > 2)
          out[pos++] = BASE64URL_CHARS[triple & 0x3F];
-   }
-   out[pos] = '\0';
-   return pos;
-}
-
-/* =============================================================================
- * URL Encoding
- * ============================================================================= */
-
-static size_t url_encode(const char *str, char *out, size_t out_len) {
-   static const char hex[] = "0123456789ABCDEF";
-   size_t pos = 0;
-   for (const char *p = str; *p && pos + 3 < out_len; p++) {
-      unsigned char c = (unsigned char)*p;
-      if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
-          c == '_' || c == '.' || c == '~') {
-         out[pos++] = c;
-      } else {
-         out[pos++] = '%';
-         out[pos++] = hex[c >> 4];
-         out[pos++] = hex[c & 0x0F];
-      }
    }
    out[pos] = '\0';
    return pos;
@@ -388,8 +367,8 @@ int oauth_get_auth_url(const oauth_provider_config_t *provider,
    /* Build authorization URL incrementally: required base, then optional
     * scope / Google-only / PKCE segments. */
    char enc_client_id[256], enc_redirect[512];
-   url_encode(provider->client_id, enc_client_id, sizeof(enc_client_id));
-   url_encode(provider->redirect_uri, enc_redirect, sizeof(enc_redirect));
+   str_url_encode(provider->client_id, enc_client_id, sizeof(enc_client_id));
+   str_url_encode(provider->redirect_uri, enc_redirect, sizeof(enc_redirect));
 
    int off = snprintf(url_buf, url_len,
                       "%s?client_id=%s&redirect_uri=%s&response_type=code&state=%s",
@@ -402,7 +381,7 @@ int oauth_get_auth_url(const oauth_provider_config_t *provider,
    /* scope — omitted entirely when the provider defines no scopes (Schwab) */
    if (provider->scopes[0]) {
       char enc_scopes[1024];
-      url_encode(provider->scopes, enc_scopes, sizeof(enc_scopes));
+      str_url_encode(provider->scopes, enc_scopes, sizeof(enc_scopes));
       int n = snprintf(url_buf + off, url_len - (size_t)off, "&scope=%s", enc_scopes);
       if (n < 0 || (size_t)n >= url_len - (size_t)off) {
          OLOG_ERROR("oauth: auth URL truncated");
@@ -426,7 +405,7 @@ int oauth_get_auth_url(const oauth_provider_config_t *provider,
    /* PKCE challenge */
    if (provider->use_pkce) {
       char enc_challenge[128];
-      url_encode(code_challenge, enc_challenge, sizeof(enc_challenge));
+      str_url_encode(code_challenge, enc_challenge, sizeof(enc_challenge));
       int n = snprintf(url_buf + off, url_len - (size_t)off,
                        "&code_challenge=%s&code_challenge_method=S256", enc_challenge);
       if (n < 0 || (size_t)n >= url_len - (size_t)off) {
@@ -553,8 +532,8 @@ int oauth_exchange_code(const oauth_provider_config_t *provider,
    /* enc_code sized to match oauth_complete_from_redirect's raw_code[1024] so a
     * long (but in-range) code can't silently truncate here. */
    char enc_code[1024], enc_redirect[512];
-   url_encode(code, enc_code, sizeof(enc_code));
-   url_encode(provider->redirect_uri, enc_redirect, sizeof(enc_redirect));
+   str_url_encode(code, enc_code, sizeof(enc_code));
+   str_url_encode(provider->redirect_uri, enc_redirect, sizeof(enc_redirect));
 
    int off = snprintf(post_body, sizeof(post_body),
                       "grant_type=authorization_code&code=%s&redirect_uri=%s", enc_code,
@@ -569,8 +548,8 @@ int oauth_exchange_code(const oauth_provider_config_t *provider,
 
    if (!provider->token_auth_basic) {
       char enc_client_id[256], enc_client_secret[512];
-      url_encode(provider->client_id, enc_client_id, sizeof(enc_client_id));
-      url_encode(provider->client_secret, enc_client_secret, sizeof(enc_client_secret));
+      str_url_encode(provider->client_id, enc_client_id, sizeof(enc_client_id));
+      str_url_encode(provider->client_secret, enc_client_secret, sizeof(enc_client_secret));
       int n = snprintf(post_body + off, sizeof(post_body) - (size_t)off,
                        "&client_id=%s&client_secret=%s", enc_client_id, enc_client_secret);
       sodium_memzero(enc_client_secret, sizeof(enc_client_secret));
@@ -586,7 +565,7 @@ int oauth_exchange_code(const oauth_provider_config_t *provider,
 
    if (provider->use_pkce) {
       char enc_verifier[128];
-      url_encode(code_verifier, enc_verifier, sizeof(enc_verifier));
+      str_url_encode(code_verifier, enc_verifier, sizeof(enc_verifier));
       int n = snprintf(post_body + off, sizeof(post_body) - (size_t)off, "&code_verifier=%s",
                        enc_verifier);
       sodium_memzero(enc_verifier, sizeof(enc_verifier));
@@ -824,7 +803,7 @@ int oauth_refresh(const oauth_provider_config_t *provider, oauth_token_set_t *to
 
    char post_body[1024];
    char enc_refresh[768];
-   url_encode(tokens->refresh_token, enc_refresh, sizeof(enc_refresh));
+   str_url_encode(tokens->refresh_token, enc_refresh, sizeof(enc_refresh));
 
    int off = snprintf(post_body, sizeof(post_body), "grant_type=refresh_token&refresh_token=%s",
                       enc_refresh);
@@ -837,8 +816,8 @@ int oauth_refresh(const oauth_provider_config_t *provider, oauth_token_set_t *to
     * via CURLOPT_USERNAME/PASSWORD below. */
    if (!provider->token_auth_basic) {
       char enc_client_id[256], enc_client_secret[512];
-      url_encode(provider->client_id, enc_client_id, sizeof(enc_client_id));
-      url_encode(provider->client_secret, enc_client_secret, sizeof(enc_client_secret));
+      str_url_encode(provider->client_id, enc_client_id, sizeof(enc_client_id));
+      str_url_encode(provider->client_secret, enc_client_secret, sizeof(enc_client_secret));
       int n = snprintf(post_body + off, sizeof(post_body) - (size_t)off,
                        "&client_id=%s&client_secret=%s", enc_client_id, enc_client_secret);
       sodium_memzero(enc_client_secret, sizeof(enc_client_secret));
@@ -1204,7 +1183,7 @@ int oauth_revoke_and_delete(const oauth_provider_config_t *provider,
       const char *revoke_token = tokens.refresh_token[0] ? tokens.refresh_token
                                                          : tokens.access_token;
       char enc_revoke[2048];
-      url_encode(revoke_token, enc_revoke, sizeof(enc_revoke));
+      str_url_encode(revoke_token, enc_revoke, sizeof(enc_revoke));
       snprintf(post_body, sizeof(post_body), "token=%s", enc_revoke);
       sodium_memzero(enc_revoke, sizeof(enc_revoke));
 

@@ -17,7 +17,7 @@
  * the project author(s).
  *
  * YouTube channel linking over the admin socket (dawn-admin youtube auth /
- * status), the same paste-the-redirect flow as Schwab: `auth-url` mints a
+ * status / unlink), the same paste-the-redirect flow as Schwab: `auth-url` mints a
  * read-only Google authorize URL, the operator approves in a browser and
  * pastes the redirect URL from the address bar to `auth-complete`, which
  * exchanges and stores the tokens under provider "youtube". The redirect is
@@ -179,6 +179,33 @@ int handle_youtube_status_cmd(int client_fd, const char *payload, uint16_t paylo
    }
    sodium_memzero(&tokens, sizeof(tokens));
    snprintf(msg, sizeof(msg), "YouTube channel linked for user %d on %s. %s", user_id, when, grant);
+   return send_text_response(client_fd, ADMIN_RESP_SUCCESS, msg);
+}
+
+/* Deletes DAWN's tokens only.  A revoke at Google would end the user's whole
+ * grant to the client, Calendar and Email links to the same Google account
+ * included, and the YouTube grant carries no email to tell. */
+int handle_youtube_unlink_cmd(int client_fd, const char *payload, uint16_t payload_len) {
+   int user_id = 0;
+   if (require_valid_user(client_fd, (const unsigned char *)payload, payload_len, &user_id) != 0) {
+      return 0;
+   }
+   char msg[512];
+   if (!oauth_has_tokens(user_id, "youtube", YOUTUBE_ACCOUNT_KEY)) {
+      snprintf(msg, sizeof(msg), "No YouTube channel is linked for user %d.", user_id);
+      return send_text_response(client_fd, ADMIN_RESP_SUCCESS, msg);
+   }
+   if (oauth_delete_tokens(user_id, "youtube", YOUTUBE_ACCOUNT_KEY) != 0) {
+      return send_text_response(client_fd, ADMIN_RESP_FAILURE,
+                                "Couldn't delete the YouTube tokens; see the DAWN log.");
+   }
+   yt_cache_forget_user(user_id);
+   OLOG_INFO("youtube: channel unlinked for user %d", user_id);
+   snprintf(msg, sizeof(msg),
+            "YouTube channel unlinked for user %d. Google still lists DAWN under "
+            "https://myaccount.google.com/permissions; removing it there also ends any "
+            "Calendar or Email link to the same Google account.",
+            user_id);
    return send_text_response(client_fd, ADMIN_RESP_SUCCESS, msg);
 }
 

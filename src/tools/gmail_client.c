@@ -54,6 +54,7 @@
 #include "tools/email_transfer.h"
 #include "tools/gmail_client_internal.h"
 #include "tools/html_parser.h"
+#include "utils/string_utils.h"
 
 /* =============================================================================
  * Constants
@@ -310,28 +311,6 @@ static size_t base64url_encode(const unsigned char *data, size_t len, char *out,
  * email_parse.c so the IMAP and Gmail backends share one implementation. */
 
 /* =============================================================================
- * URL Encoding (for query parameters)
- * ============================================================================= */
-
-static size_t url_encode(const char *str, char *out, size_t out_len) {
-   static const char hex[] = "0123456789ABCDEF";
-   size_t pos = 0;
-   for (const char *p = str; *p && pos + 3 < out_len; p++) {
-      unsigned char c = (unsigned char)*p;
-      if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
-          c == '_' || c == '.' || c == '~') {
-         out[pos++] = c;
-      } else {
-         out[pos++] = '%';
-         out[pos++] = hex[c >> 4];
-         out[pos++] = hex[c & 0x0F];
-      }
-   }
-   out[pos] = '\0';
-   return pos;
-}
-
-/* =============================================================================
  * Header Parsing
  *
  * Extract headers from Gmail API metadata format (payload.headers array).
@@ -451,7 +430,7 @@ static int fetch_message_ids(CURL *curl,
 
    /* Build URL with query */
    char encoded_query[1024];
-   url_encode(query, encoded_query, sizeof(encoded_query));
+   str_url_encode(query, encoded_query, sizeof(encoded_query));
 
    char url[2048];
    int url_pos = snprintf(url, sizeof(url), GMAIL_API_BASE "/messages?maxResults=%d&q=%s",
@@ -460,7 +439,7 @@ static int fetch_message_ids(CURL *curl,
    /* Append pagination token if provided */
    if (page_token && page_token[0]) {
       char encoded_pt[512];
-      url_encode(page_token, encoded_pt, sizeof(encoded_pt));
+      str_url_encode(page_token, encoded_pt, sizeof(encoded_pt));
       snprintf(url + url_pos, sizeof(url) - url_pos, "&pageToken=%s", encoded_pt);
    }
 

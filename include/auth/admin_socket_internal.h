@@ -133,6 +133,7 @@ int handle_schwab_status_cmd(int client_fd, const char *payload, uint16_t payloa
 int handle_youtube_auth_url_cmd(int client_fd, const char *payload, uint16_t payload_len);
 int handle_youtube_auth_complete_cmd(int client_fd, const char *payload, uint16_t payload_len);
 int handle_youtube_status_cmd(int client_fd, const char *payload, uint16_t payload_len);
+int handle_youtube_unlink_cmd(int client_fd, const char *payload, uint16_t payload_len);
 #endif
 
 /* LLM request capture for the quality suite (admin_socket_llm.c) */
