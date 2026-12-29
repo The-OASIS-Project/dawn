@@ -232,14 +232,19 @@ int summary_node_index(int64_t conv_id,
 }
 
 int summary_node_replaced(int64_t node_id, summary_node_info_t *out, int max, int *n_out) {
-   return node_infos("n.superseded_by = ?1 ORDER BY n.msg_id_start, n.id", node_id, out, max, n_out,
-                     NULL);
+   /* Only those inside its range: a rebuild links a wider node it made again
+    * as several leaves to the last of them, which didn't replace it. */
+   return node_infos("n.superseded_by = ?1 AND n.msg_id_start >= (SELECT s.msg_id_start FROM "
+                     "summary_nodes s WHERE s.id = ?1) ORDER BY n.msg_id_start, n.id",
+                     node_id, out, max, n_out, NULL);
 }
 
 /* Node @p a's leaves into @p out at *@p k (room for them all): the leaves of
- * the nodes it replaced, in turn, when those follow one another inside its
- * range, then its own past them when its range goes on; else (none replaced,
- * or they overlap) it alone over its range.  @p nodes are in range order. */
+ * the nodes it replaced inside its range, in turn, when those follow one
+ * another, then its own past them when its range goes on; else (none replaced,
+ * or they overlap) it alone over its range.  A replaced node starting before
+ * it is not inside it: a rebuild links a node it made again as several leaves
+ * to the last of them.  @p nodes are in range order. */
 static void node_leaves(const summary_node_info_t *nodes,
                         int n,
                         const summary_node_info_t *a,
@@ -249,7 +254,7 @@ static void node_leaves(const summary_node_info_t *nodes,
    bool follow = true;
    int replaced = 0;
    for (int i = 0; i < n; i++) {
-      if (nodes[i].superseded_by == a->id) {
+      if (nodes[i].superseded_by == a->id && nodes[i].msg_id_start >= a->msg_id_start) {
          follow = follow && nodes[i].msg_id_start > end && nodes[i].msg_id_end <= a->msg_id_end;
          end = nodes[i].msg_id_end;
          replaced++;
@@ -260,7 +265,7 @@ static void node_leaves(const summary_node_info_t *nodes,
       return;
    }
    for (int i = 0; i < n; i++) {
-      if (nodes[i].superseded_by == a->id) {
+      if (nodes[i].superseded_by == a->id && nodes[i].msg_id_start >= a->msg_id_start) {
          node_leaves(nodes, n, &nodes[i], out, k);
       }
    }

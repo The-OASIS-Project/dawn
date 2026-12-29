@@ -527,73 +527,59 @@ int conv_db_save_turn(int64_t conv_id,
    return result;
 }
 
-/* One statement of conv_db_resummarize(): AUTH_DB_NOT_FOUND when it changed
- * no row.  Caller holds the lock and the transaction. */
-static int rewrite_step_locked(sqlite3_stmt *st) {
-   const int rc = sqlite3_step(st);
-   const int changed = sqlite3_changes(s_db.db);
-   sqlite3_finalize(st);
-   if (rc != SQLITE_DONE) {
-      OLOG_ERROR("conv_prefix: summary rewrite failed: %s", sqlite3_errmsg(s_db.db));
-      return AUTH_DB_FAILURE;
+/* The stack the rebuild's new nodes (ids from @p first_new on) replace: each
+ * node in it superseded by the new leaf holding its last row, as condensing
+ * links a node to the one over it.  AUTH_DB_NOT_FOUND when one of them ends
+ * where no new leaf does (not the stack the leaves were planned from).
+ * Caller holds the lock and the transaction. */
+static int supersede_stack_locked(int64_t conv_id, int64_t first_new) {
+   static const char *const k_sql[] = {
+      "SELECT COUNT(*) FROM summary_nodes o WHERE conversation_id = ?1 AND id < ?2 AND "
+      "superseded_by IS NULL AND NOT EXISTS (SELECT 1 FROM summary_nodes n WHERE "
+      "n.conversation_id = ?1 AND n.id >= ?2 AND n.msg_id_end = o.msg_id_end)",
+      "UPDATE summary_nodes SET superseded_by = (SELECT n.id FROM summary_nodes n WHERE "
+      "n.conversation_id = ?1 AND n.id >= ?2 AND n.msg_id_end = summary_nodes.msg_id_end) "
+      "WHERE conversation_id = ?1 AND id < ?2 AND superseded_by IS NULL",
+   };
+   int rc = AUTH_DB_SUCCESS;
+   for (size_t i = 0; rc == AUTH_DB_SUCCESS && i < sizeof(k_sql) / sizeof(k_sql[0]); i++) {
+      sqlite3_stmt *st = NULL;
+      if (sqlite3_prepare_v2(s_db.db, k_sql[i], -1, &st, NULL) != SQLITE_OK) {
+         rc = AUTH_DB_FAILURE;
+         break;
+      }
+      sqlite3_bind_int64(st, 1, conv_id);
+      sqlite3_bind_int64(st, 2, first_new);
+      const int step = sqlite3_step(st);
+      if (i == 0) {
+         rc = step != SQLITE_ROW               ? AUTH_DB_FAILURE
+              : sqlite3_column_int(st, 0) != 0 ? AUTH_DB_NOT_FOUND
+                                               : AUTH_DB_SUCCESS;
+      } else {
+         rc = step == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
+      }
+      sqlite3_finalize(st);
    }
-   return changed == 1 ? AUTH_DB_SUCCESS : AUTH_DB_NOT_FOUND;
-}
-
-/* The nodes @p nodes (@p n) were condensed into, and those over them, that
- * aren't among them go: each summarized texts now replaced.  Caller holds the
- * lock and the transaction. */
-static int drop_condensed_locked(int64_t conv_id, const conv_summary_rewrite_t *nodes, int n) {
-   /* The ids as a JSON array, for json_each. */
-   const size_t cap = AUTH_DB_IDS_JSON_SIZE(n);
-   char *ids = malloc(cap);
-   if (!ids) {
-      return AUTH_DB_FAILURE;
+   if (rc == AUTH_DB_FAILURE) {
+      OLOG_ERROR("conv_prefix: superseding the old summaries failed: %s", sqlite3_errmsg(s_db.db));
    }
-   size_t off = (size_t)snprintf(ids, cap, "[");
-   for (int i = 0; i < n; i++) {
-      off += (size_t)snprintf(ids + off, cap - off, "%s%lld", i ? "," : "",
-                              (long long)nodes[i].node_id);
-   }
-   snprintf(ids + off, cap - off, "]");
-   sqlite3_stmt *st = NULL;
-   int rc = sqlite3_prepare_v2(s_db.db,
-                               "WITH RECURSIVE named(id) AS (SELECT value FROM json_each(?1)), "
-                               "up(id) AS (SELECT superseded_by FROM summary_nodes WHERE id IN "
-                               "(SELECT id FROM named) AND superseded_by IS NOT NULL UNION SELECT "
-                               "s.superseded_by FROM summary_nodes s JOIN up ON s.id = up.id "
-                               "WHERE s.superseded_by IS NOT NULL) "
-                               "DELETE FROM summary_nodes WHERE conversation_id = ?2 AND id IN "
-                               "(SELECT id FROM up) AND id NOT IN (SELECT id FROM named)",
-                               -1, &st, NULL) == SQLITE_OK
-                ? AUTH_DB_SUCCESS
-                : AUTH_DB_FAILURE;
-   if (rc == AUTH_DB_SUCCESS) {
-      sqlite3_bind_text(st, 1, ids, -1, SQLITE_STATIC);
-      sqlite3_bind_int64(st, 2, conv_id);
-      rc = sqlite3_step(st) == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
-   }
-   if (rc != AUTH_DB_SUCCESS) {
-      OLOG_ERROR("conv_prefix: dropping condensed summaries failed: %s", sqlite3_errmsg(s_db.db));
-   }
-   sqlite3_finalize(st);
-   free(ids);
    return rc;
 }
 
 int conv_db_resummarize(int64_t conv_id,
                         int user_id,
                         int64_t watermark,
-                        const conv_summary_rewrite_t *nodes,
+                        const conv_compaction_save_t *leaves,
                         int n,
                         const conv_compaction_save_t *condensed,
                         int n_condensed) {
-   if (conv_id <= 0 || watermark <= 0 || !nodes || n <= 0 || n_condensed < 0 ||
+   if (conv_id <= 0 || watermark <= 0 || !leaves || n <= 0 || n_condensed < 0 ||
        (n_condensed > 0 && !condensed)) {
       return AUTH_DB_INVALID;
    }
    for (int i = 0; i < n; i++) {
-      if (!nodes[i].text || !nodes[i].text[0]) {
+      if (!leaves[i].summary || !leaves[i].summary[0] || leaves[i].last_id <= 0 ||
+          leaves[i].depth < 0) {
          return AUTH_DB_INVALID;
       }
    }
@@ -625,48 +611,19 @@ int conv_db_resummarize(int64_t conv_id,
                : step == SQLITE_DONE ? AUTH_DB_NOT_FOUND
                                      : AUTH_DB_FAILURE;
    }
-   if (result == AUTH_DB_SUCCESS) {
-      result = drop_condensed_locked(conv_id, nodes, n);
-   }
+   /* New nodes, never the old ones rewritten: an id a model was shown keeps
+    * naming what it named, and reads as replaced. */
+   int64_t first_new = 0;
    for (int i = 0; result == AUTH_DB_SUCCESS && i < n; i++) {
-      st = NULL;
-      /* A leaf of its rows, in the stack. */
-      if (sqlite3_prepare_v2(s_db.db,
-                             "UPDATE summary_nodes SET summary_text = ?, level = ?, "
-                             "token_count = ?, msg_id_start = ?, superseded_by = NULL "
-                             "WHERE id = ? AND conversation_id = ?",
-                             -1, &st, NULL) != SQLITE_OK) {
-         result = AUTH_DB_FAILURE;
-         break;
-      }
-      sqlite3_bind_text(st, 1, nodes[i].text, -1, SQLITE_STATIC);
-      sqlite3_bind_int(st, 2, nodes[i].level);
-      /* As a compaction counts it (compaction_locked). */
-      sqlite3_bind_int(st, 3, SUMMARY_NODE_TOKENS(nodes[i].text));
-      sqlite3_bind_int64(st, 4, nodes[i].msg_id_start);
-      sqlite3_bind_int64(st, 5, nodes[i].node_id);
-      sqlite3_bind_int64(st, 6, conv_id);
-      result = rewrite_step_locked(st);
+      int64_t id = 0;
+      result = node_insert_locked(conv_id, &leaves[i], &id);
+      first_new = i == 0 ? id : first_new;
    }
-   /* Each node's height again: the condensed ones gone, a node still standing
-    * for others replaced only leaves (summaries that each covered the
-    * conversation from its start), so 1 when it has any. */
    if (result == AUTH_DB_SUCCESS) {
-      st = NULL;
-      result = sqlite3_prepare_v2(s_db.db,
-                                  "UPDATE summary_nodes SET depth = EXISTS (SELECT 1 FROM "
-                                  "summary_nodes o WHERE o.superseded_by = summary_nodes.id) "
-                                  "WHERE conversation_id = ?",
-                                  -1, &st, NULL) == SQLITE_OK
-                   ? AUTH_DB_SUCCESS
-                   : AUTH_DB_FAILURE;
-      if (result == AUTH_DB_SUCCESS) {
-         sqlite3_bind_int64(st, 1, conv_id);
-         result = sqlite3_step(st) == SQLITE_DONE ? AUTH_DB_SUCCESS : AUTH_DB_FAILURE;
-      }
-      sqlite3_finalize(st);
+      result = supersede_stack_locked(conv_id, first_new);
    }
-   /* The stack condensed again where it is over its budget. */
+   /* The stack condensed again where it is over its budget: over the new
+    * leaves, the only nodes left in it. */
    for (int i = 0; result == AUTH_DB_SUCCESS && i < n_condensed; i++) {
       result = condensed_locked(conv_id, &condensed[i]);
    }

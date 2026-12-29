@@ -22,7 +22,8 @@
  * leaves before it as its context as a live compaction gives them, by the
  * conversation's own model and the summary prompt of today.  For summaries made
  * before that prompt was sized to what they replace, or that each covered the
- * whole conversation.  Written all together, or not at all.
+ * whole conversation.  Written all together as new nodes replacing the old
+ * ones (which stay, readable by id), or not at all.
  */
 
 #define _GNU_SOURCE /* POLLRDHUP */
@@ -286,9 +287,13 @@ static int write_all(int64_t conv_id,
                                w) != CONV_TURN_LEASE_GRANTED) {
       return FAILURE;
    }
-   conv_summary_rewrite_t rw[RESUMMARIZE_MAX_LEAVES];
+   conv_compaction_save_t lf[RESUMMARIZE_MAX_LEAVES];
    for (int i = 0; i < n; i++) {
-      rw[i] = (conv_summary_rewrite_t){ leaves[i].node_id, texts[i], levels[i], firsts[i] };
+      lf[i] = (conv_compaction_save_t){ .summary = texts[i],
+                                        .first_id = firsts[i],
+                                        .last_id = leaves[i].last,
+                                        .level = levels[i],
+                                        .depth = leaves[i].depth };
    }
    conv_compaction_save_t cn[RESUMMARIZE_MAX_LEAVES];
    for (int i = 0; i < n_condensed; i++) {
@@ -298,7 +303,7 @@ static int write_all(int64_t conv_id,
                                         .level = LLM_COMPACT_NORMAL,
                                         .depth = condensed[i].depth };
    }
-   const int rc = conv_db_resummarize(conv_id, user_id, watermark, rw, n, cn, n_condensed);
+   const int rc = conv_db_resummarize(conv_id, user_id, watermark, lf, n, cn, n_condensed);
    if (rc == AUTH_DB_SUCCESS) {
       int64_t conv = conv_id;
       session_manager_for_each_session_any(forget_point, &conv);

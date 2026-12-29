@@ -154,34 +154,27 @@ int conv_db_save_turn(int64_t conv_id, int user_id, const conv_turn_save_t *save
  */
 int conv_db_retract_envelope(int64_t conv_id, int user_id, int64_t envelope_id);
 
-/** One summary node made again as a leaf of its rows (conv_db_resummarize). */
-typedef struct {
-   int64_t node_id;
-   /** Neutralized when it was made (llm_compaction), labelled
-    *  (summary_node_labelled), stored as given */
-   const char *text;
-   int level;
-   int64_t msg_id_start; /**< the first row it covers (its range ends where it did) */
-} conv_summary_rewrite_t;
-
 /**
- * Replace a compacted conversation's summaries in one transaction: each node
- * becomes a leaf of its rows, with its text, level and first row, and is in
- * the stack (superseded_by cleared); a node one of them was condensed into
- * goes (it summarized the texts replaced); then @p condensed (@p n_condensed,
- * depth > 0, in order) are added over the new leaves, as a compaction adds
- * them.  Other nodes stay as they are, and so does the watermark.  All of it,
+ * Replace a compacted conversation's summaries in one transaction with new
+ * nodes: @p leaves (@p n, oldest first, each a leaf of its rows with its text,
+ * level, first row and the depth its rebuild planned), every node in the stack
+ * superseded by the new leaf holding its last row, then @p condensed
+ * (@p n_condensed, depth > 0, in order) over the new leaves, as a compaction
+ * adds them.  No node is changed otherwise or deleted: an id a model was shown
+ * keeps naming what it named, now replaced.  The watermark stays.  All of it,
  * or none: the conversation must be @p user_id's with its watermark still at
- * @p watermark (no compaction since the nodes were read), and each node must
- * be one of its own.
+ * @p watermark (no compaction since the nodes were read), and each node in its
+ * stack must end where one of @p leaves does (the stack they were planned
+ * from).
  *
  * @return AUTH_DB_SUCCESS, AUTH_DB_NOT_FOUND (not the user's, compacted since,
- *         or a node not its own), AUTH_DB_INVALID or AUTH_DB_FAILURE
+ *         or not the stack the leaves were planned from), AUTH_DB_INVALID or
+ *         AUTH_DB_FAILURE
  */
 int conv_db_resummarize(int64_t conv_id,
                         int user_id,
                         int64_t watermark,
-                        const conv_summary_rewrite_t *nodes,
+                        const conv_compaction_save_t *leaves,
                         int n,
                         const conv_compaction_save_t *condensed,
                         int n_condensed);

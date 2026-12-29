@@ -48,13 +48,16 @@ typedef struct {
    int64_t id;              /**< Its row id */
    int64_t conversation_id; /**< The conversation it summarizes */
    int64_t superseded_by;   /**< The node that replaced it in the stack; 0 = active */
-   int depth;               /**< Its height: 0 a leaf, else its deepest replaced node's + 1 */
-   int64_t msg_id_start;    /**< The first message its text covers */
-   int64_t msg_id_end;      /**< The last (the watermark it was saved with) */
-   int level;               /**< The compaction level that made it (llm_compaction_level_t) */
-   char *summary_text;      /**< Its text, as sent (heap) */
-   int token_count;         /**< SUMMARY_NODE_TOKENS of its text */
-   time_t created_at;       /**< When it was saved */
+   /** Its height over what it condenses: 0 a leaf (1 a rebuild's leaf over
+    *  summaries that each covered the conversation from its start), else its
+    *  deepest condensed node's + 1; nodes a rebuild replaced don't raise it */
+   int depth;
+   int64_t msg_id_start; /**< The first message its text covers */
+   int64_t msg_id_end;   /**< The last (the watermark it was saved with) */
+   int level;            /**< The compaction level that made it (llm_compaction_level_t) */
+   char *summary_text;   /**< Its text, as sent (heap) */
+   int token_count;      /**< SUMMARY_NODE_TOKENS of its text */
+   time_t created_at;    /**< When it was saved */
 } summary_node_t;
 
 /** A node as the summary index lists it: no text, the times of its range. */
@@ -131,9 +134,9 @@ int summary_node_index(int64_t conv_id,
  */
 int summary_node_replaced(int64_t node_id, summary_node_info_t *out, int max, int *n_out);
 
-/** One leaf a rebuild makes (summary_node_leaves): the node it is written to,
- *  the rows it covers, and its depth once written (1 when it keeps nodes it
- *  replaced: summaries that each covered the conversation from its start). */
+/** One leaf a rebuild makes (summary_node_leaves): the node it is made from,
+ *  the rows it covers, and its depth once written (1 when it stands for
+ *  summaries that each covered the conversation from its start). */
 typedef struct {
    int64_t node_id;
    int64_t first;
@@ -145,13 +148,14 @@ typedef struct {
  * @brief The leaves conversation @p conv_id's stack is made again as, oldest
  *        first, at most @p max, their count into *@p n_out
  *
- * Each active node, with the nodes it replaced: when their ranges follow one
- * another inside its own (compactions of their own ranges, or a condensed
- * node's children), the leaves of each of them in turn, then the node's own
- * from past the last of them when its range goes on (a condensed node's
- * doesn't: it has none, and goes when the leaves are written,
- * conv_db_resummarize); when they overlap (summaries that each covered the
- * conversation from its start), one leaf over the node's whole range.
+ * Each active node, with the nodes it replaced inside its range (one starting
+ * before it was made again as several leaves, the last of them this node):
+ * when their ranges follow one another (compactions of their own ranges, or a
+ * condensed node's children), the leaves of each of them in turn, then the
+ * node's own from past the last of them when its range goes on (a condensed
+ * node's doesn't: it has none); when they overlap (summaries that each
+ * covered the conversation from its start), one leaf over the node's whole
+ * range.
  *
  * @return AUTH_DB_SUCCESS, AUTH_DB_INVALID (more than @p max leaves; the
  *         superseded nodes that make no leaf of their own don't count) or
