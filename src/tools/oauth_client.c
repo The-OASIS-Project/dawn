@@ -1180,10 +1180,21 @@ int oauth_revoke_and_delete(const oauth_provider_config_t *provider,
    if (!provider || !account_key)
       return 1;
 
+   /* Google's revoke ends everything the user granted the client, a YouTube
+    * channel linked under the same Google account included, and the channel's
+    * grant carries no email to tell which account it is on.  While a channel is
+    * linked, a Google token is deleted here only, not revoked. */
+   const bool keep_grant = strcmp(provider->provider, "google") == 0 &&
+                           oauth_has_tokens(user_id, "youtube", YOUTUBE_ACCOUNT_KEY);
+   if (keep_grant) {
+      OLOG_INFO("oauth: deleting '%s' without revoking at Google (a YouTube channel is linked)",
+                account_key);
+   }
+
    /* Load tokens for revocation. Skip the HTTP revoke entirely for providers
     * with no revocation endpoint (e.g. Schwab) — local deletion below still runs. */
    oauth_token_set_t tokens;
-   if (provider->revoke_endpoint[0] &&
+   if (!keep_grant && provider->revoke_endpoint[0] &&
        oauth_load_tokens(user_id, provider->provider, account_key, &tokens) == 0 &&
        (tokens.refresh_token[0] || tokens.access_token[0])) {
       /* Revoke refresh token (invalidates both); fall back to access token */

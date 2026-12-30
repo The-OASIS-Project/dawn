@@ -30,9 +30,6 @@
 
 #include "tools/oauth_client.h" /* OAUTH_TOKEN_BUF_SIZE */
 
-/** OAuth storage key for the user's one linked channel. */
-#define YOUTUBE_ACCOUNT_KEY "default"
-
 #define YT_DATA_BASE "https://www.googleapis.com/youtube/v3"
 #define YT_ANALYTICS_BASE "https://youtubeanalytics.googleapis.com/v2"
 #define YT_REPORTING_BASE "https://youtubereporting.googleapis.com/v1"

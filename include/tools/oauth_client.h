@@ -82,6 +82,9 @@ typedef struct {
 /** Google Gmail + userinfo scopes (used by email tool and WebUI OAuth handlers) */
 #define GOOGLE_EMAIL_SCOPE "https://mail.google.com/ https://www.googleapis.com/auth/userinfo.email"
 
+/** OAuth storage key for the user's one linked YouTube channel. */
+#define YOUTUBE_ACCOUNT_KEY "default"
+
 /** YouTube: read-only channel data, analytics and revenue. Nothing that uploads,
  *  edits, deletes or manages the channel. */
 #define YOUTUBE_OAUTH_SCOPE                                 \
