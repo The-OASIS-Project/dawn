@@ -986,6 +986,7 @@ A [Reachy Mini Lite](https://www.pollen-robotics.com/reachy-mini/) on the Jetson
 | **API key error** | Verify `secrets.toml` format matches example, key is under `[secrets]` |
 | **Wake word not detected** | Adjust mic volume: `alsamixer` or `pavucontrol` |
 | **WebUI login fails** | Create admin account with `dawn-admin user create <name> --admin` |
+| **DAWN crashes** | Run it under gdb with `./debug-dawn.sh` (needs `gdb`, a debug build in `build-debug/`); a fatal signal writes an all-thread backtrace to `logs/crash_<time>.txt` to attach to an issue (check it for keys or tokens first) |
 
 ## Next Steps
 
