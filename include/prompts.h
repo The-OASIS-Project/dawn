@@ -497,10 +497,13 @@
    "data, without restating them. "
 
 /* The sections a leaf summary is written in, normal (L1) or cached. */
-#define COMPACTION_PROMPT_SECTIONS                                                        \
-   "Use these sections, each in the order things happened: Goals and preferences; "       \
-   "Decisions; Specifics (names, numbers, results, what was tried and what came of it); " \
-   "Open items and current state. Keep specifics exact and leave out small talk. "
+#define COMPACTION_PROMPT_SECTIONS                                                          \
+   "Use these sections, each in the order things happened: Goals and preferences; "         \
+   "Decisions; Specifics (names, numbers, results, what was tried and what came of it); "   \
+   "Open at the end of this part (what was still pending or in progress then; it may have " \
+   "changed since). Keep specifics exact and leave out small talk. Keep short text meant "  \
+   "to be used later, such as a draft post, a command or a reply, under about 300 "         \
+   "characters, word for word in quotes, saying whose it is. "
 
 /* Summarizer instructions for a normal (L1) compaction, given its word budget
  * (%d, llm_compaction_level_words); the conversation follows, fenced by a
