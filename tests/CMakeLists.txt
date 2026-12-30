@@ -266,6 +266,13 @@ dawn_add_unit_test(test_youtube_report
    LIBS    unity ${JSONC_LIBRARIES}
    LABEL   ci)
 
+# The YouTube client's answer cache: per-user keys, dropped on relink. No network.
+dawn_add_unit_test(test_youtube_cache
+   SOURCES test_youtube_cache.c
+           ${SRC_ROOT}/src/tools/youtube_client.c
+   LIBS    dawn_common unity ${JSONC_LIBRARIES} ${CURL_LIBRARIES} sodium pthread
+   LABEL   ci)
+
 # MCP HTTP+SSE transport — exercised against an in-test loopback HTTP+SSE
 # server (no external network), so it is CI-safe.
 dawn_add_unit_test(test_mcp_transport

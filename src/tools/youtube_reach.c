@@ -39,6 +39,9 @@
 #define REPORT_HOST YT_REPORTING_BASE "/"
 #define MAX_REPORTS 64
 #define MAX_PAGES 4
+/* How long a complete answer is reused.  YouTube posts each day's report once,
+ * at no fixed hour, so a repeat within a few hours re-reads the same files. */
+#define REACH_ANSWER_TTL (3 * 3600)
 
 typedef struct {
    char start[32];
@@ -314,6 +317,14 @@ char *youtube_reach(int user_id, const char *ref, int days) {
    yt_auth_t a;
    char err[256] = "";
    yt_rc_t rc = yt_auth_owner(user_id, &a);
+   char today[YT_DATE_LEN], answer_name[80];
+   yt_today(today);
+   snprintf(answer_name, sizeof(answer_name), "reach|%s|%s|%d", today, vid, days);
+   char *cached = rc == YT_OK ? yt_answer_get(&a, answer_name) : NULL;
+   if (cached) {
+      yt_auth_clear(&a);
+      return cached;
+   }
    json_object *jobs = NULL;
    if (rc == YT_OK) {
       /* Uncached: a job made a minute ago must be seen, not made twice. */
@@ -326,8 +337,10 @@ char *youtube_reach(int user_id, const char *ref, int days) {
                       sizeof(err));
    }
    bool ends_offered = rc == YT_OK && report_type_offered(&a, END_SCREEN_REPORT);
+   yt_rc_t ends_rc = YT_OK;
    if (ends_offered) {
-      ensure_job(&a, jobs, END_SCREEN_REPORT, ends_id, sizeof(ends_id), &new_ends, NULL, 0);
+      ends_rc = ensure_job(&a, jobs, END_SCREEN_REPORT, ends_id, sizeof(ends_id), &new_ends, NULL,
+                           0);
    }
    if (jobs) {
       json_object_put(jobs);
@@ -344,8 +357,7 @@ char *youtube_reach(int user_id, const char *ref, int days) {
                     "again then.");
    }
 
-   char today[YT_DATE_LEN], since_day[YT_DATE_LEN], since[40];
-   yt_today(today);
+   char since_day[YT_DATE_LEN], since[40];
    yt_date_add(today, -days, since_day);
    snprintf(since, sizeof(since), "%sT00%%3A00%%3A00Z", since_day);
 
@@ -370,7 +382,6 @@ char *youtube_reach(int user_id, const char *ref, int days) {
    int ends_read = 0, ends_failed = 0;
    if (ends_id[0]) {
       char f2[YT_DATE_LEN] = "", l2[YT_DATE_LEN] = "";
-      yt_rc_t ends_rc = YT_OK;
       ends_read = read_reports(&a, ends_id, since, vid, t, f2, l2, &ends_failed, &ends_rc, NULL, 0);
    }
 
@@ -397,10 +408,17 @@ char *youtube_reach(int user_id, const char *ref, int days) {
       strbuf_append(&sb, "\nYouTube doesn't offer end-screen reports for this channel.");
    }
    free(t);
-   yt_auth_clear(&a);
    if (strbuf_oom(&sb)) {
+      yt_auth_clear(&a);
       strbuf_free(&sb);
       return NULL;
    }
-   return strbuf_steal(&sb);
+   char *answer = strbuf_steal(&sb);
+   /* Only a complete answer: one with days missing, end screens that couldn't
+    * be reached, or a job just scheduled is asked again in full. */
+   if (answer && read > 0 && failed == 0 && ends_rc == YT_OK && ends_failed == 0 && !new_ends) {
+      yt_answer_put(&a, answer_name, answer, REACH_ANSWER_TTL);
+   }
+   yt_auth_clear(&a);
+   return answer;
 }
