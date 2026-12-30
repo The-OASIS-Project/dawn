@@ -70,7 +70,9 @@ same Google account, and refreshes automatically. To switch channels, run
 `youtube auth` again. To unlink, run `dawn-admin youtube unlink --user 1`: it
 deletes DAWN's tokens and leaves Google's side alone. Removing DAWN under
 <https://myaccount.google.com/permissions> revokes at Google, and also ends any
-Calendar or Email link DAWN has to that same Google account.
+Calendar or Email link DAWN has to that same Google account. The reverse holds
+too, so while a channel is linked, removing a Calendar or Email account in the
+WebUI deletes DAWN's token without revoking it at Google.
 
 `--user` defaults to 1. One channel per DAWN user.
 
