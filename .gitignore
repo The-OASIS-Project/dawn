@@ -38,7 +38,7 @@ models/whisper.cpp
 *.db
 
 # Runtime data
-logs/
+/logs
 
 # Backup files
 *.bak
