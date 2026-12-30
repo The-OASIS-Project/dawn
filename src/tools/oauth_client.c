@@ -282,11 +282,16 @@ static void cleanup_expired_states(void) {
    }
 }
 
-static int count_user_pending(int user_id) {
+/* How many flows @p user_id has pending, and the slot of the oldest (-1 for none). */
+static int count_user_pending(int user_id, int *oldest) {
    int count = 0;
+   *oldest = -1;
    for (int i = 0; i < OAUTH_MAX_PENDING; i++) {
-      if (s_pending[i].active && s_pending[i].user_id == user_id)
+      if (s_pending[i].active && s_pending[i].user_id == user_id) {
          count++;
+         if (*oldest < 0 || s_pending[i].created_at < s_pending[*oldest].created_at)
+            *oldest = i;
+      }
    }
    return count;
 }
@@ -310,11 +315,14 @@ int oauth_get_auth_url(const oauth_provider_config_t *provider,
    pthread_mutex_lock(&s_pending_mutex);
    cleanup_expired_states();
 
-   /* Check per-user limit */
-   if (count_user_pending(user_id) >= OAUTH_MAX_PER_USER) {
-      pthread_mutex_unlock(&s_pending_mutex);
-      OLOG_WARNING("oauth: user %d already has %d pending flows", user_id, OAUTH_MAX_PER_USER);
-      return 1;
+   /* Per-user limit: a new flow replaces the user's oldest, so a sign-in window
+    * closed without finishing doesn't block the next attempt until it expires.
+    * The cap still keeps one user from holding the shared slots. */
+   int oldest = -1;
+   if (count_user_pending(user_id, &oldest) >= OAUTH_MAX_PER_USER && oldest >= 0) {
+      sodium_memzero(&s_pending[oldest], sizeof(s_pending[oldest]));
+      OLOG_INFO("oauth: user %d started a new sign-in; dropped their oldest unfinished one",
+                user_id);
    }
 
    /* Find free slot */
