@@ -153,6 +153,34 @@ static void cache_put(const char *key, const char *body, size_t size, int ttl_s)
    pthread_mutex_unlock(&s_cache_mutex);
 }
 
+/* An answer's key: "answer:" can't begin a URL, so it never meets a response. */
+static char *answer_key(const yt_auth_t *a, const char *name) {
+   size_t n = strlen(name) + sizeof("answer:");
+   char *tagged = malloc(n);
+   if (!tagged) {
+      return NULL;
+   }
+   snprintf(tagged, n, "answer:%s", name);
+   char *k = cache_key(a, tagged);
+   free(tagged);
+   return k;
+}
+
+char *yt_answer_get(const yt_auth_t *a, const char *name) {
+   char *k = a && name ? answer_key(a, name) : NULL;
+   char *hit = k ? cache_get(k) : NULL;
+   free(k);
+   return hit;
+}
+
+void yt_answer_put(const yt_auth_t *a, const char *name, const char *text, int ttl_s) {
+   char *k = a && name && text ? answer_key(a, name) : NULL;
+   if (k) {
+      cache_put(k, text, strlen(text), ttl_s);
+   }
+   free(k);
+}
+
 /* =============================================================================
  * Credentials
  * ============================================================================= */

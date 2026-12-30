@@ -134,8 +134,9 @@ time the assistant asks for `reach`, DAWN schedules both jobs on your channel
 (this changes nothing visible on the channel). YouTube posts the first reports
 within about **2 days**, backfilled with the **previous 30 days**, then one report
 a day. Reports stay downloadable for 60 days (backfilled ones for 30), so `reach`
-covers at most the last 60 days. Reports are downloaded each time `reach` is asked
-(one small file per day, over one kept connection), not cached.
+covers at most the last 60 days. A complete `reach` answer is kept for
+3 hours; past that, or when some days couldn't be read, the reports are downloaded
+again (one small file per day, over one kept connection).
 
 ## Quota
 

@@ -95,6 +95,13 @@ yt_rc_t yt_post_json(const yt_auth_t *a,
                      char *err,
                      size_t err_len);
 
+/** A copy of the finished answer cached under @p name for @p a's user, or NULL.
+ *  Answers share the response cache, keyed apart from URLs. */
+char *yt_answer_get(const yt_auth_t *a, const char *name);
+
+/** Cache @p text as the finished answer @p name for @p ttl_s seconds. */
+void yt_answer_put(const yt_auth_t *a, const char *name, const char *text, int ttl_s);
+
 /** Drop @p user_id's cached owner responses (a relink may be another channel). */
 void yt_cache_forget_user(int user_id);
 
