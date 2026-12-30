@@ -45,6 +45,7 @@
 #include "tools/document_embed_cache.h"
 #include "tools/document_rank.h"
 #include "tools/external_focus_adapters.h"
+#include "tools/external_focus_adapters_internal.h"
 #include "unity.h"
 
 /* =====================================================================
@@ -992,39 +993,46 @@ static void test_calendar_failure_zeros_outparams(void) {
 
 static void test_calendar_multi_account_cap(void) {
    const time_t now = 1700000000;
-   /* User has 5 accounts — adapter should query only the first 3. */
-   for (int i = 0; i < 5; i++) {
+   /* Two accounts past the cap: the adapter reads only the first CAP. */
+   enum {
+      CAP = EXTERNAL_MAX_ACCOUNTS_PER_COMPOSE,
+      LINKED = CAP + 2
+   };
+   _Static_assert(LINKED <= EXT_MOCK_MAX_ACCOUNTS && LINKED <= EXT_MOCK_MAX_CALENDARS,
+                  "raise the mock's account and calendar arrays with the cap");
+   for (int i = 0; i < LINKED; i++) {
       char name[16];
       snprintf(name, sizeof(name), "acct%d", i);
       seed_account(i, 10 + i, 1, name);
       seed_calendar(i, 100 + i, 10 + i, "cal", true);
       seed_occurrence(i, 5000 + i, 100 + i, name, now + 3600, NULL);
    }
-   s_ext_mock.account_count = 5;
-   s_ext_mock.calendar_count = 5;
-   s_ext_mock.occurrence_count = 5;
+   s_ext_mock.account_count = LINKED;
+   s_ext_mock.calendar_count = LINKED;
+   s_ext_mock.occurrence_count = LINKED;
 
    TEST_ASSERT_EQUAL_INT(SUCCESS, external_focus_adapters_register_all());
    focus_compose_result_t result = { 0 };
    TEST_ASSERT_EQUAL_INT(SUCCESS, focus_compose(1, false, "what's on my calendar", NULL, 0, now, 32,
                                                 &result));
-   /* Only 3 calendar_list calls fire (cap = EXTERNAL_MAX_ACCOUNTS_PER_COMPOSE). */
-   TEST_ASSERT_EQUAL_INT(3, s_ext_mock.call_count_calendar_list);
-   /* Only the first-3 accounts' events surface. */
-   bool saw_acct[5] = { false };
+   TEST_ASSERT_EQUAL_INT(CAP, s_ext_mock.call_count_calendar_list);
+   /* Only the first CAP accounts' events surface. */
+   bool saw_acct[LINKED] = { false };
    for (int i = 0; i < result.candidate_count; i++) {
       if (strcmp(result.candidates[i].source_id, "calendar_event") != 0)
          continue;
-      for (int j = 0; j < 5; j++) {
+      for (int j = 0; j < LINKED; j++) {
          char needle[16];
          snprintf(needle, sizeof(needle), "acct%d", j);
          if (strstr(result.candidates[i].text, needle))
             saw_acct[j] = true;
       }
    }
-   TEST_ASSERT_TRUE(saw_acct[0] && saw_acct[1] && saw_acct[2]);
-   TEST_ASSERT_FALSE(saw_acct[3]);
-   TEST_ASSERT_FALSE(saw_acct[4]);
+   for (int j = 0; j < LINKED; j++) {
+      TEST_ASSERT_EQUAL_MESSAGE(j < CAP, saw_acct[j],
+                                "account past the cap surfaced, or one "
+                                "within it was dropped");
+   }
    focus_result_free(&result);
 }
 

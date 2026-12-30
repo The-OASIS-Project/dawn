@@ -149,8 +149,8 @@
  * occurrences.  Keep them low — the focus pool is itself capped at
  * top_k (≤64) so over-fetching just to throw away is wasted IO.
  * EXTERNAL_MAX_ACCOUNTS_PER_COMPOSE × MAX_CALENDARS_PER_ACCOUNT
- * = 3 × 16 = 48 calendar IDs max, well within sqlite IN-clause
- * limits. */
+ * = 6 × 16 = 96 calendar IDs max.  calendar_db passes them as one JSON
+ * array in a 768-byte buffer, room for 96 IDs of up to 6 digits. */
 #define MAX_CALENDARS_PER_ACCOUNT 16
 #define MAX_OCCURRENCES_PER_PULL 64
 
@@ -158,7 +158,7 @@
  * `const int`) so the array decays to a fixed-size array under C11
  * §6.7.6.2 — `const int` is not an integer constant expression in C
  * and would emit a VLA, which the project standard discourages
- * ("prefer static allocation").  Stack footprint = 48 × 8 B = 384 B. */
+ * ("prefer static allocation").  Stack footprint = 96 × 8 B = 768 B. */
 #define MAX_TOTAL_CALENDARS (EXTERNAL_MAX_ACCOUNTS_PER_COMPOSE * MAX_CALENDARS_PER_ACCOUNT)
 
 /* "calendar_occ:9223372036854775807\0" → 33 chars; fits buf. */

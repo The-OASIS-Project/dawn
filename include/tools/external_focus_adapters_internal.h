@@ -34,15 +34,11 @@
 extern "C" {
 #endif
 
-/* Multi-account cap applied per-adapter to bound the per-compose
- * fanout cost of users with many calendar / email accounts.  Three
- * suffices for nearly every real-world account set; users beyond the
- * cap log a one-time WARNING and the additional accounts are dropped
- * with deterministic ordering (db_account_list result order).
- *
- * TODO(1j): bench-driven tuning + config promotion.  Leaving
- * file-scope so 1j can land in one place across all external adapters. */
-#define EXTERNAL_MAX_ACCOUNTS_PER_COMPOSE 3
+/* Accounts an external adapter reads per compose: a bound on the per-turn
+ * fanout (one indexed SQLite read per account), not on what a user may link.
+ * Six covers a household's work, personal and shared calendars; past it the
+ * adapter logs a WARNING and drops the rest in db_account_list order. */
+#define EXTERNAL_MAX_ACCOUNTS_PER_COMPOSE 6
 
 #ifdef __cplusplus
 }
